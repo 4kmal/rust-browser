@@ -97,6 +97,21 @@ manager redraws the window on request:
 Opened by hand, the scene also reads every frame back through a 2D canvas and counts the wrong ones in its result
 (`details.framesWrong`).
 
+## Checking that textures get the same pixels
+
+A faster way of turning a canvas or an image into a texture must give the texture the pixels that the slower way
+gave it. `scenes/uploadcheck.html` uploads canvases (opaque, translucent, without alpha), a PNG, a JPEG, image data
+and an image bitmap as textures, in every combination of eight formats, flipping and premultiplying, reads each
+texture back and reports a hash of its pixels: 224 textures.
+
+```powershell
+.\Fork\bench\check-uploads.ps1 -Monitor DISPLAY1
+```
+
+runs that page with a setting and without it, twice each in turn, and fails if any hash differs. The default setting
+is `LADYBIRD_WEBGL_UPLOAD_CONVERSION=draw`, the old way of converting pixels for an upload; `-Environment` takes
+another. If two runs of the same kind disagree, it says that nothing was checked.
+
 ## What the numbers are
 
 | Number | Meaning |
@@ -116,6 +131,7 @@ Opened by hand, the scene also reads every frame back through a 2D canvas and co
 | `summarize.py` | Prints results as a Markdown table |
 | `run-suite.ps1` | Runs the scenes in a real browser window on one monitor and records the conditions |
 | `check-sync.ps1` | Checks on screen that no WebGL frame is shown unfinished |
+| `check-uploads.ps1` | Checks that page content becomes the same textures with a setting as without it |
 | `results/` | Recorded results; see [results/README.md](results/README.md) |
 | `harness.js` | Shared timing, statistics and reporting |
 | `scenes/` | The scenes |

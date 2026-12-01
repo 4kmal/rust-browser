@@ -125,3 +125,64 @@ opened on a third device.
 
 The check had a hole, which this found: it counted 300 pictures of the frozen screen as 300 whole frames. It now also
 fails when the pictures hardly differ from one another.
+
+## Change 3: copying pixels for a texture instead of drawing them, 1 December 2026
+
+A page that uses a canvas or an image as a texture hands over pixels in one layout, and WebGL wants them in another:
+red first instead of blue, upside down or not, multiplied by their alpha or not. The GPU process did that conversion
+by drawing the picture with Skia, on the CPU, on its main thread. A profile of `uploads`, which uploads a
+1024 x 1024 canvas every frame, showed that thread busy all of the time, a third of it in this drawing.
+
+For most pictures the conversion is no arithmetic at all, only the same bytes in another order. Rows of that kind are
+now copied, and the rows that do need arithmetic are drawn as before. Timed alone on this busy PC, converting one
+megapixel of an opaque canvas with three.js's default settings takes about 1.5 ms instead of 9 to 11 ms.
+
+One build, two ways (`LADYBIRD_WEBGL_UPLOAD_CONVERSION=draw` is the old one), four rounds per monitor, each round one
+run of each (labels `ab-upload-draw-*` and `ab-upload-copy-*`):
+
+| `uploads` | drawing | copying | |
+|---|---:|---:|---:|
+| 60 Hz, median of the rounds | 43.0 fps | 53.3 fps | +24% |
+| 60 Hz, each round | 45.6, 38.7, 40.4, 47.3 | 52.4, 49.9, 57.8, 54.2 | |
+| 200 Hz, median of the rounds | 44.4 fps | 52.4 fps | +18% |
+| 200 Hz, each round | 42.0, 45.0, 43.8, 49.1 | 56.2, 49.0, 45.2, 55.7 | |
+
+Copying was ahead in all eight rounds. The slowest 1% of frames stayed where it was within the noise (60 Hz: 20 fps
+and 23 fps, 200 Hz: 26 fps and 30 fps). The PC was at 80% to 100% CPU throughout, and someone was working on another
+monitor: in 8 of the 16 runs another window had the keyboard at some point. The browser's window stayed uncovered and
+the page was never hidden.
+
+What is copied:
+
+- Only where the texture takes the picture at its own size, the picture has no color profile, and the texture's format
+  is one of the 8 bit ones that are made from RGBA: `RGBA`, `RGB`, `LUMINANCE`, `LUMINANCE_ALPHA` and
+  `RGBA` with `UNSIGNED_SHORT_5_5_5_1`.
+- Every row of a picture without alpha, and of one whose pixels are multiplied by their alpha and stay so.
+- Of other pictures, the rows in which every pixel is opaque or fully transparent. So an opaque canvas is copied
+  whole, and a sprite with soft edges is copied above and below the sprite and drawn across it.
+
+A picture with other alphas in every row gains nothing. If they sit at the right end of every row and nowhere else,
+the conversion takes about a tenth longer than before, because each row is copied up to there and then drawn after
+all (9.3 ms and 11.5 ms against 9.6 ms and 9.7 ms). With them 100 pixels into each row it was level within the noise.
+
+Checked besides the numbers:
+
+- A new test in `Tests/Compositor/TestBitmapExport.cpp` converts pictures both ways and compares the bytes: every
+  bitmap format, either kind of alpha in and out, flipped or not, six sizes, rows of every kind in every order,
+  the five formats above. 15,360 conversions, none different. The rest of `TestCompositor` passes.
+- `check-uploads.ps1` (see [the benchmark's README](../README.md)) did the same with what a page really hands over:
+  224 textures from canvases, a PNG, a JPEG, image data and an image bitmap were the same both ways, in two runs of
+  each. With the copy made wrong on purpose it failed, for 84 of the 224.
+- Upstream's own WebGL tests (`test-web` on `Text/input/WebGL/*`, `Text/input/canvas/webgl*`, `Crash/HTML/webgl*`
+  and two more that upload images): 40 of 40 pass, as they do with drawing.
+
+One case comes out differently, and should not occur: a bitmap in a format without alpha that does not hold 255
+where the alpha would be. Skia is told that such a bitmap is opaque and still read that byte as an alpha; the copy
+writes an opaque pixel. Canvases without alpha and JPEGs do hold 255 there (they are among the 224 textures).
+
+What holds `uploads` back now, from a profile of the same scene after the change: the GPU process's main thread is
+busy two thirds of the time instead of all of it. 30% goes to reading the canvas back from the GPU, 18% to the
+conversion, most of which is now the first touch of memory that is mapped or allocated anew for every upload, and the
+page's own process waits for the readback for over a third of its time. The pixels still travel from the GPU to the
+page's process and back to the GPU. Upstream has a path that keeps a video frame on the GPU for this, on other
+systems; on Windows it is switched off, with a note that the two GPU devices must be ordered first.

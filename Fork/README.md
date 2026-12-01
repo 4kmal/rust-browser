@@ -43,6 +43,7 @@ Each is one commit on `windows-perf`, measured before and after with the benchma
 | Change | Where | Switch |
 |---|---|---|
 | WebGL frames are ordered before compositing by a GPU fence that ANGLE's Direct3D 11 device and Skia's Direct3D 12 device share, instead of stopping the GPU process on every frame until the GPU is idle (`glFinish`). | `Services/Compositor/OpenGLContext.cpp` | `LADYBIRD_WEBGL_SYNC=finish` brings the old behaviour back. `LADYBIRD_WEBGL_SYNC_LOG=1` prints how long each frame waited. |
+| Pixels of a canvas or an image that becomes a WebGL texture are copied into the layout WebGL wants, where that changes no value, instead of being drawn into it with Skia on the CPU. Rows that need arithmetic (alphas other than none and all, unless they are kept as they are) are still drawn. | `Services/Compositor/BitmapExport.cpp` | `LADYBIRD_WEBGL_UPLOAD_CONVERSION=draw` brings the old behaviour back. |
 
 Tried and not kept, with the reasons in the same file:
 

@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>uploadcheck</title>
+<link rel="stylesheet" href="../bench.css">
+</head>
+<body class="scene">
+<script type="module">
+// Not a benchmark: a record of the exact pixels that WebGL textures get from page content.
+//
+// Canvases and images of several kinds are uploaded as textures in every combination of format, flipping and
+// premultiplying. Each texture is read back and reduced to a short hash, and the hashes go into the result
+// (details.hashes). Two builds, or one build with two settings, turn page content into the same textures exactly
+// when all their hashes are the same. check-uploads.ps1 runs the page twice and compares.
+
+import { THREE, createRenderer, run } from '../harness.js';
+
+const size = 256;
+
+// Opaque blocks, a block left fully transparent, translucent shapes with soft edges, and text. With no background the
+// top rows hold only opaque and fully transparent pixels, and the rows below hold every alpha in between.
+function paint(context, background) {
+    if (background) {
+        context.fillStyle = background;
+        context.fillRect(0, 0, size, size);
+    }
+    const colors = ['#e6194b', '#3cb44b', '#ffe119', '#4363d8'];
+    colors.forEach((color, index) => {
+        context.fillStyle = color;
+        context.fillRect(index * 32, 0, 32, 48);
+    });
+    const fade = context.createLinearGradient(0, 0, size, 0);
+    fade.addColorStop(0, 'rgba(255, 140, 0, 0)');
+    fade.addColorStop(1, 'rgba(0, 90, 255, 1)');
+    context.fillStyle = fade;
+    context.fillRect(0, 64, size, 64);
+    for (let k = 0; k < 6; ++k) {
+        context.fillStyle = `hsla(${k * 60}, 85%, 55%, ${0.25 + k * 0.12})`;
+        context.beginPath();
+        context.arc(30 + k * 38, 170, 26, 0, Math.PI * 2);
+        context.fill();
+    }
+    context.fillStyle = '#ffffff';
+    context.font = '28px sans-serif';
+    context.fillText('upload check', 14, 236);
+}
+
+function canvasWith(background, attributes) {
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    paint(canvas.getContext('2d', attributes), background);
+    return canvas;
+}
+
+function imageFrom(url) {
+    return new Promise((resolve, reject) => {
+        const image = new Image();
+        image.onload = () => resolve(image);
+        image.onerror = () => reject(new Error('the image did not load'));
+        image.src = url;
+    });
+}
+
+const opaqueCanvas = canvasWith('#203040');
+const translucentCanvas = canvasWith(null);
+
+const sources = [
+    ['opaque canvas', async () => opaqueCanvas],
+    ['translucent canvas', async () => translucentCanvas],
+    ['canvas without alpha', async () => canvasWith('#203040', { alpha: false })],
+    ['PNG image', () => imageFrom(translucentCanvas.toDataURL('image/png'))],
+    ['JPEG image', () => imageFrom(opaqueCanvas.toDataURL('image/jpeg'))],
+    ['image data', async () => translucentCanvas.getContext('2d').getImageData(0, 0, size, size)],
+    ['image bitmap', () => createImageBitmap(translucentCanvas)],
+];
+
+const gl = document.createElement('canvas').getContext('webgl');
+const formats = [
+    ['RGBA', gl.RGBA, gl.UNSIGNED_BYTE],
+    ['RGB', gl.RGB, gl.UNSIGNED_BYTE],
+    ['LUMINANCE', gl.LUMINANCE, gl.UNSIGNED_BYTE],
+    ['LUMINANCE_ALPHA', gl.LUMINANCE_ALPHA, gl.UNSIGNED_BYTE],
+    ['ALPHA', gl.ALPHA, gl.UNSIGNED_BYTE],
+    ['RGB 565', gl.RGB, gl.UNSIGNED_SHORT_5_6_5],
+    ['RGBA 4444', gl.RGBA, gl.UNSIGNED_SHORT_4_4_4_4],
+    ['RGBA 5551', gl.RGBA, gl.UNSIGNED_SHORT_5_5_5_1],
+];
+
+function shader(type, source) {
+    const result = gl.createShader(type);
+    gl.shaderSource(result, source);
+    gl.compileShader(result);
+    return result;
+}
+
+// Each texture is drawn, texel for texel, into a framebuffer that can always be read.
+const program = gl.createProgram();
+gl.attachShader(program, shader(gl.VERTEX_SHADER, 'attribute vec2 corner; varying vec2 at; void main() { at = corner * 0.5 + 0.5; gl_Position = vec4(corner, 0.0, 1.0); }'));
+gl.attachShader(program, shader(gl.FRAGMENT_SHADER, 'precision mediump float; uniform sampler2D source; varying vec2 at; void main() { gl_FragColor = texture2D(source, at); }'));
+gl.bindAttribLocation(program, 0, 'corner');
+gl.linkProgram(program);
+gl.useProgram(program);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0);
+gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+gl.disable(gl.BLEND);
+gl.viewport(0, 0, size, size);
+
+function texture() {
+    const result = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, result);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return result;
+}
+
+const target = texture();
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+const framebuffer = gl.createFramebuffer();
+gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target, 0);
+
+const pixels = new Uint8Array(size * size * 4);
+
+function hashOfPixels() {
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < pixels.length; ++i)
+        hash = Math.imul(hash ^ pixels[i], 0x01000193);
+    return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+const hashes = {};
+const skipped = {};
+const uploaded = texture();
+for (const [sourceName, make] of sources) {
+    let source;
+    try {
+        source = await make();
+    } catch (error) {
+        skipped[sourceName] = String(error);
+        continue;
+    }
+    for (const [formatName, format, type] of formats) {
+        for (const flip of [false, true]) {
+            for (const premultiply of [false, true]) {
+                const name = `${sourceName}, ${formatName}, ${flip ? 'flipped' : 'as it is'}, ${premultiply ? 'premultiplied' : 'not premultiplied'}`;
+                gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, flip);
+                gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, premultiply);
+                gl.bindTexture(gl.TEXTURE_2D, uploaded);
+                gl.texImage2D(gl.TEXTURE_2D, 0, format, format, type, source);
+                gl.clearColor(0, 0, 0, 0);
+                gl.clear(gl.COLOR_BUFFER_BIT);
+                gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+                pixels.fill(0);
+                gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+                const error = gl.getError();
+                if (error !== gl.NO_ERROR)
+                    skipped[name] = `WebGL error ${error}`;
+                else
+                    hashes[name] = hashOfPixels();
+            }
+        }
+    }
+}
+
+// The page shows what was uploaded, so that a look at it tells whether the content was there at all.
+const renderer = createRenderer();
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x101418);
+const camera = new THREE.OrthographicCamera(0, 2, 1, 0, -1, 1);
+[opaqueCanvas, translucentCanvas].forEach((canvas, index) => {
+    const map = new THREE.CanvasTexture(canvas);
+    map.colorSpace = THREE.SRGBColorSpace;
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 0.9), new THREE.MeshBasicMaterial({ map, transparent: true }));
+    mesh.position.set(index + 0.5, 0.5, 0);
+    scene.add(mesh);
+});
+
+run({
+    name: 'uploadcheck',
+    renderer,
+    details: { textureSize: size, hashes, skipped },
+    frame() {
+        renderer.render(scene, camera);
+    },
+});
+</script>
+</body>
+</html>

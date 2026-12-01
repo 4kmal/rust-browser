@@ -1,0 +1,44 @@
+# Fork notes
+
+This repository is an unofficial personal fork of [Ladybird](https://github.com/LadybirdBrowser/ladybird). It is not
+made, endorsed or supported by the Ladybird Browser Initiative.
+
+Its aim is narrow: make GPU-heavy pages (three.js and other WebGL content) run faster in the experimental native
+Windows build.
+
+Everything this fork adds outside the browser's own source lives in this folder, so that rebasing onto upstream never
+conflicts with it.
+
+## Branches
+
+| Branch | What it is |
+|---|---|
+| `master` | A plain mirror of upstream `master`. Never committed to here. |
+| `windows-perf` | Upstream plus this fork's changes, one commit per change. Rebased onto `master` regularly. |
+
+## Building on Windows
+
+Needed once: Visual Studio 2022 Build Tools (C++ x64 tools and a Windows SDK), LLVM 22 in `C:\Program Files\LLVM`,
+Python 3, rustup, `ccache`, `sccache`, `pkg-config` and `wasm-tools`. Keep the checkout at a short path such as
+`C:\lb`: the Qt dependency fails to build under long paths.
+
+```powershell
+.\Fork\build.ps1
+```
+
+The first run builds every third-party library (Qt, Skia, ANGLE, FFmpeg, ...) and takes hours. Later runs only
+rebuild what changed.
+
+```powershell
+.\Fork\run.ps1 https://ladybird.org
+```
+
+`run.ps1` gives the build a profile folder of its own (`C:\lb-profile`), so it does not touch an installed Ladybird.
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `env.ps1` | Loads the build environment into the current PowerShell session. |
+| `build.ps1` | Configures and builds into `Build\release`. |
+| `run.ps1` | Starts the built browser with a separate profile. |

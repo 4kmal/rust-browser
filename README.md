@@ -1,5 +1,10 @@
 # Ladybird
 
+> [!NOTE]
+> **This is an unofficial personal fork**, not a Ladybird release. It is not made, endorsed or supported by the
+> Ladybird Browser Initiative. It carries experimental performance work for the native Windows build; see
+> [Fork/README.md](Fork/README.md). The official project is at https://github.com/LadybirdBrowser/ladybird.
+
 [Ladybird](https://ladybird.org) is a truly independent web browser, using a novel engine based on web standards.
 
 > [!IMPORTANT]

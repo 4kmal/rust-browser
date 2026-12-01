@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>batched</title>
+<link rel="stylesheet" href="../bench.css">
+</head>
+<body class="scene">
+<script type="module">
+// Thousands of objects in one THREE.BatchedMesh.
+//
+// three.js draws a batched mesh with a single call where the browser has the WEBGL_multi_draw extension. Where it
+// has not, three.js sets a uniform and issues a draw call for every object, every frame. So this scene shows what
+// the extension is worth: with it the scene is limited by how fast the GPU process issues the draws, without it by
+// how fast WebGL calls travel there. The result says which of the two it was (details.multiDraw).
+//
+// The result also holds a hash of the picture at one fixed moment (details.picture). Two builds, or one build with
+// the extension and without it, draw the same picture exactly when the hashes are the same.
+//
+// n = number of objects (default 20000)
+// cull = 1 to let three.js test every object against the view and sort them, in JavaScript, every frame. That is
+//        three.js's default; it is off here so that the scene measures the drawing and not that loop
+
+import { THREE, createRenderer, numberParam, run } from '../harness.js';
+
+const count = Math.max(1, Math.round(numberParam('n', 20000)));
+const culling = numberParam('cull', 0) === 1;
+
+const renderer = createRenderer();
+const size = renderer.getSize(new THREE.Vector2());
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x101418);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x304050, 1.2));
+const sun = new THREE.DirectionalLight(0xffffff, 2);
+sun.position.set(1, 2, 3);
+scene.add(sun);
+
+const side = Math.ceil(Math.cbrt(count));
+const camera = new THREE.PerspectiveCamera(55, size.x / size.y, 0.1, side * 10);
+camera.position.set(0, 0, side * 1.5);
+
+const shapes = [
+    new THREE.BoxGeometry(0.6, 0.6, 0.6),
+    new THREE.SphereGeometry(0.38, 12, 8),
+    new THREE.ConeGeometry(0.35, 0.7, 12),
+    new THREE.TorusGeometry(0.28, 0.12, 8, 16),
+];
+const vertices = shapes.reduce((sum, shape) => sum + shape.attributes.position.count, 0);
+const indices = shapes.reduce((sum, shape) => sum + shape.index.count, 0);
+
+const batch = new THREE.BatchedMesh(count, vertices, indices, new THREE.MeshLambertMaterial());
+batch.perObjectFrustumCulled = culling;
+batch.sortObjects = culling;
+const shapeIds = shapes.map((shape) => batch.addGeometry(shape));
+
+const matrix = new THREE.Matrix4();
+const position = new THREE.Vector3();
+const rotation = new THREE.Quaternion();
+const scale = new THREE.Vector3(1, 1, 1);
+const euler = new THREE.Euler();
+const color = new THREE.Color();
+for (let i = 0; i < count; ++i) {
+    const id = batch.addInstance(shapeIds[i % shapeIds.length]);
+    position.set(
+        (i % side) - (side - 1) / 2,
+        (Math.floor(i / side) % side) - (side - 1) / 2,
+        Math.floor(i / (side * side)) - (side - 1) / 2,
+    );
+    euler.set(i * 0.37, i * 0.73, i * 0.11);
+    rotation.setFromEuler(euler);
+    batch.setMatrixAt(id, matrix.compose(position, rotation, scale));
+    batch.setColorAt(id, color.setHSL((i * 0.618) % 1, 0.7, 0.6));
+}
+scene.add(batch);
+
+function draw(seconds) {
+    batch.rotation.y = seconds * 0.2;
+    batch.rotation.x = seconds * 0.07;
+    renderer.render(scene, camera);
+}
+
+function hashOfPictureAt(seconds) {
+    draw(seconds);
+    const gl = renderer.getContext();
+    const pixels = new Uint8Array(gl.drawingBufferWidth * gl.drawingBufferHeight * 4);
+    gl.readPixels(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < pixels.length; ++i)
+        hash = Math.imul(hash ^ pixels[i], 0x01000193);
+    return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+run({
+    name: 'batched',
+    renderer,
+    details: {
+        objects: count,
+        culling,
+        multiDraw: renderer.extensions.has('WEBGL_multi_draw'),
+        picture: hashOfPictureAt(3),
+    },
+    frame: draw,
+});
+</script>
+</body>
+</html>

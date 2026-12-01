@@ -1,12 +1,13 @@
 # WebGL benchmark
 
-Six three.js scenes that each stress a different part of the browser, so that a change to the WebGL path can be judged
+Seven three.js scenes that each stress a different part of the browser, so that a change to the WebGL path can be judged
 by numbers: measure, change one thing, measure again.
 
 | Scene | What it does | What limits it |
 |---|---|---|
 | `pacing` | One spinning cube | Nothing: shows the frame rate ceiling and how evenly frames are spaced |
 | `drawcalls` | Thousands of separately drawn, separately rotated meshes | Page script and forwarding WebGL calls to the GPU process |
+| `batched` | Thousands of objects in one `THREE.BatchedMesh` | With the `WEBGL_multi_draw` extension, the GPU process issuing the draws; without it, forwarding two WebGL calls per object |
 | `instanced` | One draw call, millions of triangles | GPU vertex work, presentation |
 | `fillrate` | One heavy full-screen shader | GPU pixel work, waiting for the GPU, presentation |
 | `postfx` | A scene drawn off-screen, then many blur passes | GPU fill rate, switching render targets |
@@ -112,6 +113,32 @@ runs that page with a setting and without it, twice each in turn, and fails if a
 is `LADYBIRD_WEBGL_UPLOAD_CONVERSION=draw`, the old way of converting pixels for an upload; `-Environment` takes
 another. If two runs of the same kind disagree, it says that nothing was checked.
 
+## Comparing what WebGL offers
+
+A page can only use what the browser's WebGL offers it. three.js asks for extensions by name and takes a slower path
+where one is missing, so a missing extension can cost more than a slow one. `scenes/capabilities.html` records the
+extensions, a few limits, and the kinds of texture a page can draw into, for WebGL 1 and WebGL 2. It is not part of
+the suite; run it for each browser, then compare:
+
+```powershell
+.\Fork\bench\run-suite.ps1 -Label capabilities-ladybird -Scenes capabilities -Runs 1 -Seconds 2 -Warmup 1 -Monitor DISPLAY1
+```
+
+```powershell
+.\Fork\bench\run-suite.ps1 -Label capabilities-chrome -Scenes capabilities -Runs 1 -Seconds 2 -Warmup 1 -Monitor DISPLAY1 -ChromeExe 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+```
+
+```powershell
+python Fork\bench\capabilities.py capabilities-ladybird capabilities-chrome
+```
+
+To see what one extension is worth to a scene, hide it from pages with `LADYBIRD_WEBGL_HIDDEN_EXTENSIONS` (names
+separated by commas) and measure the scene both ways:
+
+```powershell
+.\Fork\bench\run-suite.ps1 -Label batched-without-multi-draw -Scenes batched -Environment 'LADYBIRD_WEBGL_HIDDEN_EXTENSIONS=WEBGL_multi_draw'
+```
+
 ## What the numbers are
 
 | Number | Meaning |
@@ -132,6 +159,7 @@ another. If two runs of the same kind disagree, it says that nothing was checked
 | `run-suite.ps1` | Runs the scenes in a real browser window on one monitor and records the conditions |
 | `check-sync.ps1` | Checks on screen that no WebGL frame is shown unfinished |
 | `check-uploads.ps1` | Checks that page content becomes the same textures with a setting as without it |
+| `capabilities.py` | Compares what the WebGL of two browsers, or of two builds, offers a page |
 | `results/` | Recorded results; see [results/README.md](results/README.md) |
 | `harness.js` | Shared timing, statistics and reporting |
 | `scenes/` | The scenes |

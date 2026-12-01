@@ -186,3 +186,73 @@ conversion, most of which is now the first touch of memory that is mapped or all
 page's own process waits for the readback for over a third of its time. The pixels still travel from the GPU to the
 page's process and back to the GPU. Upstream has a path that keeps a video frame on the GPU for this, on other
 systems; on Windows it is switched off, with a note that the two GPU devices must be ordered first.
+
+## Change 4: the `WEBGL_multi_draw` extension, 1 December 2026
+
+A page that draws many objects with one material can keep them in one batch (in three.js, a `BatchedMesh`). Where
+the browser offers the WebGL extension `WEBGL_multi_draw`, three.js draws the whole batch with one call that carries
+a list of the draws. Where it does not, three.js sets a uniform and issues a draw call for every object, every frame.
+Ladybird did not offer it, so a batch of 20,000 objects cost the page 40,000 calls a frame, each of them a record
+that crosses to the GPU process.
+
+The extension is now offered, in WebGL 1 and WebGL 2. Each of its four functions records one command, which carries
+its lists, and the GPU process hands them to ANGLE's own multi-draw.
+
+The new scene `batched` is one `BatchedMesh` of boxes, spheres and other shapes that turn. One build, the extension
+hidden (`LADYBIRD_WEBGL_HIDDEN_EXTENSIONS=WEBGL_multi_draw`, labels `ab-batched-without-*`) and offered (labels
+`ab-batched-with-*`), four rounds per row, each round one run of each, 12 seconds a run:
+
+| `batched` | hidden | offered | |
+|---|---:|---:|---:|
+| 20,000 objects, 200 Hz, median of the rounds | 62.2 fps | 114.0 fps | +83% |
+| each round | 63.8, 59.0, 68.2, 60.5 | 115.4, 112.7, 115.2, 110.8 | |
+| the page's script, per frame | 10.1 ms | 0.4 ms | |
+| 60,000 objects, 200 Hz, median of the rounds | 29.2 fps | 55.5 fps | +90% |
+| each round | 32.3, 30.4, 28.0, 20.3 | 56.9, 54.1, 57.8, 42.0 | |
+| the page's script, per frame | 27.0 ms | 0.5 ms | |
+| 60,000 objects, 60 Hz, median of the rounds | 21.6 fps | 34.5 fps | +60% |
+| each round | 16.9, 23.9, 21.2, 21.9 | 33.9, 31.0, 35.1, 43.1 | |
+| the page's script, per frame | 29.6 ms | 0.8 ms | |
+
+The extension was ahead in all twelve rounds. The PC was at 62% to 100% CPU throughout, and in 3 of the 24 runs
+another window had the keyboard at some point.
+
+**The worst frames got worse in one row.** The slowest 1% of frames went from 21 fps to 30 fps at 20,000 objects,
+and from 9 fps to 12 fps at 60,000 objects on the 60 Hz monitor. At 60,000 objects on the 200 Hz monitor it went
+from 9 fps to 5 fps: the longest frame of each run was 115 to 146 ms with the extension hidden, and 310, 574, 385
+and 1015 ms with it offered. Frames also arrive less evenly at 20,000 objects on that monitor: half of them within
+5 ms of the one before, and one in twenty after 22 ms or more.
+
+Why has not been traced. What is known: with the extension the page needs under a millisecond for a frame, and the
+GPU process needs 9 to 18 ms to draw it, so for the first time in these scenes the page is far the faster side. One
+candidate, from reading the code and not from a measurement: nothing holds the page to the GPU process's pace until
+the memory the two share for commands is full, and the page then waits for everything in it to be drawn. That is the
+next change to look at.
+
+Chrome 157 as a reference, in the same rounds: 26.7 fps at 60,000 objects on the 60 Hz monitor (23.3, 23.1, 30.7,
+30.1). It is not like for like, because Chrome's frames ticked at 179 Hz in those runs, not at 60 Hz. On the 200 Hz
+monitor Chrome's runs are of no use: one of the four had its page hidden, and the others gave 26.7 to 60.2 fps at
+20,000 objects.
+
+Checked besides the numbers:
+
+- A new test, `Tests/LibWeb/Text/input/WebGL/multi-draw.html`, draws four squares that take their colour from
+  `gl_DrawID` with each of the four functions, in both kinds of context, and reads the pixels back: 10 ways of
+  drawing, 12 lists that do not fit, 4 errors that only GL can find, and a draw after the errors. With it, upstream's
+  WebGL tests pass, 41 of 41.
+- The same page in Chrome prints the same in 68 of its 72 lines. The other four are two cases, once per kind of
+  context. An offset of 2<sup>40</sup> into a list: Chrome takes offsets as 32 bit numbers, so it becomes 0 and Chrome
+  draws; the specification says 64 bit, and Ladybird reports `INVALID_OPERATION`. A negative offset into the element
+  array buffer: Ladybird reports `INVALID_VALUE`, as its `drawElements` does, and Chrome `INVALID_OPERATION`.
+- The scene's picture is the same either way. `batched` reports a hash of the pixels of the frame at 3 seconds:
+  it is the same with the extension hidden and offered, at 3,000 and at 20,000 objects, and at 3,000 the same as
+  Chrome's.
+- `capabilities.py` (see [the benchmark's README](../README.md)): Ladybird now offers 14 extensions in WebGL 1 and 10
+  in WebGL 2, one more each. Chrome offers 35 and 32 on this PC (`capabilities-*`).
+
+Not run: four unit tests in Rust that came with the change (how the GPU process splits the lists, what the page
+records, where a list ends). They compile, but upstream's test programs for single Rust crates do not link on Windows
+(55 symbols missing, none of them from this change), and the one for the page's side was only type-checked.
+
+One run failed: the first try of `batched` at 20,000 objects reported nothing, while a compile was running on the
+PC. The 39 runs after it all reported, 7 tries and the 32 above.

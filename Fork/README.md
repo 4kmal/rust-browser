@@ -44,6 +44,7 @@ Each is one commit on `windows-perf`, measured before and after with the benchma
 |---|---|---|
 | WebGL frames are ordered before compositing by a GPU fence that ANGLE's Direct3D 11 device and Skia's Direct3D 12 device share, instead of stopping the GPU process on every frame until the GPU is idle (`glFinish`). | `Services/Compositor/OpenGLContext.cpp` | `LADYBIRD_WEBGL_SYNC=finish` brings the old behaviour back. `LADYBIRD_WEBGL_SYNC_LOG=1` prints how long each frame waited. |
 | Pixels of a canvas or an image that becomes a WebGL texture are copied into the layout WebGL wants, where that changes no value, instead of being drawn into it with Skia on the CPU. Rows that need arithmetic (alphas other than none and all, unless they are kept as they are) are still drawn. | `Services/Compositor/BitmapExport.cpp` | `LADYBIRD_WEBGL_UPLOAD_CONVERSION=draw` brings the old behaviour back. |
+| The WebGL extension `WEBGL_multi_draw` is offered, so a page draws a batch of objects (a three.js `BatchedMesh`) with one call that carries a list, instead of a uniform and a draw call per object. | `Libraries/LibWeb/Bindings/Rust/src/web_gl/web_gl_multi_draw.rs`, `Services/Compositor/Rust/src/webgl/custom.rs` | `LADYBIRD_WEBGL_HIDDEN_EXTENSIONS=WEBGL_multi_draw` hides it from pages. The variable takes any extensions' names, separated by commas. |
 
 Tried and not kept, with the reasons in the same file:
 
@@ -51,7 +52,8 @@ Tried and not kept, with the reasons in the same file:
 |---|---|
 | WebGL buffers shown by Windows as they are, without a copy into a swap chain per frame. No gain where it worked, and the picture froze whenever the GPU was the limit. | `notes/webgl-direct-presentation.patch` |
 
-The switches are environment variables, read by the GPU process when it starts:
+The switches are environment variables, read when the browser's processes start (the first two by the GPU process,
+the third by each page's process):
 
 ```powershell
 $env:LADYBIRD_WEBGL_SYNC = 'finish'; .\Fork\run.ps1 https://threejs.org/examples/

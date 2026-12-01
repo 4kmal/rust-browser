@@ -23,7 +23,7 @@ param(
     [int] $Runs = 3,
     [int] $Seconds = 12,
     [int] $Warmup = 3,
-    [string[]] $Scenes = @('pacing', 'drawcalls', 'instanced', 'fillrate', 'postfx', 'uploads'),
+    [string[]] $Scenes = @('pacing', 'drawcalls', 'batched', 'instanced', 'fillrate', 'postfx', 'uploads'),
     # Per-scene parameters, such as 'n.drawcalls=8000' (see harness.js).
     [string[]] $Loads = @(),
     [string[]] $BrowserArgs = @(),

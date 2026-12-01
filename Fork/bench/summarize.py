@@ -16,7 +16,7 @@ from collections import defaultdict
 from pathlib import Path
 
 RESULTS = Path(__file__).resolve().parent / "results"
-SCENES = ["pacing", "drawcalls", "instanced", "fillrate", "postfx", "uploads"]
+SCENES = ["pacing", "drawcalls", "batched", "instanced", "fillrate", "postfx", "uploads"]
 COLUMNS = [
     ("avgFps", "avg fps"),
     ("low1Fps", "1% low fps"),

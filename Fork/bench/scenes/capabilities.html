@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>capabilities</title>
+<link rel="stylesheet" href="../bench.css">
+</head>
+<body class="scene">
+<script type="module">
+// Not a benchmark: a record of what the browser's WebGL offers a page.
+//
+// For WebGL 1 and WebGL 2 it lists the extensions, a few limits, and whether a page can draw into textures of the
+// kinds that three.js uses for post-processing and HDR. The lists go into the result (details.webgl, details.webgl2),
+// so that two browsers, or two builds, can be compared with capabilities.py.
+
+import { THREE, createRenderer, run } from '../harness.js';
+
+function canDrawInto(gl, internalFormat, format, type) {
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, 4, 4, 0, format, type, null);
+    const framebuffer = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+    const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    const clean = gl.getError() === gl.NO_ERROR;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.deleteFramebuffer(framebuffer);
+    gl.deleteTexture(texture);
+    return complete && clean;
+}
+
+function describe(kind) {
+    const gl = document.createElement('canvas').getContext(kind);
+    if (!gl)
+        return null;
+    const extensions = (gl.getSupportedExtensions() || []).slice().sort();
+    // An extension only counts once the page has asked for it.
+    for (const name of extensions)
+        gl.getExtension(name);
+
+    const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
+    const drawInto = {};
+    if (kind === 'webgl2') {
+        drawInto['RGBA16F'] = canDrawInto(gl, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
+        drawInto['RGBA32F'] = canDrawInto(gl, gl.RGBA32F, gl.RGBA, gl.FLOAT);
+        drawInto['R11F_G11F_B10F'] = canDrawInto(gl, gl.R11F_G11F_B10F, gl.RGB, gl.FLOAT);
+        drawInto['RGBA8'] = canDrawInto(gl, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE);
+    } else {
+        const halfFloat = gl.getExtension('OES_texture_half_float');
+        if (halfFloat)
+            drawInto['RGBA half float'] = canDrawInto(gl, gl.RGBA, gl.RGBA, halfFloat.HALF_FLOAT_OES);
+        if (gl.getExtension('OES_texture_float'))
+            drawInto['RGBA float'] = canDrawInto(gl, gl.RGBA, gl.RGBA, gl.FLOAT);
+        drawInto['RGBA 8 bit'] = canDrawInto(gl, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE);
+    }
+
+    const limits = {
+        MAX_TEXTURE_SIZE: gl.getParameter(gl.MAX_TEXTURE_SIZE),
+        MAX_CUBE_MAP_TEXTURE_SIZE: gl.getParameter(gl.MAX_CUBE_MAP_TEXTURE_SIZE),
+        MAX_RENDERBUFFER_SIZE: gl.getParameter(gl.MAX_RENDERBUFFER_SIZE),
+        MAX_VERTEX_ATTRIBS: gl.getParameter(gl.MAX_VERTEX_ATTRIBS),
+        MAX_TEXTURE_IMAGE_UNITS: gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS),
+        MAX_VERTEX_TEXTURE_IMAGE_UNITS: gl.getParameter(gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS),
+        MAX_VERTEX_UNIFORM_VECTORS: gl.getParameter(gl.MAX_VERTEX_UNIFORM_VECTORS),
+        MAX_FRAGMENT_UNIFORM_VECTORS: gl.getParameter(gl.MAX_FRAGMENT_UNIFORM_VECTORS),
+    };
+    if (kind === 'webgl2') {
+        limits.MAX_SAMPLES = gl.getParameter(gl.MAX_SAMPLES);
+        limits.MAX_DRAW_BUFFERS = gl.getParameter(gl.MAX_DRAW_BUFFERS);
+        limits.MAX_COLOR_ATTACHMENTS = gl.getParameter(gl.MAX_COLOR_ATTACHMENTS);
+        limits.MAX_3D_TEXTURE_SIZE = gl.getParameter(gl.MAX_3D_TEXTURE_SIZE);
+        limits.MAX_ARRAY_TEXTURE_LAYERS = gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS);
+        limits.MAX_UNIFORM_BUFFER_BINDINGS = gl.getParameter(gl.MAX_UNIFORM_BUFFER_BINDINGS);
+    }
+    const anisotropy = gl.getExtension('EXT_texture_filter_anisotropic');
+    if (anisotropy)
+        limits.MAX_TEXTURE_MAX_ANISOTROPY = gl.getParameter(anisotropy.MAX_TEXTURE_MAX_ANISOTROPY_EXT);
+
+    return {
+        version: gl.getParameter(gl.VERSION),
+        shadingLanguage: gl.getParameter(gl.SHADING_LANGUAGE_VERSION),
+        renderer: debugInfo ? gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
+        antialias: gl.getContextAttributes().antialias,
+        extensions,
+        drawInto,
+        limits,
+    };
+}
+
+const details = { webgl: describe('webgl'), webgl2: describe('webgl2') };
+
+const renderer = createRenderer();
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x101418);
+const camera = new THREE.OrthographicCamera(0, 1, 1, 0, -1, 1);
+
+run({
+    name: 'capabilities',
+    renderer,
+    details,
+    frame() {
+        renderer.render(scene, camera);
+    },
+});
+</script>
+</body>
+</html>

@@ -72,3 +72,56 @@ Checked besides the numbers:
 
 Not checked: Ladybird's own LibWeb tests were not run. They paint on the CPU, where this change keeps `glFinish`, so
 they would not exercise the fence.
+
+Checked again later the same day, under a load the first check did not have: the scene at 512 steps, which holds the
+GPU at about 30 frames a second, with the pictures copied from a 60 Hz monitor's output
+(`check-sync.ps1 -Steps 512 -From screen`). 400 pictures in 12 runs each showed a whole frame, and within a run
+nearly every picture showed a different one. With `glFinish`, 60 of 60 did too.
+
+How much that proves is limited. With nothing ordering the two devices the check failed earlier in the day (1 of 40
+pictures at 32 steps, 9 of 60 at 512), but when repeated after these runs it passed 420 pictures in a row (300 at
+512 steps, 120 at 32): on a busy GPU the driver holds `glFlush` back for about 28 ms a frame by itself, which is usually long enough for the frame to
+be finished. So the fault that the fence prevents is intermittent on this PC, and a clean check is evidence that the
+fence works, not proof. What makes it sound is that Direct3D 12 guarantees a queue runs nothing past a `Wait` before
+the fence is reached.
+
+## Change 2, tried and not kept: showing WebGL buffers without a copy, 1 December 2026
+
+Every WebGL frame is copied into a swap chain, which is then presented. A profile of the GPU process during
+`drawcalls` showed its main thread inside that `Present` call for about a third of the time, 7 ms a frame. The change
+handed the buffers that ANGLE draws into to Windows as they are (DirectComposition composition textures), which is
+how the browser already shows the tiles of a page. It is kept as
+[notes/webgl-direct-presentation.patch](../../notes/webgl-direct-presentation.patch) and is not in the browser.
+
+**It gained nothing where it worked.** Two rounds on the 60 Hz monitor, one run with the copy and one without per
+round (labels `ab-present-copy-60hz` and `ab-present-direct-60hz`):
+
+| scene | with the copy | without | |
+|---|---:|---:|---|
+| pacing | 60 fps, 60 fps | 60 fps, 60 fps | level |
+| drawcalls | 59.9 fps, 59.6 fps | 58.4 fps, 58.7 fps | both at the monitor's rate; slowest 1% of frames 52 and 39 fps against 26 and 25 fps |
+| uploads | 48.9 fps, 47.5 fps | 48.5 fps, 48.2 fps | level |
+
+The time in `Present` is not what holds these scenes back: `drawcalls` and `uploads` are limited by the page's
+script, in another process.
+
+**It broke where the GPU is the limit.** As soon as the GPU needed longer for a frame than one refresh of the monitor
+(192 steps and more in `synccheck`), `IDCompositionDevice::Commit` began to fail within its first 60 calls with
+`0x88810001`, "the presentation manager has been lost", and failed every time from then on. The page went on drawing
+at full rate, and the picture on screen stood still: 1 or 2 different frames in 40 to 60 pictures. At 32 and 96 steps
+no call failed.
+
+What it was not:
+
+- Not the number of buffers: the same with 3, 4, 6 and 8.
+- Not the way frames are kept whole: the same with the fence, with `glFinish`, and with neither.
+- Not a lost GPU device: the Direct3D 11 device that the composition textures are made on reported nothing.
+- Not composition textures under load as such: the page's own tiles, changed every frame next to the canvas
+  (`dom=1`) under the same load, were never refused.
+
+Why Windows refuses these textures and not the tiles was not found. One difference left untried: Chromium makes a
+composition texture from the texture of the device that draws into it, and here it was made from the same texture
+opened on a third device.
+
+The check had a hole, which this found: it counted 300 pictures of the frozen screen as 300 whole frames. It now also
+fails when the pictures hardly differ from one another.

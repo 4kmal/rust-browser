@@ -44,6 +44,12 @@ Each is one commit on `windows-perf`, measured before and after with the benchma
 |---|---|---|
 | WebGL frames are ordered before compositing by a GPU fence that ANGLE's Direct3D 11 device and Skia's Direct3D 12 device share, instead of stopping the GPU process on every frame until the GPU is idle (`glFinish`). | `Services/Compositor/OpenGLContext.cpp` | `LADYBIRD_WEBGL_SYNC=finish` brings the old behaviour back. `LADYBIRD_WEBGL_SYNC_LOG=1` prints how long each frame waited. |
 
+Tried and not kept, with the reasons in the same file:
+
+| Change | Kept as |
+|---|---|
+| WebGL buffers shown by Windows as they are, without a copy into a swap chain per frame. No gain where it worked, and the picture froze whenever the GPU was the limit. | `notes/webgl-direct-presentation.patch` |
+
 The switches are environment variables, read by the GPU process when it starts:
 
 ```powershell

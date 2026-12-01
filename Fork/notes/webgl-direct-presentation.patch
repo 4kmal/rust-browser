@@ -1,0 +1,549 @@
+Shows the color buffers of a WebGL canvas to Windows as they are (DirectComposition composition textures), instead
+of copying every frame into a swap chain. Tried on 1 December 2026 and not kept: see "Change 2" in
+Fork/bench/results/README.md for what it did and why. Kept here so that the next attempt need not start from nothing.
+
+Applies to 9f8102b928e ("Compositor: Order WebGL frames on Windows with a fence, not glFinish"):
+
+    git apply Fork/notes/webgl-direct-presentation.patch
+
+LADYBIRD_WEBGL_PRESENT=copy brings the swap chain back. The lines marked DIAGNOSTIC-ONLY are what the search for the
+cause used, not part of the change: with LADYBIRD_WEBGL_SYNC_LOG=1 they print who holds the buffers when a frame is
+not shown and the first refused commit, and LADYBIRD_WEBGL_DIAG_SPARES=<n> limits the spare buffers.
+
+diff --git a/Services/Compositor/CompositorState.cpp b/Services/Compositor/CompositorState.cpp
+index 7231ec00540..d809d6bcb06 100644
+--- a/Services/Compositor/CompositorState.cpp
++++ b/Services/Compositor/CompositorState.cpp
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include <AK/Math.h>
++#include <AK/QuickSort.h>
+ #include <AK/Random.h>
+ #include <AK/StdLibExtras.h>
+ #include <AK/TemporaryChange.h>
+@@ -1310,6 +1311,10 @@ u64 CompositorState::submit_frame(Gfx::PaintingSurface* surface)
+ {
+     auto token = m_next_gpu_work_token++;
+     m_gpu_work_in_flight.set(token);
++#ifdef USE_DIRECTX
++    if (auto drawing_is_finished = OpenGLContext::check_for_drawing_shown_by_window_server())
++        m_frames_waiting_for_drawing.set(token, { move(drawing_is_finished), false });
++#endif
+     auto& event_loop = Core::EventLoop::current();
+     auto did_finish = [self = NonnullRefPtr { *this }, &event_loop, token] {
+         if (self->m_frame_being_submitted == token)
+@@ -1333,6 +1338,16 @@ u64 CompositorState::submit_frame(Gfx::PaintingSurface* surface)
+ 
+ void CompositorState::gpu_work_finished(u64 token)
+ {
++#ifdef USE_DIRECTX
++    // The frame stays in flight, so check_gpu_completions() keeps asking until the drawing is finished too.
++    if (auto frame = m_frames_waiting_for_drawing.find(token); frame != m_frames_waiting_for_drawing.end()) {
++        if (!frame->value.drawing_is_finished()) {
++            frame->value.work_of_this_device_is_finished = true;
++            return;
++        }
++        m_frames_waiting_for_drawing.remove(token);
++    }
++#endif
+     m_gpu_work_in_flight.remove(token);
+     if (m_gpu_work_in_flight.is_empty() && m_gpu_completion_timer)
+         m_gpu_completion_timer->stop();
+@@ -1408,6 +1423,17 @@ void CompositorState::check_gpu_completions()
+     if (m_skia_backend_context)
+         m_skia_backend_context->check_async_work_completion();
+ 
++#ifdef USE_DIRECTX
++    Vector<u64> drawn_frames;
++    for (auto& [token, frame] : m_frames_waiting_for_drawing) {
++        if (frame.work_of_this_device_is_finished && frame.drawing_is_finished())
++            drawn_frames.append(token);
++    }
++    quick_sort(drawn_frames);
++    for (auto token : drawn_frames)
++        gpu_work_finished(token);
++#endif
++
+     if (m_gpu_work_in_flight.is_empty() && m_gpu_completion_timer)
+         m_gpu_completion_timer->stop();
+ }
+diff --git a/Services/Compositor/CompositorState.h b/Services/Compositor/CompositorState.h
+index f32377d42d6..8a53977a41a 100644
+--- a/Services/Compositor/CompositorState.h
++++ b/Services/Compositor/CompositorState.h
+@@ -227,6 +227,15 @@ private:
+     u64 m_next_gpu_work_token { 1 };
+     Optional<u64> m_frame_being_submitted;
+     Optional<u64> m_frame_submitted_with_no_gpu_work_in_flight;
++#ifdef USE_DIRECTX
++    // A frame whose GPU work is not finished before the pages' own drawing is, on another device, into the WebGL
++    // buffers that the window server shows as they are.
++    struct FrameWaitingForDrawing {
++        Function<bool()> drawing_is_finished;
++        bool work_of_this_device_is_finished { false };
++    };
++    HashMap<u64, FrameWaitingForDrawing> m_frames_waiting_for_drawing;
++#endif
+     RefPtr<Core::Timer> m_gpu_completion_timer;
+     // The contexts that draw a video sink with a new frame, while the video sinks are updated for a display tick.
+     Vector<u64>* m_contexts_with_new_video_frames { nullptr };
+diff --git a/Services/Compositor/OpenGLContext.cpp b/Services/Compositor/OpenGLContext.cpp
+index 7c2b3c617ae..85a56e04d53 100644
+--- a/Services/Compositor/OpenGLContext.cpp
++++ b/Services/Compositor/OpenGLContext.cpp
+@@ -24,6 +24,7 @@ extern "C" {
+ #include <AK/HashMap.h>
+ #include <AK/OwnPtr.h>
+ #include <AK/String.h>
++#include <AK/StringBuilder.h> // DIAGNOSTIC-ONLY
+ #include <Compositor/PaintingSurface.h>
+ #include <LibGfx/Bitmap.h>
+ #include <LibGfx/SharedImageBuffer.h>
+@@ -38,6 +39,7 @@ extern "C" {
+ #include <core/SkImage.h>
+ 
+ #ifdef USE_DIRECTX
++#    include <AK/AllOf.h>
+ #    include <AK/Time.h>
+ #    include <LibCore/Environment.h>
+ #    include <LibGfx/D3DSharedTexture.h>
+@@ -93,8 +95,13 @@ struct OpenGLContext::Impl {
+     // before the latest present may still be reading on the GPU. A fourth is allocated only while the window server
+     // shows the buffers itself and still reads the other two. The CPU painting surface is a copy made when
+     // presenting, so it only uses the first.
++    // On Windows, a window server that shows the buffers as they are holds on to the one it shows and to each one
++    // before it that it has yet to stop reading, which takes it longer the busier the GPU is, while each frame on its
++    // way to it holds another. So more spare buffers are allocated there as they are needed, up to as many buffers in
++    // all as a PresentableSurfacePool holds at most.
+     static constexpr size_t usual_color_buffer_count = 3;
+-    Array<ColorBuffer, usual_color_buffer_count + 1> color_buffers {};
++    static constexpr size_t maximum_spare_color_buffer_count = 5;
++    Array<ColorBuffer, usual_color_buffer_count + maximum_spare_color_buffer_count> color_buffers {};
+     // What Skia draws for an upload into one of the page's textures, at the size of the latest upload.
+     ColorBuffer upload_color_buffer {};
+     Gfx::IntSize upload_color_buffer_size {};
+@@ -120,9 +127,15 @@ struct OpenGLContext::Impl {
+     FrameFence frame_fence {};
+     FrameFenceState frame_fence_state { FrameFenceState::NotCreated };
+ 
++    // The window server shows the color buffers as they are, instead of copies of them in a swap chain. It reads a
++    // buffer in no order with either device, so a frame is only handed to it once ANGLE's device has drawn it: see
++    // check_for_drawing_shown_by_window_server().
++    bool window_server_shows_color_buffers { false };
++
+     // What LADYBIRD_WEBGL_SYNC_LOG reports: how long this thread stood still per frame to keep the two devices in order.
+     struct {
+         u64 frames { 0 };
++        u64 frames_not_shown { 0 };
+         AK::Duration total {};
+         AK::Duration longest {};
+         Optional<MonotonicTime> last_report {};
+@@ -490,6 +503,17 @@ void OpenGLContext::create_texture_from_egl_image(ColorBuffer& color_buffer)
+ #endif
+ 
+ #ifdef USE_DIRECTX
++// LADYBIRD_WEBGL_PRESENT=copy brings back the copy of every frame into a swap chain, to compare the two ways of
++// showing a frame.
++static bool copies_frames_into_swap_chain()
++{
++    static bool const result = [] {
++        auto value = Core::Environment::get("LADYBIRD_WEBGL_PRESENT"sv);
++        return value.has_value() && *value == "copy"sv;
++    }();
++    return result;
++}
++
+ bool OpenGLContext::allocate_d3d_color_buffer(ColorBuffer& color_buffer, Gfx::IntSize size, Gfx::PaintingSurface::Origin origin)
+ {
+     auto d3d11_device = get_d3d11_device(m_impl->display);
+@@ -519,14 +543,21 @@ bool OpenGLContext::allocate_d3d_color_buffer(ColorBuffer& color_buffer, Gfx::In
+         return false;
+     }
+ 
+-    auto painting_surface = Gfx::PaintingSurface::create_from_d3d_texture(*m_skia_backend_context, texture.release_value(), origin);
++    auto shared_texture = texture.release_value();
++    auto painting_surface = Gfx::PaintingSurface::create_from_d3d_texture(*m_skia_backend_context, shared_texture, origin);
+     if (painting_surface.is_error()) {
+         dbgln("Compositor: {}", painting_surface.error());
+         free_color_buffer(color_buffer);
+         return false;
+     }
+     color_buffer.painting_surface = painting_surface.release_value();
+-    color_buffer.presentable_surface = PresentableSurface::create_copied_into_swap_chain(*color_buffer.painting_surface, origin);
++    // Where the window server can show the texture as it is, a frame needs neither a copy into a swap chain nor that
++    // swap chain's Present(), which stops this thread until the window server takes the frame.
++    m_impl->window_server_shows_color_buffers = !copies_frames_into_swap_chain() && PresentableSurface::window_server_shows_d3d_shared_textures_of(*m_skia_backend_context);
++    if (m_impl->window_server_shows_color_buffers)
++        color_buffer.presentable_surface = PresentableSurface::create_over_d3d_shared_texture(*color_buffer.painting_surface, origin, move(shared_texture));
++    else
++        color_buffer.presentable_surface = PresentableSurface::create_copied_into_swap_chain(*color_buffer.painting_surface, origin);
+ 
+     create_texture_from_egl_image(color_buffer);
+     return true;
+@@ -842,6 +873,32 @@ bool OpenGLContext::create_frame_fence()
+     return fence.reached_event != nullptr;
+ }
+ 
++// What ANGLE's device may not have drawn yet into buffers that the window server shows as they are: per context, its
++// fence and the value that the fence reaches once the latest presented frame is drawn.
++struct DrawingShownByWindowServer {
++    Microsoft::WRL::ComPtr<ID3D11Fence> fence;
++    u64 value { 0 };
++
++    bool is_finished() const { return fence->GetCompletedValue() >= value; }
++};
++
++static Vector<DrawingShownByWindowServer>& drawing_shown_by_window_server()
++{
++    static Vector<DrawingShownByWindowServer> drawing;
++    return drawing;
++}
++
++Function<bool()> OpenGLContext::check_for_drawing_shown_by_window_server()
++{
++    auto& drawing = drawing_shown_by_window_server();
++    drawing.remove_all_matching([](auto const& entry) { return entry.is_finished(); });
++    if (drawing.is_empty())
++        return {};
++    return [unfinished = drawing] {
++        return all_of(unfinished, [](auto const& entry) { return entry.is_finished(); });
++    };
++}
++
+ // Makes Skia's device run what it is given from now on only after ANGLE's device has run everything the page has
+ // drawn so far, without this thread waiting for either. Returns false when that cannot be arranged, and the caller
+ // has to wait for the GPU instead.
+@@ -868,6 +925,15 @@ bool OpenGLContext::order_compositing_after_drawing()
+     fence.last_signaled_value = value;
+     fence.d3d11_context->Flush();
+ 
++    if (m_impl->window_server_shows_color_buffers) {
++        auto& drawing = drawing_shown_by_window_server();
++        auto entry = drawing.find_if([&](auto const& entry) { return entry.fence == fence.d3d11_fence; });
++        if (entry.is_end())
++            drawing.append({ fence.d3d11_fence, value });
++        else
++            entry->value = value;
++    }
++
+     // Skia's queue starts nothing it is given after this before ANGLE's device has reached that mark.
+     if (FAILED(m_skia_backend_context->direct3d_context().queue()->Wait(fence.d3d12_fence.Get(), value)))
+         return false;
+@@ -902,9 +968,9 @@ void OpenGLContext::note_time_spent_on_sync(AK::Duration duration)
+         name = "none"sv;
+     else if (drawing_sync() == DrawingSync::Fence && m_impl->frame_fence_state == Impl::FrameFenceState::Ready)
+         name = "fence"sv;
+-    dbgln("Compositor: WebGL sync ({}): {} frames, {:.2f} ms per frame, {:.2f} ms at most", name, timing.frames,
++    dbgln("Compositor: WebGL sync ({}): {} frames, {:.2f} ms per frame, {:.2f} ms at most, {} not shown for want of a free buffer", name, timing.frames,
+         static_cast<double>(timing.total.to_microseconds()) / 1000.0 / static_cast<double>(timing.frames),
+-        static_cast<double>(timing.longest.to_microseconds()) / 1000.0);
++        static_cast<double>(timing.longest.to_microseconds()) / 1000.0, timing.frames_not_shown);
+     timing = {};
+     timing.last_report = now;
+ }
+@@ -953,6 +1019,31 @@ void OpenGLContext::present_drawing_buffer([[maybe_unused]] bool preserve_drawin
+     flush_drawing_buffer();
+ 
+     auto presented_index = m_impl->drawing_color_buffer_index;
++    Optional<size_t> free_index;
++    if (!m_impl->uses_cpu_painting_surface)
++        free_index = next_color_buffer_index_after(presented_index);
++#    if defined(USE_DIRECTX)
++    // NB: The window server shows a buffer as it is, so the page must not go on to draw into one that the window
++    //     server still reads. With every other buffer busy, the page keeps this one, and this frame is not shown:
++    //     the frame presented before it stays.
++    if (!m_impl->uses_cpu_painting_surface && !free_index.has_value() && m_impl->window_server_shows_color_buffers
++        && m_impl->presented_color_buffer_index.has_value() && *m_impl->presented_color_buffer_index != presented_index) {
++        ++m_impl->sync_timing.frames_not_shown;
++        // DIAGNOSTIC-ONLY
++        if (logs_sync_timing()) {
++            StringBuilder states;
++            for (size_t index = 0; index < m_impl->color_buffers.size(); ++index) {
++                auto const& surface = m_impl->color_buffers[index].presentable_surface;
++                if (!surface)
++                    continue;
++                states.appendff(" {}{}:leases={},server={}", index, index == presented_index ? "(drawn)"sv : index == *m_impl->presented_color_buffer_index ? "(presented)"sv : ""sv,
++                    surface->diagnostic_lease_count(), surface->diagnostic_is_read_by_window_server());
++            }
++            dbgln("Compositor: DIAG frame not shown:{}", states.string_view());
++        }
++        return;
++    }
++#    endif
+     m_impl->presented_color_buffer_index = presented_index;
+     if (m_impl->uses_cpu_painting_surface)
+         return;
+@@ -961,7 +1052,9 @@ void OpenGLContext::present_drawing_buffer([[maybe_unused]] bool preserve_drawin
+     auto& presented_color_buffer = m_impl->color_buffers[presented_index];
+     presented_color_buffer.painting_surface->notify_content_will_change();
+ 
+-    auto next_index = next_color_buffer_index_after(presented_index);
++    // With every buffer busy, the page draws into one that is. That only happens where compositing copies the buffer,
++    // and there the usual buffers and one spare are all allocated by then.
++    auto next_index = free_index.value_or((presented_index + 1) % (Impl::usual_color_buffer_count + 1));
+     auto& next_color_buffer = m_impl->color_buffers[next_index];
+     // NB: Without a second color buffer the page keeps drawing into the presented one, which a frame composited
+     //     while it draws can catch half drawn.
+@@ -981,8 +1074,8 @@ void OpenGLContext::present_drawing_buffer([[maybe_unused]] bool preserve_drawin
+ 
+ #ifdef ENABLE_WEBGL
+ // The buffer after the presented one, unless the window server still reads it or a frame on its way there holds it.
+-// Then the other usual buffer, and when that one is busy too, the spare.
+-size_t OpenGLContext::next_color_buffer_index_after(size_t presented_index) const
++// Then the other usual buffer, and when that one is busy too, a spare one. None when every buffer is busy.
++Optional<size_t> OpenGLContext::next_color_buffer_index_after(size_t presented_index) const
+ {
+     auto& color_buffers = m_impl->color_buffers;
+     auto is_busy = [&](size_t index) {
+@@ -994,16 +1087,34 @@ size_t OpenGLContext::next_color_buffer_index_after(size_t presented_index) cons
+         return false;
+ #    endif
+     };
+-    auto spare_index = Impl::usual_color_buffer_count;
+-    auto buffer_count = color_buffers[spare_index].is_allocated() ? color_buffers.size() : Impl::usual_color_buffer_count;
++    size_t spare_count = 1;
++#    if defined(USE_DIRECTX)
++    if (m_impl->window_server_shows_color_buffers) {
++        spare_count = Impl::maximum_spare_color_buffer_count;
++        // DIAGNOSTIC-ONLY
++        static Optional<size_t> const diagnostic_spare_count = [] -> Optional<size_t> {
++            auto value = Core::Environment::get("LADYBIRD_WEBGL_DIAG_SPARES"sv);
++            if (!value.has_value())
++                return {};
++            return value->to_number<size_t>();
++        }();
++        if (diagnostic_spare_count.has_value())
++            spare_count = min(*diagnostic_spare_count, Impl::maximum_spare_color_buffer_count);
++    }
++#    endif
++    auto maximum_buffer_count = Impl::usual_color_buffer_count + spare_count;
++    // Spares are allocated one after the other, so the allocated ones come first.
++    auto buffer_count = Impl::usual_color_buffer_count;
++    while (buffer_count < maximum_buffer_count && color_buffers[buffer_count].is_allocated())
++        ++buffer_count;
+     for (size_t step = 1; step < buffer_count; ++step) {
+         auto index = (presented_index + step) % buffer_count;
+         if (!is_busy(index))
+             return index;
+     }
+-    if (!color_buffers[spare_index].is_allocated())
+-        return spare_index;
+-    return (presented_index + 1) % buffer_count;
++    if (buffer_count < maximum_buffer_count)
++        return buffer_count;
++    return {};
+ }
+ 
+ bool OpenGLContext::allocate_color_buffer(ColorBuffer& color_buffer)
+diff --git a/Services/Compositor/OpenGLContext.h b/Services/Compositor/OpenGLContext.h
+index 2d8822361d7..18e55a58d71 100644
+--- a/Services/Compositor/OpenGLContext.h
++++ b/Services/Compositor/OpenGLContext.h
+@@ -6,8 +6,10 @@
+ 
+ #pragma once
+ 
++#include <AK/Function.h>
+ #include <AK/NonnullOwnPtr.h>
+ #include <AK/NonnullRefPtr.h>
++#include <AK/Optional.h>
+ #include <AK/OwnPtr.h>
+ #include <AK/RefPtr.h>
+ #include <AK/StringView.h>
+@@ -73,6 +75,12 @@ public:
+     // The source size is the part of the image to copy, which can be smaller than the image.
+     bool copy_image_into_bound_texture(SkImage const&, Gfx::IntSize source_size, Gfx::IntSize, u32 target, i32 level, i32 xoffset, i32 yoffset, bool flip_y, bool premultiply_alpha);
+ 
++#if defined(USE_DIRECTX)
++    // Answers whether the GPU has finished everything that pages presented, before this was called, into buffers that
++    // the window server shows as they are. Null when it has already.
++    static Function<bool()> check_for_drawing_shown_by_window_server();
++#endif
++
+ private:
+     struct ColorBuffer;
+ 
+@@ -86,7 +94,7 @@ private:
+     void free_surface_resources();
+     void free_color_buffer(ColorBuffer&);
+     bool allocate_color_buffer(ColorBuffer&);
+-    size_t next_color_buffer_index_after(size_t presented_index) const;
++    Optional<size_t> next_color_buffer_index_after(size_t presented_index) const;
+     bool allocate_shared_color_buffer(ColorBuffer&, Gfx::IntSize, Gfx::PaintingSurface::Origin);
+     void attach_color_buffer_to_default_framebuffer(ColorBuffer const&);
+     u32 color_buffer_texture_target() const;
+diff --git a/Services/Compositor/PresentableSurface.cpp b/Services/Compositor/PresentableSurface.cpp
+index d86cf425243..d9a292d1a7e 100644
+--- a/Services/Compositor/PresentableSurface.cpp
++++ b/Services/Compositor/PresentableSurface.cpp
+@@ -86,13 +86,18 @@ NonnullRefPtr<PresentableSurface> PresentableSurface::create_copied_into_swap_ch
+     return create_with_window_server_surface(move(painting_surface), origin, { .kind = RustFFI::WindowServerSurfaceKind::CopiedIntoSwapChain, .handle = nullptr, .owner = {} });
+ }
+ 
++bool PresentableSurface::window_server_shows_d3d_shared_textures_of(Gfx::SkiaBackendContext& skia_backend_context)
++{
++    auto main_thread_context = Gfx::SkiaBackendContext::the_main_thread_context();
++    return &skia_backend_context == main_thread_context.ptr() && skia_backend_context.sk_context() && skia_backend_context.sk_context()->backend() == GrBackendApi::kDirect3D
++        && RustFFI::compositor_window_server_can_show_surfaces_shared_with_it(skia_backend_context.direct3d_context().adapter());
++}
++
+ // A surface that the window server shows as it is where it can, which is a texture shared with it where the main thread's
+ // context paints on Direct3D 12, and one that is copied into a swap chain otherwise.
+ static ErrorOr<NonnullRefPtr<PresentableSurface>> create_surface_shown_by_window_server(Gfx::IntSize size, Gfx::SkiaBackendContext& skia_backend_context)
+ {
+-    auto main_thread_context = Gfx::SkiaBackendContext::the_main_thread_context();
+-    if (!size.is_empty() && &skia_backend_context == main_thread_context.ptr() && skia_backend_context.sk_context() && skia_backend_context.sk_context()->backend() == GrBackendApi::kDirect3D
+-        && RustFFI::compositor_window_server_can_show_surfaces_shared_with_it(skia_backend_context.direct3d_context().adapter())) {
++    if (!size.is_empty() && PresentableSurface::window_server_shows_d3d_shared_textures_of(skia_backend_context)) {
+         auto shared_texture = TRY(Gfx::D3DSharedTexture::create(skia_backend_context.direct3d_context(), size));
+         auto painting_surface = TRY(Gfx::PaintingSurface::create_from_d3d_texture_also_drawn_from(skia_backend_context, shared_texture));
+         return PresentableSurface::create_over_d3d_shared_texture(move(painting_surface), Gfx::PaintingSurface::Origin::TopLeft, move(shared_texture));
+@@ -112,6 +117,17 @@ bool PresentableSurface::is_busy() const
+     return RustFFI::compositor_presentable_surface_is_busy(this);
+ }
+ 
++// DIAGNOSTIC-ONLY
++size_t PresentableSurface::diagnostic_lease_count() const
++{
++    return RustFFI::compositor_presentable_surface_diagnostic_lease_count(this);
++}
++
++bool PresentableSurface::diagnostic_is_read_by_window_server() const
++{
++    return RustFFI::compositor_presentable_surface_diagnostic_is_read_by_window_server(this);
++}
++
+ void PresentableSurface::ref() const
+ {
+     RustFFI::compositor_presentable_surface_retain(this);
+diff --git a/Services/Compositor/PresentableSurface.h b/Services/Compositor/PresentableSurface.h
+index 2c36951036a..bafb031cc18 100644
+--- a/Services/Compositor/PresentableSurface.h
++++ b/Services/Compositor/PresentableSurface.h
+@@ -48,11 +48,16 @@ public:
+     static NonnullRefPtr<PresentableSurface> create_over_d3d_shared_texture(NonnullRefPtr<Gfx::PaintingSurface>, Gfx::PaintingSurface::Origin, NonnullRefPtr<Gfx::D3DSharedTexture>);
+     // Over memory on the GPU that the window server cannot read, which is copied into a swap chain to be shown.
+     static NonnullRefPtr<PresentableSurface> create_copied_into_swap_chain(NonnullRefPtr<Gfx::PaintingSurface>, Gfx::PaintingSurface::Origin);
++    // Whether the window server shows a shared texture as it is, when it is one of the context given.
++    static bool window_server_shows_d3d_shared_textures_of(Gfx::SkiaBackendContext&);
+ #endif
+ 
+     Gfx::PaintingSurface& painting_surface() const;
+     Gfx::IntSize size() const { return painting_surface().size(); }
+     bool is_busy() const;
++    // DIAGNOSTIC-ONLY
++    size_t diagnostic_lease_count() const;
++    bool diagnostic_is_read_by_window_server() const;
+ 
+     void ref() const;
+     void unref() const;
+diff --git a/Services/Compositor/Rust/src/surfaces/presentable_surface.rs b/Services/Compositor/Rust/src/surfaces/presentable_surface.rs
+index 5b6b3b01298..b054d077440 100644
+--- a/Services/Compositor/Rust/src/surfaces/presentable_surface.rs
++++ b/Services/Compositor/Rust/src/surfaces/presentable_surface.rs
+@@ -374,6 +374,18 @@ pub extern "C" fn compositor_presentable_surface_is_busy(surface: &PresentableSu
+     surface.is_busy()
+ }
+ 
++// DIAGNOSTIC-ONLY
++#[unsafe(no_mangle)]
++pub extern "C" fn compositor_presentable_surface_diagnostic_lease_count(surface: &PresentableSurface) -> usize {
++    surface.lease_count.get()
++}
++
++// DIAGNOSTIC-ONLY
++#[unsafe(no_mangle)]
++pub extern "C" fn compositor_presentable_surface_diagnostic_is_read_by_window_server(surface: &PresentableSurface) -> bool {
++    surface.is_read_by_window_server()
++}
++
+ pub struct WeakPresentableSurface(Weak<PresentableSurface>);
+ 
+ /// A weak reference to the surface, which `compositor_weak_presentable_surface_destroy()` gives up.
+diff --git a/Services/Compositor/Rust/src/window_server/direct_composition/mod.rs b/Services/Compositor/Rust/src/window_server/direct_composition/mod.rs
+index 333f153a4d2..8b9f4e475aa 100644
+--- a/Services/Compositor/Rust/src/window_server/direct_composition/mod.rs
++++ b/Services/Compositor/Rust/src/window_server/direct_composition/mod.rs
+@@ -75,8 +75,20 @@ impl Shared {
+         if self.holds_changes_off_screen.get() {
+             return;
+         }
++        // DIAGNOSTIC-ONLY
++        static COMMITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++        static REFUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++        let number = COMMITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+         // SAFETY: The device is live.
+         if let Err(error) = unsafe { self.device.Commit() } {
++            if REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
++                // SAFETY: The device is live.
++                let reason = device::d3d11_device_for_composition_textures()
++                    .map(|device| unsafe { device.GetDeviceRemovedReason() });
++                ak::warnln!(
++                    "Compositor: DIAG first refused commit is number {number}; the Direct3D 11 device for composition textures says: {reason:?}"
++                );
++            }
+             ak::warnln!("Compositor: Unable to commit the visuals of remote layers: {error}");
+         }
+     }
+diff --git a/Services/Compositor/Rust/src/window_server/direct_composition/remote_layer.rs b/Services/Compositor/Rust/src/window_server/direct_composition/remote_layer.rs
+index 7395f6e613b..c18450667d5 100644
+--- a/Services/Compositor/Rust/src/window_server/direct_composition/remote_layer.rs
++++ b/Services/Compositor/Rust/src/window_server/direct_composition/remote_layer.rs
+@@ -526,14 +526,36 @@ impl Natives {
+             return Ok(());
+         }
+ 
++        let shows_surface_already = visuals
++            .content
++            .as_ref()
++            .is_some_and(|shown| Rc::ptr_eq(shown.surface(), &surface));
++        let composition_texture = if shows_surface_already {
++            None
++        } else {
++            self.composition_texture_of(&surface, DXGI_ALPHA_MODE_PREMULTIPLIED, rect_of_size(surface_size))
++        };
++        let shows_composition_texture = if shows_surface_already {
++            visuals.content_visual_shows_composition_texture_of_surface
++        } else {
++            composition_texture.is_some()
++        };
++
+         let content_rect = placement.content_rect;
+-        let transform = placement
++        let mut transform = placement
+             .content_to_viewport
+             .translated(content_rect.x as f32, content_rect.y as f32)
+             .scaled(
+                 content_rect.width as f32 / surface_size.width as f32,
+                 content_rect.height as f32 / surface_size.height as f32,
+             );
++        // The window server shows the rows of a texture from the first one down, whichever way up its content is. A
++        // swap chain is drawn into the right way up.
++        if shows_composition_texture && surface.content_is_upside_down() {
++            transform = transform
++                .translated(0.0, surface_size.height as f32)
++                .scaled(1.0, -1.0);
++        }
+         let content_to_viewport = placement.content_to_viewport;
+         let border_mode = if content_to_viewport.b() == 0.0 && content_to_viewport.c() == 0.0 {
+             DCOMPOSITION_BORDER_MODE_HARD
+@@ -555,16 +577,10 @@ impl Natives {
+             content_visual.SetBorderMode(border_mode)?;
+         }
+ 
+-        if visuals
+-            .content
+-            .as_ref()
+-            .is_some_and(|shown| Rc::ptr_eq(shown.surface(), &surface))
+-        {
++        if shows_surface_already {
+             return Ok(());
+         }
+-        if let Some(composition_texture) =
+-            self.composition_texture_of(&surface, DXGI_ALPHA_MODE_PREMULTIPLIED, rect_of_size(surface_size))
+-        {
++        if let Some(composition_texture) = composition_texture {
+             visuals.swap_chain = None;
+             surface.did_hand_to_window_server();
+             // SAFETY: The visual and the texture are live.

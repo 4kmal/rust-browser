@@ -7,8 +7,12 @@
 # collect.py must be running. The scene clears every frame to red and paints over it, strip by strip, with a slow
 # shader in a colour without red, whose green says which frame it is. So in a picture of the window, red means a frame
 # was shown before the GPU had finished it, and two different greens mean it was shown with part of an older frame.
+# The same green in picture after picture means the window stopped being updated, which is a failure too: a picture
+# that never changes is always whole.
 #
-# The pictures are taken of the browser's own window, on the primary monitor.
+# The pictures are taken of the browser's own window. -From screen copies them from the monitor instead, and then only
+# while the browser's window is the one on top there: a picture of anything else is neither looked at nor kept. Put the
+# window on a monitor nobody is working on with -Monitor, as run-suite.ps1 does.
 
 param(
     [int] $Captures = 40,
@@ -16,6 +20,15 @@ param(
     [string[]] $Environment = @(),
     [string] $ProfilePath = 'C:\lb-profile-bench',
     [int] $Port = 8377,
+    # 'primary', or the end of a monitor's device name, such as DISPLAY1.
+    [string] $Monitor = 'primary',
+    # 'window' asks the window manager to draw the browser's window into a picture. 'screen' copies what the window
+    # manager last put on the monitor, which is what the eye gets, and needs the browser's window to stay in front.
+    [ValidateSet('window', 'screen')] [string] $From = 'window',
+    # More parameters for the scene, such as 'dom=1' (see scenes\synccheck.html).
+    [string[]] $SceneParameters = @(),
+    # File to keep what the browser and its helper processes print in.
+    [string] $KeepLog = '',
     # Folder to keep the pictures that showed a problem in.
     [string] $KeepBadCaptures = ''
 )
@@ -44,6 +57,14 @@ public static class LadybirdSyncCheck {
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT point);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint flags);
+    // Whether the window, or a part of it, is what is on top at a point of the screen.
+    public static bool IsOnTopAt(IntPtr window, int x, int y) {
+        POINT point; point.X = x; point.Y = y;
+        return GetAncestor(WindowFromPoint(point), 2) == window;
+    }
 }
 '@
 [LadybirdSyncCheck]::SetProcessDPIAware() | Out-Null
@@ -61,7 +82,19 @@ if (Test-Path $settingsFile) {
     [System.IO.File]::WriteAllText($settingsFile, '{"firstRunComplete":true}', $noBom)
 }
 
-$url = "http://127.0.0.1:$Port/scenes/synccheck.html?probe=0&n=$Steps&warmup=1&seconds=3600&label=synccheck-screen"
+$screen = if ($Monitor -eq 'primary') { [System.Windows.Forms.Screen]::PrimaryScreen }
+    else { [System.Windows.Forms.Screen]::AllScreens | Where-Object { $_.DeviceName -like "*$Monitor" } | Select-Object -First 1 }
+if (-not $screen) { throw "No monitor's device name ends in '$Monitor'." }
+$area = $screen.WorkingArea
+# The canvas has to be on screen down to its last strip, under the browser's toolbar.
+$toolbarHeight = 76
+$canvasWidth, $canvasHeight = if ($area.Width -ge 1920 -and $area.Height -ge 1080 + $toolbarHeight + 8) { 1920, 1080 } else { 1600, 900 }
+if ($area.Width -lt $canvasWidth -or $area.Height -lt $canvasHeight + $toolbarHeight + 8) {
+    throw "The monitor's working area is $($area.Width) x $($area.Height), too small for a $canvasWidth x $canvasHeight canvas."
+}
+
+$url = "http://127.0.0.1:$Port/scenes/synccheck.html?probe=0&n=$Steps&w=$canvasWidth&h=$canvasHeight&warmup=1&seconds=3600&label=synccheck-screen"
+foreach ($parameter in $SceneParameters) { $url += "&$parameter" }
 $started = Get-Date
 $previous = @{}
 foreach ($pair in $Environment) {
@@ -70,7 +103,9 @@ foreach ($pair in $Environment) {
     [Environment]::SetEnvironmentVariable($name, $value, 'Process')
 }
 try {
-    $process = & (Join-Path $root 'Fork\run.ps1') -ProfilePath $ProfilePath -PassThru $url
+    $launch = @{ ProfilePath = $ProfilePath; PassThru = $true }
+    if ($KeepLog) { $launch.ErrorLog = $KeepLog }
+    $process = & (Join-Path $root 'Fork\run.ps1') @launch $url
 } finally {
     foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }
 }
@@ -78,6 +113,10 @@ try {
 $unfinished = 0
 $mixed = 0
 $notTheScene = 0
+$notInFront = 0
+$framesSeen = @{}
+$picturesOfTheScene = 0
+$mostPointsNotTheScene = 0
 try {
     $deadline = (Get-Date).AddSeconds(60)
     while ($process.MainWindowHandle -eq [IntPtr]::Zero -and -not $process.HasExited -and (Get-Date) -lt $deadline) {
@@ -87,7 +126,6 @@ try {
     if ($process.HasExited -or $process.MainWindowHandle -eq [IntPtr]::Zero) { throw 'The browser did not open a window.' }
     $window = $process.MainWindowHandle
 
-    $area = ([System.Windows.Forms.Screen]::PrimaryScreen).WorkingArea
     [LadybirdSyncCheck]::ShowWindow($window, 9) | Out-Null
     [LadybirdSyncCheck]::SetWindowPos($window, [IntPtr]::Zero, $area.X + 40, $area.Y + 40, 1280, 800, 0x0004) | Out-Null
     [LadybirdSyncCheck]::ShowWindow($window, 3) | Out-Null
@@ -99,20 +137,48 @@ try {
     [LadybirdSyncCheck]::GetWindowRect($window, [ref] $rect) | Out-Null
     $width = $rect.Right - $rect.Left
     $height = $rect.Bottom - $rect.Top
-    if ($width -lt 1500 -or $height -lt 1150) { throw "The window is $width x $height; it has to show the 1920 x 1080 canvas down to its last strip." }
+    if ($width -lt $canvasWidth - 400 -or $height -lt $canvasHeight + $toolbarHeight) {
+        throw "The window is $width x $height; it has to show the $canvasWidth x $canvasHeight canvas down to its last strip."
+    }
 
     # Points well inside the canvas, which starts under the toolbar at the window's left edge. The top left corner
     # of the canvas holds the scene's text, so the columns start to the right of it.
-    $columns = 0..11 | ForEach-Object { 480 + $_ * 75 }
-    $rows = 0..9 | ForEach-Object { 180 + $_ * 95 }
+    $columns = 0..11 | ForEach-Object { [int] ($canvasWidth * (480 + $_ * 75) / 1920) }
+    $rows = 0..9 | ForEach-Object { $toolbarHeight + [int] ($canvasHeight * (104 + $_ * 95) / 1080) }
+    $isOnTop = {
+        foreach ($y in $rows[0], $rows[4], $rows[-1]) {
+            foreach ($x in $columns[0], $columns[5], $columns[-1]) {
+                if (-not [LadybirdSyncCheck]::IsOnTopAt($window, $rect.Left + $x, $rect.Top + $y)) { return $false }
+            }
+        }
+        return $true
+    }
 
     for ($capture = 1; $capture -le $Captures; ++$capture) {
+        # A picture of the screen shows whatever window is on top. Unless that is the browser under test, before and
+        # after the picture is taken, the picture is of somebody's other work: it is neither looked at nor kept.
+        if ($From -eq 'screen' -and -not (& $isOnTop)) {
+            ++$notInFront
+            Start-Sleep -Milliseconds 150
+            continue
+        }
         $bitmap = New-Object System.Drawing.Bitmap $width, $height
         $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-        $deviceContext = $graphics.GetHdc()
-        # 2 = PW_RENDERFULLCONTENT: the window as the window manager composes it, GPU-drawn content included.
-        [LadybirdSyncCheck]::PrintWindow($window, $deviceContext, 2) | Out-Null
-        $graphics.ReleaseHdc($deviceContext)
+        if ($From -eq 'screen') {
+            $graphics.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bitmap.Size)
+            if (-not (& $isOnTop)) {
+                $graphics.Dispose()
+                $bitmap.Dispose()
+                ++$notInFront
+                Start-Sleep -Milliseconds 150
+                continue
+            }
+        } else {
+            $deviceContext = $graphics.GetHdc()
+            # 2 = PW_RENDERFULLCONTENT: the window as the window manager composes it, GPU-drawn content included.
+            [LadybirdSyncCheck]::PrintWindow($window, $deviceContext, 2) | Out-Null
+            $graphics.ReleaseHdc($deviceContext)
+        }
         $graphics.Dispose()
 
         $red = 0
@@ -134,11 +200,22 @@ try {
         if ($red -gt 0) { ++$unfinished; $problem = "unfinished ($red of $($columns.Count * $rows.Count) points red)" }
         elseif ($isMixed) { ++$mixed; $problem = "mixed (greens $($values -join ', '))" }
         elseif ($other -gt 0) { ++$notTheScene; $problem = "not the scene at $other points" }
+        if ($other -gt $mostPointsNotTheScene) { $mostPointsNotTheScene = $other }
+        if ($values.Count -gt 0 -and $other -eq 0) {
+            ++$picturesOfTheScene
+            $framesSeen[$values[0]] = $true
+        }
         if ($problem) {
             Write-Host "   picture ${capture}: $problem"
             if ($KeepBadCaptures) {
                 New-Item -ItemType Directory -Force $KeepBadCaptures | Out-Null
-                $bitmap.Save((Join-Path $KeepBadCaptures "synccheck-$capture.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+                # A maximized window reaches a few pixels onto the monitors next to it. Those are not kept.
+                $kept = [System.Drawing.Rectangle]::Intersect(
+                    (New-Object System.Drawing.Rectangle 0, 0, $width, $height),
+                    (New-Object System.Drawing.Rectangle ($area.X - $rect.Left), ($area.Y - $rect.Top), $area.Width, $area.Height))
+                $cropped = $bitmap.Clone($kept, $bitmap.PixelFormat)
+                $cropped.Save((Join-Path $KeepBadCaptures "synccheck-$capture.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+                $cropped.Dispose()
             }
         }
         $bitmap.Dispose()
@@ -153,8 +230,21 @@ try {
         ForEach-Object { try { $_.Kill() } catch { } }
 }
 
-Write-Host "== $Captures pictures: $unfinished showed an unfinished frame, $mixed showed two frames mixed, $notTheScene did not show the scene."
+$taken = $Captures - $notInFront
+Write-Host "== $taken pictures: $unfinished showed an unfinished frame, $mixed showed two frames mixed, $notTheScene did not show the scene."
+if ($notInFront -gt 0) { Write-Host "== $notInFront more were not taken, because another window was on top of the browser's." }
+if ($notTheScene -gt 0) {
+    # A few points: something of the browser's own covers part of the canvas, such as its offer to restore the tabs of
+    # a run that was closed by force. All of them: the page is not there.
+    Write-Host "== Where the scene was not shown, that was at up to $mostPointsNotTheScene of $($columns.Count * $rows.Count) points."
+}
+Write-Host "== The $picturesOfTheScene pictures of the scene showed $($framesSeen.Count) different frames."
 if ($unfinished -gt 0 -or $mixed -gt 0) { Write-Host '== FAILED'; exit 1 }
-if ($notTheScene -eq $Captures) { Write-Host '== NOTHING CHECKED: the scene was not on screen'; exit 2 }
+if ($notTheScene -eq $taken) { Write-Host '== NOTHING CHECKED: the scene was not on screen'; exit 2 }
+# The frame's number is in the green modulo 256, so pictures of a scene that runs do repeat a value now and then.
+if ($picturesOfTheScene -ge 10 -and $framesSeen.Count -lt $picturesOfTheScene / 3) {
+    Write-Host '== FAILED: the scene on screen hardly changed from picture to picture'
+    exit 1
+}
 Write-Host '== ok'
 exit 0

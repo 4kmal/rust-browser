@@ -21,12 +21,15 @@
 // n = ray-march steps per pixel (default 32); more makes the GPU take longer per frame
 // strips = number of horizontal strips the frame is painted in (default 8)
 // probe = 1 to read every frame back (default), 0 to only show them
+// dom = 1 to also change a line of the page's own text every frame, so that the page around the canvas is redrawn
+//       and shown anew as often as the canvas is
 
 import { THREE, createRenderer, numberParam, run } from '../harness.js';
 
 const steps = Math.min(512, Math.max(1, Math.round(numberParam('n', 32))));
 const strips = Math.min(64, Math.max(1, Math.round(numberParam('strips', 8))));
 const probing = numberParam('probe', 1) === 1;
+const changesPageText = numberParam('dom', 0) === 1;
 
 const renderer = createRenderer();
 const size = renderer.getSize(new THREE.Vector2());
@@ -85,8 +88,15 @@ probe.width = 2 * strips;
 probe.height = 2;
 const probeContext = probe.getContext('2d', { willReadFrequently: true });
 
-const details = { steps, strips, probing, framesChecked: 0, framesWrong: 0, firstWrong: null };
+const details = { steps, strips, probing, changesPageText, framesChecked: 0, framesWrong: 0, firstWrong: null };
 let frameNumber = 0;
+
+let pageText = null;
+if (changesPageText) {
+    pageText = document.createElement('div');
+    pageText.style.cssText = 'position: fixed; left: 8px; top: 200px; padding: 4px; background: #000; color: #fff; font: 16px monospace';
+    document.body.appendChild(pageText);
+}
 
 run({
     name: 'synccheck',
@@ -96,6 +106,8 @@ run({
         ++frameNumber;
         const green = frameNumber % 256;
         material.uniforms.uGreen.value = green / 255;
+        if (pageText)
+            pageText.textContent = `frame ${frameNumber}`;
 
         renderer.setScissorTest(false);
         renderer.clear();

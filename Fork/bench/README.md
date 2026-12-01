@@ -69,11 +69,30 @@ makes that visible: every frame is cleared to red and then painted over slowly, 
 ```
 
 starts the browser on that scene, takes pictures of its window, and fails if any of them shows red or two frames
-mixed. To see it fail, run it with nothing ordering the two GPU devices:
+mixed. It also fails if the pictures hardly differ from one another: a window that has stopped being updated shows
+nothing but whole frames. To see it fail, run it with nothing ordering the two GPU devices:
 
 ```powershell
 .\Fork\bench\check-sync.ps1 -Environment 'LADYBIRD_WEBGL_SYNC=none'
 ```
+
+That is the easy case: the GPU finishes each frame long before it is shown. The hard case is a GPU that needs longer
+than one refresh of the monitor for a frame, looked at as it leaves the monitor's output and not as the window
+manager redraws the window on request:
+
+```powershell
+.\Fork\bench\check-sync.ps1 -Captures 100 -Steps 512 -From screen -Monitor DISPLAY1
+```
+
+| Option | Meaning |
+|---|---|
+| `-Steps` | How slow the scene's shader is, up to 512. At 1600x900, 32 leaves an RTX 3060 nearly idle, 192 is already more than it draws in one refresh at 60 Hz, and 512 holds it at about 30 frames a second |
+| `-From screen` | Copies the pictures from the monitor. Only taken while the browser's window is the one on top there, so that no picture is ever of other work on the PC |
+| `-Monitor` | `primary`, or the end of a monitor's device name. Use one nobody is working on |
+| `-Environment` | Variables for the browser, such as `LADYBIRD_WEBGL_SYNC=none` |
+| `-SceneParameters` | More parameters for the scene. `dom=1` also changes a line of the page's own text every frame, so that the page around the canvas is redrawn as often as the canvas |
+| `-KeepLog` | File for what the browser's processes print, for use with `LADYBIRD_WEBGL_SYNC_LOG=1` |
+| `-KeepBadCaptures` | Folder for the pictures that showed a problem |
 
 Opened by hand, the scene also reads every frame back through a 2D canvas and counts the wrong ones in its result
 (`details.framesWrong`).

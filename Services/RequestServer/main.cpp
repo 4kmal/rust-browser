@@ -7,6 +7,7 @@
 
 #include <AK/ByteString.h>
 #include <AK/Format.h>
+#include <AK/LexicalPath.h>
 #include <AK/StringView.h>
 #include <AK/Vector.h>
 #include <LibCore/ArgsParser.h>
@@ -95,6 +96,15 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     // FIXME: Update RequestServer to support multiple custom root certificates.
     if (!certificates.is_empty())
         RequestServer::set_default_certificate_path(certificates.first());
+#ifdef AK_OS_WINDOWS
+    // Windows installs most trusted root certificates only when its own TLS stack first needs them, so the native store
+    // that curl reads can lack the root of a valid site. Trust the Mozilla CA bundle next to this executable as well.
+    else if (auto executable_path = Core::System::current_executable_path(); !executable_path.is_error()) {
+        auto bundle_path = LexicalPath::join(LexicalPath::dirname(executable_path.release_value()), "cacert.pem"sv).string();
+        if (FileSystem::exists(bundle_path))
+            RequestServer::set_default_certificate_path(move(bundle_path));
+    }
+#endif
 
     if (!resource_map_path.is_empty()) {
         auto map = RequestServer::ResourceSubstitutionMap::load_from_file(resource_map_path);

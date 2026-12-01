@@ -38,9 +38,12 @@ extern "C" {
 #include <core/SkImage.h>
 
 #ifdef USE_DIRECTX
+#    include <AK/Time.h>
+#    include <LibCore/Environment.h>
 #    include <LibGfx/D3DSharedTexture.h>
 #    include <LibGfx/Direct3DContext.h>
-#    include <d3d11_1.h>
+#    include <d3d11_4.h>
+#    include <d3d12.h>
 #    include <wrl/client.h>
 #endif
 
@@ -98,6 +101,34 @@ struct OpenGLContext::Impl {
     size_t drawing_color_buffer_index { 0 };
     Optional<size_t> presented_color_buffer_index {};
 
+#ifdef USE_DIRECTX
+    // ANGLE draws a frame with its Direct3D 11 device, and Skia composites it with its Direct3D 12 device. The two
+    // devices run their work independently, so a fence that both of them know keeps Skia from reading a frame that
+    // ANGLE has not finished drawing: see order_compositing_after_drawing().
+    struct FrameFence {
+        Microsoft::WRL::ComPtr<ID3D11DeviceContext4> d3d11_context;
+        Microsoft::WRL::ComPtr<ID3D11Fence> d3d11_fence;
+        Microsoft::WRL::ComPtr<ID3D12Fence> d3d12_fence;
+        HANDLE reached_event { nullptr };
+        u64 last_signaled_value { 0 };
+    };
+    enum class FrameFenceState : u8 {
+        NotCreated,
+        Ready,
+        Unavailable,
+    };
+    FrameFence frame_fence {};
+    FrameFenceState frame_fence_state { FrameFenceState::NotCreated };
+
+    // What LADYBIRD_WEBGL_SYNC_LOG reports: how long this thread stood still per frame to keep the two devices in order.
+    struct {
+        u64 frames { 0 };
+        AK::Duration total {};
+        AK::Duration longest {};
+        Optional<MonotonicTime> last_report {};
+    } sync_timing {};
+#endif
+
 #ifdef USE_VULKAN_DMABUF_IMAGES
     struct {
         PFNEGLQUERYDMABUFFORMATSEXTPROC query_dma_buf_formats { nullptr };
@@ -120,6 +151,10 @@ OpenGLContext::~OpenGLContext()
     free_surface_resources();
     eglMakeCurrent(m_impl->display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroyContext(m_impl->display, m_impl->context);
+#endif
+#ifdef USE_DIRECTX
+    if (m_impl->frame_fence.reached_event)
+        CloseHandle(m_impl->frame_fence.reached_event);
 #endif
 }
 
@@ -750,6 +785,131 @@ void OpenGLContext::make_current()
 #endif
 }
 
+#ifdef USE_DIRECTX
+enum class DrawingSync : u8 {
+    Fence,
+    Finish,
+    None,
+};
+
+// LADYBIRD_WEBGL_SYNC=finish brings back the wait for the GPU on every frame, to compare the two ways of doing this.
+// LADYBIRD_WEBGL_SYNC=none leaves the two devices unordered, which shows unfinished frames: it is only there to prove
+// that a test for unfinished frames can fail.
+static DrawingSync drawing_sync()
+{
+    static auto const result = [] {
+        auto value = Core::Environment::get("LADYBIRD_WEBGL_SYNC"sv);
+        if (value.has_value() && *value == "finish"sv)
+            return DrawingSync::Finish;
+        if (value.has_value() && *value == "none"sv)
+            return DrawingSync::None;
+        return DrawingSync::Fence;
+    }();
+    return result;
+}
+
+static bool logs_sync_timing()
+{
+    static bool const result = Core::Environment::has("LADYBIRD_WEBGL_SYNC_LOG"sv);
+    return result;
+}
+
+bool OpenGLContext::create_frame_fence()
+{
+    using Microsoft::WRL::ComPtr;
+    auto& fence = m_impl->frame_fence;
+
+    auto d3d11_device = get_d3d11_device(m_impl->display);
+    ComPtr<ID3D11Device5> d3d11_device5;
+    if (!d3d11_device || FAILED(d3d11_device.As(&d3d11_device5)))
+        return false;
+    ComPtr<ID3D11DeviceContext> immediate_context;
+    d3d11_device->GetImmediateContext(&immediate_context);
+    if (FAILED(immediate_context.As(&fence.d3d11_context)))
+        return false;
+
+    if (FAILED(d3d11_device5->CreateFence(0, D3D11_FENCE_FLAG_SHARED, IID_PPV_ARGS(&fence.d3d11_fence))))
+        return false;
+    HANDLE shared_handle = nullptr;
+    if (FAILED(fence.d3d11_fence->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &shared_handle)))
+        return false;
+    auto result = m_skia_backend_context->direct3d_context().device()->OpenSharedHandle(shared_handle, IID_PPV_ARGS(&fence.d3d12_fence));
+    CloseHandle(shared_handle);
+    if (FAILED(result))
+        return false;
+
+    fence.reached_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    return fence.reached_event != nullptr;
+}
+
+// Makes Skia's device run what it is given from now on only after ANGLE's device has run everything the page has
+// drawn so far, without this thread waiting for either. Returns false when that cannot be arranged, and the caller
+// has to wait for the GPU instead.
+bool OpenGLContext::order_compositing_after_drawing()
+{
+    using FrameFenceState = Impl::FrameFenceState;
+    if (m_impl->frame_fence_state == FrameFenceState::Unavailable)
+        return false;
+    if (m_impl->frame_fence_state == FrameFenceState::NotCreated) {
+        if (!create_frame_fence()) {
+            dbgln("Compositor: ANGLE's and Skia's Direct3D devices cannot share a fence; waiting for the GPU on every WebGL frame instead");
+            m_impl->frame_fence_state = FrameFenceState::Unavailable;
+            return false;
+        }
+        m_impl->frame_fence_state = FrameFenceState::Ready;
+    }
+    auto& fence = m_impl->frame_fence;
+
+    // Hand the frame's commands to ANGLE's device, and mark the end of the frame behind them.
+    glFlush();
+    auto value = fence.last_signaled_value + 1;
+    if (FAILED(fence.d3d11_context->Signal(fence.d3d11_fence.Get(), value)))
+        return false;
+    fence.last_signaled_value = value;
+    fence.d3d11_context->Flush();
+
+    // Skia's queue starts nothing it is given after this before ANGLE's device has reached that mark.
+    if (FAILED(m_skia_backend_context->direct3d_context().queue()->Wait(fence.d3d12_fence.Get(), value)))
+        return false;
+
+    // A page that draws faster than the GPU does would otherwise queue up frame after frame, and what is on screen
+    // would fall further and further behind. So the GPU has to have finished the frame before this one. That costs
+    // little: the GPU works on this frame meanwhile, and so do the page and this process on the next one.
+    auto previous_value = value - 1;
+    while (fence.d3d11_fence->GetCompletedValue() < previous_value) {
+        if (FAILED(fence.d3d11_fence->SetEventOnCompletion(previous_value, fence.reached_event)))
+            break;
+        if (WaitForSingleObject(fence.reached_event, 1000) != WAIT_OBJECT_0)
+            break;
+    }
+    return true;
+}
+
+void OpenGLContext::note_time_spent_on_sync(AK::Duration duration)
+{
+    auto& timing = m_impl->sync_timing;
+    auto now = MonotonicTime::now();
+    if (!timing.last_report.has_value())
+        timing.last_report = now;
+    ++timing.frames;
+    timing.total += duration;
+    timing.longest = max(timing.longest, duration);
+    if (now - *timing.last_report < AK::Duration::from_seconds(2))
+        return;
+
+    auto name = "finish"sv;
+    if (drawing_sync() == DrawingSync::None)
+        name = "none"sv;
+    else if (drawing_sync() == DrawingSync::Fence && m_impl->frame_fence_state == Impl::FrameFenceState::Ready)
+        name = "fence"sv;
+    dbgln("Compositor: WebGL sync ({}): {} frames, {:.2f} ms per frame, {:.2f} ms at most", name, timing.frames,
+        static_cast<double>(timing.total.to_microseconds()) / 1000.0 / static_cast<double>(timing.frames),
+        static_cast<double>(timing.longest.to_microseconds()) / 1000.0);
+    timing = {};
+    timing.last_report = now;
+}
+#endif
+
 void OpenGLContext::flush_drawing_buffer()
 {
 #ifdef ENABLE_WEBGL
@@ -764,6 +924,16 @@ void OpenGLContext::flush_drawing_buffer()
         glFinish();
     else
         eglWaitUntilWorkScheduledANGLE(m_impl->display);
+#    elif defined(USE_DIRECTX)
+    Optional<MonotonicTime> sync_started;
+    if (logs_sync_timing())
+        sync_started = MonotonicTime::now();
+    if (!m_impl->uses_cpu_painting_surface && drawing_sync() == DrawingSync::None)
+        glFlush();
+    else if (m_impl->uses_cpu_painting_surface || drawing_sync() == DrawingSync::Finish || !order_compositing_after_drawing())
+        glFinish();
+    if (sync_started.has_value())
+        note_time_spent_on_sync(MonotonicTime::now() - *sync_started);
 #    else
     // FIXME: CPU sync for now, but it would be better to export a fence and have Skia wait for it before reading from a
     //        shared surface

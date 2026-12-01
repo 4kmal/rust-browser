@@ -11,6 +11,7 @@
 #include <AK/OwnPtr.h>
 #include <AK/RefPtr.h>
 #include <AK/StringView.h>
+#include <AK/Time.h>
 #include <AK/Vector.h>
 #include <Compositor/PaintingSurface.h>
 #include <Compositor/PresentableSurface.h>
@@ -99,6 +100,9 @@ private:
 #endif
 #if defined(USE_DIRECTX)
     bool allocate_d3d_color_buffer(ColorBuffer&, Gfx::IntSize, Gfx::PaintingSurface::Origin);
+    bool create_frame_fence();
+    bool order_compositing_after_drawing();
+    void note_time_spent_on_sync(AK::Duration);
 #endif
 #if defined(USE_VULKAN_DMABUF_IMAGES) || defined(USE_DIRECTX)
     void create_texture_from_egl_image(ColorBuffer&);

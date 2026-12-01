@@ -42,3 +42,4 @@ rebuild what changed.
 | `env.ps1` | Loads the build environment into the current PowerShell session. |
 | `build.ps1` | Configures and builds into `Build\release`. |
 | `run.ps1` | Starts the built browser with a separate profile. |
+| `bench/` | WebGL benchmark scenes and the tools that record their results; see [bench/README.md](bench/README.md). |

@@ -12,11 +12,11 @@
 //
 // Limited by the GPU's fill rate and by switching between render targets.
 //
-// n = number of blur passes (default 12)
+// n = number of blur passes (default 24)
 
 import { THREE, createRenderer, numberParam, run } from '../harness.js';
 
-const passes = Math.max(0, Math.round(numberParam('n', 12)));
+const passes = Math.max(0, Math.round(numberParam('n', 24)));
 
 const renderer = createRenderer();
 const size = renderer.getSize(new THREE.Vector2());

@@ -1,0 +1,223 @@
+# Runs the benchmark scenes in a real window of the browser built by build.ps1, on one monitor, several times.
+#
+#   .\Fork\bench\run-suite.ps1 -Label baseline-180hz
+#   .\Fork\bench\run-suite.ps1 -Label baseline-60hz -Monitor DISPLAY2
+#   .\Fork\bench\run-suite.ps1 -Label tune -Runs 1 -Seconds 4 -Loads 'n.drawcalls=8000', 'n.fillrate=64'
+#   .\Fork\bench\run-suite.ps1 -Label cpu-painting -BrowserArgs '--force-cpu-painting'
+#   .\Fork\bench\run-suite.ps1 -Label chrome-180hz -ChromeExe 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+#
+# collect.py must be running. Each run starts the browser afresh, puts its window on the chosen monitor, maximizes it,
+# waits for every scene to report, and closes the browser again. Leave the window in front until the script is done:
+# browsers stop drawing pages that cannot be seen.
+#
+# -ChromeExe measures Chrome (or another Chromium browser) instead, as a reference for what this PC can do. It runs
+# with a profile folder of its own, as a separate copy next to any Chrome that is already open: that Chrome's windows,
+# tabs and profile are not touched.
+#
+# Next to the results, results\conditions\<label>.jsonl records what each run was measured under: the monitor and
+# its refresh rate, how busy the PC was, and the commit that was built.
+
+param(
+    [Parameter(Mandatory = $true)] [string] $Label,
+    [string] $Monitor = 'primary',
+    [int] $Runs = 3,
+    [int] $Seconds = 12,
+    [int] $Warmup = 3,
+    [string[]] $Scenes = @('pacing', 'drawcalls', 'instanced', 'fillrate', 'postfx', 'uploads'),
+    # Per-scene parameters, such as 'n.drawcalls=8000' (see harness.js).
+    [string[]] $Loads = @(),
+    [string[]] $BrowserArgs = @(),
+    [string] $ChromeExe = '',
+    # Default: C:\lb-profile-bench, or C:\lb-profile-bench-chrome with -ChromeExe.
+    [string] $ProfilePath = '',
+    [int] $Port = 8377
+)
+
+$ErrorActionPreference = 'Stop'
+
+$root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$bin = Join-Path $root 'Build\release\bin'
+$useChrome = $ChromeExe -ne ''
+if ($useChrome -and -not (Test-Path $ChromeExe)) { throw "$ChromeExe does not exist." }
+if (-not $ProfilePath) { $ProfilePath = if ($useChrome) { 'C:\lb-profile-bench-chrome' } else { 'C:\lb-profile-bench' } }
+$results = Join-Path $PSScriptRoot 'results'
+$resultFile = Join-Path $results "$Label.jsonl"
+$conditionsFile = Join-Path $results "conditions\$Label.jsonl"
+
+if ($Label -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$') { throw 'Use only letters, digits, dots, dashes and underscores in the label.' }
+
+try {
+    Invoke-WebRequest -Uri "http://127.0.0.1:$Port/index.html" -UseBasicParsing -TimeoutSec 5 | Out-Null
+} catch {
+    throw "collect.py does not answer on port $Port. Start it first: python Fork\bench\collect.py"
+}
+
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class LadybirdBenchWindow {
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct DEVMODE {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+        public short dmSpecVersion; public short dmDriverVersion; public short dmSize; public short dmDriverExtra;
+        public int dmFields; public int dmPositionX; public int dmPositionY; public int dmDisplayOrientation;
+        public int dmDisplayFixedOutput;
+        public short dmColor; public short dmDuplex; public short dmYResolution; public short dmTTOption;
+        public short dmCollate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+        public short dmLogPixels; public int dmBitsPerPel; public int dmPelsWidth; public int dmPelsHeight;
+        public int dmDisplayFlags; public int dmDisplayFrequency;
+        public int dmICMMethod; public int dmICMIntent; public int dmMediaType; public int dmDitherType;
+        public int dmReserved1; public int dmReserved2; public int dmPanningWidth; public int dmPanningHeight;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern bool EnumDisplaySettingsW(string device, int mode, ref DEVMODE result);
+
+    public static int[] CurrentMode(string device) {
+        DEVMODE mode = new DEVMODE();
+        mode.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+        if (!EnumDisplaySettingsW(device, -1, ref mode))
+            return new int[] { 0, 0, 0 };
+        return new int[] { mode.dmPelsWidth, mode.dmPelsHeight, mode.dmDisplayFrequency };
+    }
+}
+'@
+
+$screens = [System.Windows.Forms.Screen]::AllScreens
+if ($Monitor -eq 'primary') {
+    $screen = $screens | Where-Object { $_.Primary } | Select-Object -First 1
+} else {
+    $screen = $screens | Where-Object { $_.DeviceName.EndsWith($Monitor, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
+}
+if (-not $screen) { throw "No monitor matches '$Monitor'. There are: $(($screens | ForEach-Object { $_.DeviceName }) -join ', ')" }
+$mode = [LadybirdBenchWindow]::CurrentMode($screen.DeviceName)
+Write-Host ("== Monitor {0}: {1} x {2} at {3} Hz" -f $screen.DeviceName, $mode[0], $mode[1], $mode[2])
+
+function Get-CpuLoad {
+    [math]::Round((Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average)
+}
+
+function Get-LineCount([string] $path) {
+    if (-not (Test-Path $path)) { return 0 }
+    return @(Get-Content $path | Where-Object { $_.Trim() }).Count
+}
+
+function Get-Commit {
+    $commit = (& git -C $root rev-parse --short=11 HEAD)
+    # Changes to this fork's scripts and benchmark do not make the browser a different build.
+    $dirty = (& git -C $root status --porcelain --untracked-files=no -- . ':!Fork')
+    if ($dirty) { return "$commit-modified" }
+    return "$commit"
+}
+
+# A profile that has never been used opens a welcome tab in front of the page, and a tab in the background gets no
+# animation frames. Mark the first run as done: the same flag the welcome page's button sets.
+$settingsFile = Join-Path $ProfilePath 'config\Settings.json'
+$noBom = New-Object System.Text.UTF8Encoding($false)
+if ($useChrome) {
+    # Chrome's own first-run screens are switched off on its command line instead.
+} elseif (Test-Path $settingsFile) {
+    $settings = [System.IO.File]::ReadAllText($settingsFile)
+    if ($settings -match '"firstRunComplete"\s*:\s*false') {
+        [System.IO.File]::WriteAllText($settingsFile, ($settings -replace '"firstRunComplete"\s*:\s*false', '"firstRunComplete":true'), $noBom)
+    }
+} else {
+    New-Item -ItemType Directory -Force (Split-Path -Parent $settingsFile) | Out-Null
+    [System.IO.File]::WriteAllText($settingsFile, '{"firstRunComplete":true}', $noBom)
+}
+
+$query = @("label=$Label", "seconds=$Seconds", "warmup=$Warmup", "suite=$($Scenes -join ',')", 'i=0') + $Loads
+$url = "http://127.0.0.1:$Port/scenes/$($Scenes[0]).html?" + ($query -join '&')
+# Per scene: the idle tick probe, warm-up, measurement, and the pause before the next scene, with room to spare.
+$timeoutSeconds = $Scenes.Count * ($Seconds + $Warmup + 20) + 60
+if ($useChrome) {
+    $browser = "chrome $((Get-Item $ChromeExe).VersionInfo.ProductVersion)"
+    $commit = ''
+} else {
+    $browser = 'ladybird (this build)'
+    $commit = Get-Commit
+}
+New-Item -ItemType Directory -Force (Split-Path -Parent $conditionsFile) | Out-Null
+
+for ($run = 1; $run -le $Runs; ++$run) {
+    $before = Get-LineCount $resultFile
+    $loadBefore = Get-CpuLoad
+    $started = Get-Date
+    Write-Host "== Run $run of $Runs (PC at $loadBefore% CPU)"
+
+    if ($useChrome) {
+        # A profile folder of its own makes this a separate Chrome, instead of a new window of one already running.
+        $launchArgs = @("--user-data-dir=$ProfilePath", '--no-first-run', '--no-default-browser-check', '--new-window') + @($BrowserArgs) + @($url)
+        $process = Start-Process -FilePath $ChromeExe -ArgumentList $launchArgs -PassThru
+    } else {
+        $launchArgs = @($BrowserArgs) + @($url)
+        $process = & (Join-Path $root 'Fork\run.ps1') -ProfilePath $ProfilePath -PassThru @launchArgs
+    }
+
+    $deadline = (Get-Date).AddSeconds(60)
+    while ($process.MainWindowHandle -eq [IntPtr]::Zero -and -not $process.HasExited -and (Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 250
+        $process.Refresh()
+    }
+    if ($process.HasExited) { throw "The browser exited straight away with code $($process.ExitCode)." }
+    if ($process.MainWindowHandle -eq [IntPtr]::Zero) { throw 'The browser did not open a window within a minute.' }
+
+    $window = $process.MainWindowHandle
+    $area = $screen.WorkingArea
+    [LadybirdBenchWindow]::ShowWindow($window, 9) | Out-Null    # restore, so that it can be moved
+    [LadybirdBenchWindow]::SetWindowPos($window, [IntPtr]::Zero, $area.X + 40, $area.Y + 40, 1280, 800, 0x0004) | Out-Null
+    [LadybirdBenchWindow]::ShowWindow($window, 3) | Out-Null    # maximize on that monitor
+    [LadybirdBenchWindow]::SetForegroundWindow($window) | Out-Null
+
+    $deadline = (Get-Date).AddSeconds($timeoutSeconds)
+    $lostFront = $false
+    while ((Get-LineCount $resultFile) -lt ($before + $Scenes.Count) -and -not $process.HasExited -and (Get-Date) -lt $deadline) {
+        Start-Sleep -Seconds 2
+        if ([LadybirdBenchWindow]::GetForegroundWindow() -ne $window) { $lostFront = $true }
+    }
+    $received = (Get-LineCount $resultFile) - $before
+    $loadAfter = Get-CpuLoad
+    $crashed = $process.HasExited
+
+    if (-not $process.HasExited) {
+        $process.CloseMainWindow() | Out-Null
+        $process.WaitForExit(15000) | Out-Null
+    }
+    if ($useChrome) {
+        # Processes that outlived the window. Only ones started with this run's profile folder: the user's own Chrome
+        # is a different set of processes and is never touched.
+        Get-CimInstance Win32_Process -Filter "Name = '$(Split-Path -Leaf $ChromeExe)'" |
+            Where-Object { $_.CommandLine -and $_.CommandLine.Contains("--user-data-dir=$ProfilePath") } |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    } else {
+        # Helper processes that outlived the window. Only ones from this build's folder that started during this run:
+        # an installed Ladybird, or another copy of this build, is never touched.
+        Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($bin, [StringComparison]::OrdinalIgnoreCase) -and $_.StartTime -ge $started } |
+            ForEach-Object { try { $_.Kill() } catch { } }
+    }
+
+    $conditions = [ordered]@{
+        label = $Label; run = $run; when = $started.ToUniversalTime().ToString('o'); browser = $browser; commit = $commit
+        monitor = $screen.DeviceName; monitorWidth = $mode[0]; monitorHeight = $mode[1]; monitorHz = $mode[2]
+        cpuLoadBefore = $loadBefore; cpuLoadAfter = $loadAfter
+        scenesExpected = $Scenes.Count; scenesReceived = $received
+        anotherWindowWasInFront = $lostFront; browserExitedEarly = $crashed
+        browserArgs = @($BrowserArgs); loads = @($Loads); seconds = $Seconds; warmup = $Warmup
+    }
+    [System.IO.File]::AppendAllText($conditionsFile, (($conditions | ConvertTo-Json -Compress) + "`n"), $noBom)
+
+    $note = ''
+    if ($crashed) { $note += '  THE BROWSER EXITED DURING THE RUN.' }
+    if ($lostFront) { $note += '  Another window was in front at some point.' }
+    Write-Host "== Run ${run}: $received of $($Scenes.Count) scenes reported (PC at $loadAfter% CPU).$note"
+}
+
+& python (Join-Path $PSScriptRoot 'summarize.py') $Label

@@ -12,11 +12,11 @@
 // The page does almost nothing per frame, so this scene is limited by the GPU's vertex work and by presentation.
 // It is the counterpart of the drawcalls scene: the same kind of picture, drawn the efficient way.
 //
-// n = number of instances (default 200000), each a box of 12 triangles
+// n = number of instances (default 2000000), each a box of 12 triangles
 
 import { THREE, createRenderer, numberParam, run } from '../harness.js';
 
-const count = Math.max(1, Math.round(numberParam('n', 200000)));
+const count = Math.max(1, Math.round(numberParam('n', 2000000)));
 
 const renderer = createRenderer();
 const size = renderer.getSize(new THREE.Vector2());

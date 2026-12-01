@@ -13,11 +13,11 @@
 // So this scene is limited by how fast the page can issue WebGL calls and how fast the browser forwards them to the
 // GPU process, not by the GPU itself.
 //
-// n = number of meshes (default 4000)
+// n = number of meshes (default 1000)
 
 import { THREE, createRenderer, numberParam, run } from '../harness.js';
 
-const count = numberParam('n', 4000);
+const count = numberParam('n', 1000);
 
 const renderer = createRenderer();
 const size = renderer.getSize(new THREE.Vector2());

@@ -10,6 +10,8 @@
 param(
     [string] $ProfilePath = 'C:\lb-profile',
     [switch] $Wait,
+    # Return the started process, for scripts that want to place or close its window.
+    [switch] $PassThru,
     [Parameter(ValueFromRemainingArguments = $true)] [string[]] $BrowserArgs = @()
 )
 
@@ -42,4 +44,5 @@ if ($Wait) {
     & $exe @allArgs
     exit $LASTEXITCODE
 }
-Start-Process -FilePath $exe -ArgumentList $allArgs -WorkingDirectory $bin | Out-Null
+$process = Start-Process -FilePath $exe -ArgumentList $allArgs -WorkingDirectory $bin -PassThru
+if ($PassThru) { $process }

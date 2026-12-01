@@ -12,14 +12,14 @@
 // Several 2D canvases are redrawn and uploaded as textures each frame, together with one texture filled from a typed
 // array. The scene is limited by how fast pixels travel from the page to the GPU.
 //
-// n = number of 2D canvases (default 4)
+// n = number of 2D canvases (default 1)
 // size = width and height of each texture in pixels (default 1024)
 // data = 0 to leave out the typed-array texture
 // video = 1 to add a playing video as a texture (needs assets/testsrc.webm, see make-assets.ps1)
 
 import { THREE, createRenderer, numberParam, run } from '../harness.js';
 
-const canvasCount = Math.max(0, Math.round(numberParam('n', 4)));
+const canvasCount = Math.max(0, Math.round(numberParam('n', 1)));
 const textureSize = Math.max(16, Math.round(numberParam('size', 1024)));
 const withData = numberParam('data', 1) === 1;
 const withVideo = numberParam('video', 0) === 1;

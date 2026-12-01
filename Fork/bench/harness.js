@@ -12,15 +12,23 @@
 //   fit=1            use the window size as the canvas size
 //   n=<number>       the scene's load (each scene says what it counts)
 //   suite=a,b,c&i=0  run these scenes one after another
+//
+// Any parameter can be given for one scene only by adding the scene's name, as in "n.drawcalls=8000". That is how a
+// suite sets each scene's load.
 
 import * as THREE from './vendor/three-0.187.0/three.module.js';
 
 export { THREE };
 
 const query = new URLSearchParams(location.search);
+const sceneFile = location.pathname.split('/').pop().replace(/\.html$/, '');
+
+function rawParam(name) {
+    return query.get(`${name}.${sceneFile}`) ?? query.get(name);
+}
 
 export function numberParam(name, fallback) {
-    const raw = query.get(name);
+    const raw = rawParam(name);
     if (raw === null || raw === '')
         return fallback;
     const value = Number(raw);
@@ -28,7 +36,7 @@ export function numberParam(name, fallback) {
 }
 
 export function stringParam(name, fallback) {
-    const raw = query.get(name);
+    const raw = rawParam(name);
     return raw === null || raw === '' ? fallback : raw;
 }
 
@@ -171,6 +179,11 @@ function continueSuite() {
     for (const name of ['label', 'seconds', 'warmup', 'w', 'h', 'fit']) {
         if (query.has(name))
             carried.set(name, query.get(name));
+    }
+    // Parameters meant for one scene ("n.drawcalls") travel along until that scene runs.
+    for (const [name, value] of query) {
+        if (/^[a-z]+\.[a-z0-9_-]+$/.test(name))
+            carried.set(name, value);
     }
     setTimeout(() => {
         if (next < scenes.length) {

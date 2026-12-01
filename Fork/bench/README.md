@@ -32,6 +32,21 @@ by numbers: measure, change one thing, measure again.
 
 Results are appended to `results\<label>.jsonl`, one line per scene run.
 
+Steps 2 and 3 in one go, for the browser built by `build.ps1`: `run-suite.ps1` starts it, puts its window on one
+monitor, runs every scene three times, closes it again, and prints the table. It also notes what each run was measured
+under (monitor, refresh rate, how busy the PC was, the commit) in `results\conditions\<label>.jsonl`.
+
+```powershell
+.\Fork\bench\run-suite.ps1 -Label baseline-180hz
+```
+
+```powershell
+.\Fork\bench\run-suite.ps1 -Label baseline-60hz -Monitor DISPLAY1
+```
+
+With `-ChromeExe <path to chrome.exe>` it measures Chrome instead, as a reference. That Chrome runs with a profile
+folder of its own, next to any Chrome that is already open, and leaves that one alone.
+
 ## Getting numbers that mean something
 
 - **Keep the tab in front for the whole run.** Browsers stop animation frames for hidden pages. Such runs are marked
@@ -61,6 +76,8 @@ Results are appended to `results\<label>.jsonl`, one line per scene run.
 |---|---|
 | `collect.py` | Serves these pages on `127.0.0.1:8377` and stores posted results |
 | `summarize.py` | Prints results as a Markdown table |
+| `run-suite.ps1` | Runs the scenes in a real browser window on one monitor and records the conditions |
+| `results/` | Recorded results; see [results/README.md](results/README.md) |
 | `harness.js` | Shared timing, statistics and reporting |
 | `scenes/` | The scenes |
 | `make-assets.ps1` | Generates the optional test video for `uploads.html?video=1` |

@@ -59,6 +59,25 @@ folder of its own, next to any Chrome that is already open, and leaves that one 
 - The frame rate reported is the rate of the page's animation frames. It follows what is shown on screen closely, but
   is not a measurement of the screen itself.
 
+## Checking that frames are shown whole
+
+Faster is no use if a frame can reach the screen before the GPU has finished drawing it. `scenes/synccheck.html`
+makes that visible: every frame is cleared to red and then painted over slowly, so an unfinished frame has red in it.
+
+```powershell
+.\Fork\bench\check-sync.ps1
+```
+
+starts the browser on that scene, takes pictures of its window, and fails if any of them shows red or two frames
+mixed. To see it fail, run it with nothing ordering the two GPU devices:
+
+```powershell
+.\Fork\bench\check-sync.ps1 -Environment 'LADYBIRD_WEBGL_SYNC=none'
+```
+
+Opened by hand, the scene also reads every frame back through a 2D canvas and counts the wrong ones in its result
+(`details.framesWrong`).
+
 ## What the numbers are
 
 | Number | Meaning |
@@ -77,6 +96,7 @@ folder of its own, next to any Chrome that is already open, and leaves that one 
 | `collect.py` | Serves these pages on `127.0.0.1:8377` and stores posted results |
 | `summarize.py` | Prints results as a Markdown table |
 | `run-suite.ps1` | Runs the scenes in a real browser window on one monitor and records the conditions |
+| `check-sync.ps1` | Checks on screen that no WebGL frame is shown unfinished |
 | `results/` | Recorded results; see [results/README.md](results/README.md) |
 | `harness.js` | Shared timing, statistics and reporting |
 | `scenes/` | The scenes |

@@ -27,6 +27,10 @@ param(
     # Per-scene parameters, such as 'n.drawcalls=8000' (see harness.js).
     [string[]] $Loads = @(),
     [string[]] $BrowserArgs = @(),
+    # Environment variables for the browser, such as 'LADYBIRD_WEBGL_SYNC=finish'. They are recorded with the run.
+    [string[]] $Environment = @(),
+    # Keep what the browser prints in results\logs\<label>-run<N>.log (not for -ChromeExe).
+    [switch] $KeepLog,
     [string] $ChromeExe = '',
     # Default: C:\lb-profile-bench, or C:\lb-profile-bench-chrome with -ChromeExe.
     [string] $ProfilePath = '',
@@ -155,11 +159,30 @@ for ($run = 1; $run -le $Runs; ++$run) {
 
     if ($useChrome) {
         # A profile folder of its own makes this a separate Chrome, instead of a new window of one already running.
-        $launchArgs = @("--user-data-dir=$ProfilePath", '--no-first-run', '--no-default-browser-check', '--new-window') + @($BrowserArgs) + @($url)
+        # Chrome stops drawing a window that another window covers; the two switches after --new-window keep it
+        # drawing, so that a run survives someone using the PC meanwhile.
+        $launchArgs = @("--user-data-dir=$ProfilePath", '--no-first-run', '--no-default-browser-check', '--new-window',
+            '--disable-features=CalculateNativeWinOcclusion', '--disable-backgrounding-occluded-windows') + @($BrowserArgs) + @($url)
         $process = Start-Process -FilePath $ChromeExe -ArgumentList $launchArgs -PassThru
     } else {
         $launchArgs = @($BrowserArgs) + @($url)
-        $process = & (Join-Path $root 'Fork\run.ps1') -ProfilePath $ProfilePath -PassThru @launchArgs
+        $logFile = ''
+        if ($KeepLog) {
+            $logFile = Join-Path $results "logs\$Label-run$run.log"
+            New-Item -ItemType Directory -Force (Split-Path -Parent $logFile) | Out-Null
+        }
+        # The browser inherits this script's environment, so the variables are set here just while it starts.
+        $previous = @{}
+        foreach ($pair in $Environment) {
+            $name, $value = $pair -split '=', 2
+            $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+            [Environment]::SetEnvironmentVariable($name, $value, 'Process')
+        }
+        try {
+            $process = & (Join-Path $root 'Fork\run.ps1') -ProfilePath $ProfilePath -PassThru -ErrorLog $logFile @launchArgs
+        } finally {
+            foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }
+        }
     }
 
     $deadline = (Get-Date).AddSeconds(60)
@@ -210,7 +233,7 @@ for ($run = 1; $run -le $Runs; ++$run) {
         cpuLoadBefore = $loadBefore; cpuLoadAfter = $loadAfter
         scenesExpected = $Scenes.Count; scenesReceived = $received
         anotherWindowWasInFront = $lostFront; browserExitedEarly = $crashed
-        browserArgs = @($BrowserArgs); loads = @($Loads); seconds = $Seconds; warmup = $Warmup
+        browserArgs = @($BrowserArgs); environment = @($Environment); loads = @($Loads); seconds = $Seconds; warmup = $Warmup
     }
     [System.IO.File]::AppendAllText($conditionsFile, (($conditions | ConvertTo-Json -Compress) + "`n"), $noBom)
 

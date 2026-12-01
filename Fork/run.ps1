@@ -7,11 +7,15 @@
 # The profile folder is separate from the one an installed Ladybird uses (%LOCALAPPDATA%\Ladybird), so this build
 # never reads or changes that browser's history, bookmarks or settings.
 
+# Only the named parameters below are this script's; everything else, a bare URL included, goes to the browser.
+[CmdletBinding(PositionalBinding = $false)]
 param(
     [string] $ProfilePath = 'C:\lb-profile',
     [switch] $Wait,
     # Return the started process, for scripts that want to place or close its window.
     [switch] $PassThru,
+    # Write what the browser and its helper processes print (warnings, debug lines) to this file.
+    [string] $ErrorLog = '',
     [Parameter(ValueFromRemainingArguments = $true)] [string[]] $BrowserArgs = @()
 )
 
@@ -44,5 +48,7 @@ if ($Wait) {
     & $exe @allArgs
     exit $LASTEXITCODE
 }
-$process = Start-Process -FilePath $exe -ArgumentList $allArgs -WorkingDirectory $bin -PassThru
+$start = @{ FilePath = $exe; ArgumentList = $allArgs; WorkingDirectory = $bin; PassThru = $true }
+if ($ErrorLog) { $start.RedirectStandardError = $ErrorLog }
+$process = Start-Process @start
 if ($PassThru) { $process }

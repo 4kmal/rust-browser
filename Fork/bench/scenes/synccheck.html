@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>synccheck</title>
+<link rel="stylesheet" href="../bench.css">
+</head>
+<body class="scene">
+<script type="module">
+// Not a benchmark: a check that nothing reads a WebGL frame before the GPU has finished drawing it.
+//
+// Every frame is cleared to red and then painted over, strip by strip, by a slow shader, in a colour that carries
+// the frame's number in its green channel and has no red in it. A reader that gets the frame too early sees red, or
+// strips of red, or an older frame's number.
+//
+// With probe=1 (the default) the page reads every frame back itself, by drawing the WebGL canvas into a 2D canvas, and
+// counts the frames that came back wrong. That is the path a page uses for screenshots and for drawing WebGL content
+// into other canvases. What is shown on screen takes a different path, which the page cannot see: for that, run with
+// probe=0 and look for red, by eye or with check-sync.ps1.
+//
+// n = ray-march steps per pixel (default 32); more makes the GPU take longer per frame
+// strips = number of horizontal strips the frame is painted in (default 8)
+// probe = 1 to read every frame back (default), 0 to only show them
+
+import { THREE, createRenderer, numberParam, run } from '../harness.js';
+
+const steps = Math.min(512, Math.max(1, Math.round(numberParam('n', 32))));
+const strips = Math.min(64, Math.max(1, Math.round(numberParam('strips', 8))));
+const probing = numberParam('probe', 1) === 1;
+
+const renderer = createRenderer();
+const size = renderer.getSize(new THREE.Vector2());
+renderer.setClearColor(0xff0000, 1);
+
+const material = new THREE.ShaderMaterial({
+    depthTest: false,
+    depthWrite: false,
+    uniforms: {
+        uSteps: { value: steps },
+        uGreen: { value: 0 },
+        uResolution: { value: new THREE.Vector2(size.x, size.y) },
+    },
+    vertexShader: /* glsl */ `
+        void main() {
+            gl_Position = vec4(position.xy, 0.0, 1.0);
+        }
+    `,
+    fragmentShader: /* glsl */ `
+        uniform int uSteps;
+        uniform float uGreen;
+        uniform vec2 uResolution;
+
+        float hash(vec3 p) {
+            p = fract(p * 0.3183099 + 0.1);
+            p *= 17.0;
+            return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+        }
+
+        void main() {
+            // Work whose result decides nothing, written so that the compiler cannot tell.
+            vec3 p = vec3(gl_FragCoord.xy / uResolution, 0.5);
+            float sum = 0.0;
+            for (int i = 0; i < 512; i++) {
+                if (i >= uSteps)
+                    break;
+                for (int j = 0; j < 8; j++) {
+                    sum += hash(p + sum);
+                    p = p * 1.01 + 0.07;
+                }
+            }
+            gl_FragColor = vec4(step(1.0e9, sum), uGreen, 1.0, 1.0);
+        }
+    `,
+});
+
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+quad.frustumCulled = false;
+const scene = new THREE.Scene();
+scene.add(quad);
+const camera = new THREE.Camera();
+
+// One 2 x 2 sample from the middle of every strip.
+const probe = document.createElement('canvas');
+probe.width = 2 * strips;
+probe.height = 2;
+const probeContext = probe.getContext('2d', { willReadFrequently: true });
+
+const details = { steps, strips, probing, framesChecked: 0, framesWrong: 0, firstWrong: null };
+let frameNumber = 0;
+
+run({
+    name: 'synccheck',
+    renderer,
+    details,
+    frame() {
+        ++frameNumber;
+        const green = frameNumber % 256;
+        material.uniforms.uGreen.value = green / 255;
+
+        renderer.setScissorTest(false);
+        renderer.clear();
+        renderer.autoClear = false;
+        renderer.setScissorTest(true);
+        const stripHeight = Math.ceil(size.y / strips);
+        for (let strip = 0; strip < strips; ++strip) {
+            renderer.setScissor(0, strip * stripHeight, size.x, stripHeight);
+            renderer.render(scene, camera);
+        }
+        renderer.setScissorTest(false);
+
+        if (!probing)
+            return;
+
+        // drawImage() counts rows from the top and the scissor from the bottom; the strips are all the same, so
+        // that makes no difference to what is expected.
+        for (let strip = 0; strip < strips; ++strip) {
+            const y = Math.min(size.y - 2, Math.floor((strip + 0.5) * stripHeight));
+            probeContext.drawImage(renderer.domElement, Math.floor(size.x / 2), y, 2, 2, strip * 2, 0, 2, 2);
+        }
+        const pixels = probeContext.getImageData(0, 0, probe.width, probe.height).data;
+        let wrong = null;
+        for (let i = 0; i < pixels.length; i += 4) {
+            if (pixels[i] > 1 || Math.abs(pixels[i + 1] - green) > 1 || pixels[i + 2] < 254) {
+                wrong = { frame: frameNumber, expectedGreen: green, got: [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]] };
+                break;
+            }
+        }
+        ++details.framesChecked;
+        if (wrong) {
+            ++details.framesWrong;
+            details.firstWrong ??= wrong;
+        }
+        document.title = details.framesWrong ? `synccheck: ${details.framesWrong} WRONG` : 'synccheck: ok';
+    },
+});
+</script>
+</body>
+</html>

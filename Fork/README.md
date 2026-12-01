@@ -35,6 +35,21 @@ rebuild what changed.
 
 `run.ps1` gives the build a profile folder of its own (`C:\lb-profile`), so it does not touch an installed Ladybird.
 
+## Changes to the browser
+
+Each is one commit on `windows-perf`, measured before and after with the benchmark in `bench/`. The numbers are in
+[bench/results/README.md](bench/results/README.md).
+
+| Change | Where | Switch |
+|---|---|---|
+| WebGL frames are ordered before compositing by a GPU fence that ANGLE's Direct3D 11 device and Skia's Direct3D 12 device share, instead of stopping the GPU process on every frame until the GPU is idle (`glFinish`). | `Services/Compositor/OpenGLContext.cpp` | `LADYBIRD_WEBGL_SYNC=finish` brings the old behaviour back. `LADYBIRD_WEBGL_SYNC_LOG=1` prints how long each frame waited. |
+
+The switches are environment variables, read by the GPU process when it starts:
+
+```powershell
+$env:LADYBIRD_WEBGL_SYNC = 'finish'; .\Fork\run.ps1 https://threejs.org/examples/
+```
+
 ## Files
 
 | File | Purpose |
@@ -43,3 +58,4 @@ rebuild what changed.
 | `build.ps1` | Configures and builds into `Build\release`. |
 | `run.ps1` | Starts the built browser with a separate profile. |
 | `bench/` | WebGL benchmark scenes and the tools that record their results; see [bench/README.md](bench/README.md). |
+| `tools/sample.ps1` | Shows where a running process spends its CPU time (`.\Fork\tools\sample.ps1 -Name ladybird-render`). Needs no admin rights. Not to be run while a benchmark is being recorded. |

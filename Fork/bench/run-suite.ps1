@@ -15,7 +15,12 @@
 # tabs and profile are not touched.
 #
 # Next to the results, results\conditions\<label>.jsonl records what each run was measured under: the monitor and
-# its refresh rate, how busy the PC was, and the commit that was built.
+# its refresh rate, how busy the PC was, how many passes a second Windows' window manager was making (the most frames
+# a second that anything can show: see window-manager.py), and the commit that was built.
+#
+# A scene reports the rate of its page's animation frames. The browser is started with a log of its own
+# (--stats-log-dir, in results\logs\stats\<label>) that has every frame its GPU process hands to Windows to show in
+# the window, and collect.py adds how many there were while the scene was measured to the scene's result.
 
 param(
     [Parameter(Mandatory = $true)] [string] $Label,
@@ -47,6 +52,7 @@ if (-not $ProfilePath) { $ProfilePath = if ($useChrome) { 'C:\lb-profile-bench-c
 $results = Join-Path $PSScriptRoot 'results'
 $resultFile = Join-Path $results "$Label.jsonl"
 $conditionsFile = Join-Path $results "conditions\$Label.jsonl"
+$statsDirectory = Join-Path $results "logs\stats\$Label"
 
 if ($Label -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$') { throw 'Use only letters, digits, dots, dashes and underscores in the label.' }
 
@@ -109,6 +115,16 @@ function Get-CpuLoad {
     [math]::Round((Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average)
 }
 
+# How many passes a second Windows' window manager makes, which no browser can show more frames than (see
+# window-manager.py). 0 when it could not be measured.
+function Get-WindowManagerPace {
+    try {
+        $pace = (& python (Join-Path $PSScriptRoot 'window-manager.py') 2 --json) | ConvertFrom-Json
+        if ($pace) { return $pace.passesPerSecond }
+    } catch { }
+    return 0
+}
+
 function Get-LineCount([string] $path) {
     if (-not (Test-Path $path)) { return 0 }
     return @(Get-Content $path | Where-Object { $_.Trim() }).Count
@@ -154,8 +170,12 @@ New-Item -ItemType Directory -Force (Split-Path -Parent $conditionsFile) | Out-N
 for ($run = 1; $run -le $Runs; ++$run) {
     $before = Get-LineCount $resultFile
     $loadBefore = Get-CpuLoad
+    $windowManagerPace = Get-WindowManagerPace
     $started = Get-Date
-    Write-Host "== Run $run of $Runs (PC at $loadBefore% CPU)"
+    Write-Host "== Run $run of $Runs (PC at $loadBefore% CPU, window manager at $windowManagerPace passes a second)"
+    if ($windowManagerPace -gt 0 -and $windowManagerPace -lt $mode[2] / 2) {
+        Write-Host "== NOTE: The window manager is slow, so the screen shows about $windowManagerPace frames a second at most, whatever the browser does."
+    }
 
     if ($useChrome) {
         # A profile folder of its own makes this a separate Chrome, instead of a new window of one already running.
@@ -165,7 +185,10 @@ for ($run = 1; $run -le $Runs; ++$run) {
             '--disable-features=CalculateNativeWinOcclusion', '--disable-backgrounding-occluded-windows') + @($BrowserArgs) + @($url)
         $process = Start-Process -FilePath $ChromeExe -ArgumentList $launchArgs -PassThru
     } else {
-        $launchArgs = @($BrowserArgs) + @($url)
+        # NB: Only this run's log, so that collect.py takes the frames of this start of the browser.
+        New-Item -ItemType Directory -Force $statsDirectory | Out-Null
+        Get-ChildItem $statsDirectory -Filter '*.jsonl' | Remove-Item -Confirm:$false
+        $launchArgs = @("--stats-log-dir=$statsDirectory") + @($BrowserArgs) + @($url)
         $logFile = ''
         if ($KeepLog) {
             $logFile = Join-Path $results "logs\$Label-run$run.log"
@@ -230,7 +253,7 @@ for ($run = 1; $run -le $Runs; ++$run) {
     $conditions = [ordered]@{
         label = $Label; run = $run; when = $started.ToUniversalTime().ToString('o'); browser = $browser; commit = $commit
         monitor = $screen.DeviceName; monitorWidth = $mode[0]; monitorHeight = $mode[1]; monitorHz = $mode[2]
-        cpuLoadBefore = $loadBefore; cpuLoadAfter = $loadAfter
+        cpuLoadBefore = $loadBefore; cpuLoadAfter = $loadAfter; windowManagerPassesPerSecond = $windowManagerPace
         scenesExpected = $Scenes.Count; scenesReceived = $received
         anotherWindowWasInFront = $lostFront; browserExitedEarly = $crashed
         browserArgs = @($BrowserArgs); environment = @($Environment); loads = @($Loads); seconds = $Seconds; warmup = $Warmup

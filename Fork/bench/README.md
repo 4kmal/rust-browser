@@ -35,7 +35,8 @@ Results are appended to `results\<label>.jsonl`, one line per scene run.
 
 Steps 2 and 3 in one go, for the browser built by `build.ps1`: `run-suite.ps1` starts it, puts its window on one
 monitor, runs every scene three times, closes it again, and prints the table. It also notes what each run was measured
-under (monitor, refresh rate, how busy the PC was, the commit) in `results\conditions\<label>.jsonl`.
+under (monitor, refresh rate, how busy the PC was, the pace of Windows' window manager, the commit) in
+`results\conditions\<label>.jsonl`.
 
 ```powershell
 .\Fork\bench\run-suite.ps1 -Label baseline-180hz
@@ -57,8 +58,20 @@ folder of its own, next to any Chrome that is already open, and leaves that one 
 - **A scene must run below the monitor's refresh rate to show an improvement.** If a scene already reaches the
   refresh rate, raise its load with `n=` (see the comment at the top of each scene) until it does not.
 - **Run each label at least three times.** The summary shows the median of the runs.
-- The frame rate reported is the rate of the page's animation frames. It follows what is shown on screen closely, but
-  is not a measurement of the screen itself.
+- **Look at "shown fps" first.** A scene reports the rate of its page's animation frames ("avg fps"). That can be far
+  more than reaches the window: see [Three frame rates](#three-frame-rates). For the browser built here, the summary
+  also has the frames that its GPU process handed to Windows to show while the scene was measured.
+- **Check the desktop before blaming the browser.** Every window reaches the screen through Windows' window manager,
+  and nothing can show more frames a second than it makes passes:
+
+  ```powershell
+  python Fork\bench\window-manager.py
+  ```
+
+  A healthy desktop is expected to make about as many passes a second as its fastest monitor refreshes (not yet
+  confirmed on the PC this was written on, whose desktop made 15 to 20). `run-suite.ps1` measures this before every
+  run, records it, and says so when it is under half the monitor's refresh rate. Results taken then compare browsers
+  and builds with one another at best; they say little about what the browser can do.
 
 ## Checking that frames are shown whole
 
@@ -139,13 +152,62 @@ separated by commas) and measure the scene both ways:
 .\Fork\bench\run-suite.ps1 -Label batched-without-multi-draw -Scenes batched -Environment 'LADYBIRD_WEBGL_HIDDEN_EXTENSIONS=WEBGL_multi_draw'
 ```
 
+## Looking at stalls
+
+An average hides a page that runs smoothly for a second and then stands still for half of one. With `series=1` a
+scene also reports the time of every frame, in order, and `stalls.py` lists the long ones with their distance from one
+another. Stalls at even distances have one cause that repeats:
+
+```powershell
+.\Fork\bench\run-suite.ps1 -Label stalls -Scenes batched -Runs 1 -Monitor DISPLAY1 -Loads 'n.batched=60000', 'series.batched=1'
+```
+
+```powershell
+python Fork\bench\stalls.py stalls
+```
+
+## Three frame rates
+
+A WebGL frame passes three places, and each has a rate of its own:
+
+1. **The page draws it.** This is the rate of the page's animation frames, which a scene reports as "avg fps".
+2. **The GPU process executes it.** The page only records its WebGL calls and hands them over. Where the page is the
+   faster of the two, it reports a rate that nothing behind it keeps up with.
+3. **The GPU process hands it to Windows to show in the window.** This can be a fraction of the other two.
+
+Windows' window manager then puts on screen at most one of those per pass it makes (see `window-manager.py` above).
+
+The third is "shown fps" in the summary. It comes from a log that upstream's browser writes when started with
+`--stats-log-dir=<folder>`: one line for every frame its GPU process shows. `run-suite.ps1` turns the log on (in
+`results\logs\stats\<label>`, which Git ignores), and `collect.py` counts the lines that fall into the time a scene
+was measured. Chrome's results, and results from before 2 December 2026, have only the page's rate.
+
+Two more logs tell the first two apart:
+
+- `LADYBIRD_WEBGL_SYNC_LOG=1` has the GPU process print, every two seconds, how many WebGL frames it finished.
+- `LADYBIRD_WEBGL_PACING_LOG=1` has each page's process print, for every 120 frames of a WebGL canvas, how many
+  frames it had handed over that were not executed yet, and how often and how long it waited for the GPU process.
+
+Keep what the browser prints with `-KeepLog` (it goes to `results\logs`, which Git ignores), and `drawn.py` turns it
+into a table:
+
+```powershell
+.\Fork\bench\run-suite.ps1 -Label drawn -Scenes batched -Runs 1 -Monitor DISPLAY1 -Loads 'n.batched=60000' -Environment 'LADYBIRD_WEBGL_SYNC_LOG=1', 'LADYBIRD_WEBGL_PACING_LOG=1' -KeepLog
+```
+
+```powershell
+python Fork\bench\drawn.py drawn
+```
+
 ## What the numbers are
 
 | Number | Meaning |
 |---|---|
-| Average fps | Frames per second over the measured period |
-| Slowest 1% fps | The frame rate of the slowest 1% of frames: what stutter feels like |
-| Median / 95% / 99% ms | Time between frames: typical, and near-worst |
+| Shown fps | Frames that the GPU process handed to Windows to show in the window per second, over the measured period |
+| Shown 99% ms | Time between those frames: near-worst |
+| Average fps | The page's animation frames per second over the measured period |
+| Slowest 1% fps | The frame rate of the slowest 1% of the page's frames |
+| Median / 95% / 99% ms | Time between the page's frames: typical, and near-worst |
 | Long frames | Frames that took over 1.5 times the median |
 | Script ms | Time the page's own JavaScript took per frame, including three.js issuing WebGL calls |
 | Idle tick Hz | How often the browser gives an idle page a frame: its idea of the monitor's refresh rate |
@@ -154,12 +216,15 @@ separated by commas) and measure the scene both ways:
 
 | File | Purpose |
 |---|---|
-| `collect.py` | Serves these pages on `127.0.0.1:8377` and stores posted results |
+| `collect.py` | Serves these pages on `127.0.0.1:8377`, stores posted results, and adds the frames shown to them |
 | `summarize.py` | Prints results as a Markdown table |
 | `run-suite.ps1` | Runs the scenes in a real browser window on one monitor and records the conditions |
 | `check-sync.ps1` | Checks on screen that no WebGL frame is shown unfinished |
 | `check-uploads.ps1` | Checks that page content becomes the same textures with a setting as without it |
 | `capabilities.py` | Compares what the WebGL of two browsers, or of two builds, offers a page |
+| `stalls.py` | Lists the long frames of runs that recorded the time of every frame |
+| `drawn.py` | Shows how many WebGL frames the GPU process executed, and how far ahead of it the page was |
+| `window-manager.py` | Times the passes of Windows' window manager, the most frames a second that anything can show |
 | `results/` | Recorded results; see [results/README.md](results/README.md) |
 | `harness.js` | Shared timing, statistics and reporting |
 | `scenes/` | The scenes |

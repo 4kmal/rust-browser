@@ -5,12 +5,18 @@
 
 The server only listens on this computer (127.0.0.1). Each result is appended as one line of JSON to
 results/<label>.jsonl next to this file. It uses nothing outside Python's standard library.
+
+A scene reports the rate of the page's animation frames. Where the browser was started with
+--stats-log-dir=results/logs/stats/<label> (run-suite.ps1 does that), the result also gets the frames that the
+browser's GPU process handed to Windows to show while the scene was measured: see frames_shown().
 """
 
 import argparse
 import json
 import re
+import statistics
 import sys
+import time
 
 from datetime import datetime
 from datetime import timezone
@@ -22,6 +28,7 @@ from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parent
 RESULTS = ROOT / "results"
+STATS = RESULTS / "logs" / "stats"
 MAX_RESULT_BYTES = 256 * 1024
 
 
@@ -47,6 +54,48 @@ def load_results(label: str | None = None) -> list[dict]:
                 except json.JSONDecodeError:
                     print(f"Skipping a damaged line in {path.name}", file=sys.stderr)
     return results
+
+
+def frames_shown(label: str, result: dict, received_ns: int) -> dict:
+    """What the GPU process of the browser showed in the window while the scene of this result was measured.
+
+    The browser's stats log has a line for every frame of a page that its GPU process hands to the window, with the
+    time on the clock that time.perf_counter_ns() reads on Windows. The scene was measured for the time its frames
+    add up to, until just before its result arrived here. Empty without such a log.
+    """
+    try:
+        log = max((STATS / label).glob("ladybird-gpu.*.jsonl"), key=lambda path: path.stat().st_mtime)
+        measured_ns = int(1e9 * float(result["frames"]) / float(result["avgFps"]))
+    except (ValueError, KeyError, TypeError, ZeroDivisionError, OSError):
+        return {}
+
+    times = []
+    try:
+        with open(log, encoding="utf-8", errors="replace") as file:
+            for line in file:
+                if '"frame"' not in line:
+                    continue
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if record.get("type") == "event" and record.get("name") == "frame":
+                    times.append(int(record.get("time_ns", 0)))
+    except OSError:
+        return {}
+    # NB: A log of another start of the browser, or of another clock, has nothing in the time the scene took.
+    times = sorted(shown_at for shown_at in times if received_ns - measured_ns <= shown_at <= received_ns)
+    if len(times) < 2:
+        return {}
+
+    gaps = sorted((after - before) / 1e6 for before, after in zip(times, times[1:]))
+    return {
+        "shownFrames": len(times),
+        "shownFps": round(len(times) / (measured_ns / 1e9), 2),
+        "shownMedianMs": round(statistics.median(gaps), 2),
+        "shownP99Ms": round(gaps[min(len(gaps) - 1, int(len(gaps) * 0.99))], 2),
+        "shownLongestMs": round(gaps[-1], 2),
+    }
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -84,6 +133,7 @@ class Handler(SimpleHTTPRequestHandler):
         super().do_GET()
 
     def do_POST(self):
+        received_ns = time.perf_counter_ns()
         if urlparse(self.path).path != "/result":
             self.send_error(404)
             return
@@ -108,6 +158,7 @@ class Handler(SimpleHTTPRequestHandler):
         label = safe_label(result.get("label", "unlabelled"))
         result["label"] = label
         result["received"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        result.update(frames_shown(label, result, received_ns))
 
         RESULTS.mkdir(exist_ok=True)
         with open(RESULTS / f"{label}.jsonl", "a", encoding="utf-8") as file:
@@ -116,6 +167,7 @@ class Handler(SimpleHTTPRequestHandler):
         print(
             f"[{label}] {result.get('scene')}: {result.get('avgFps')} fps average, "
             f"{result.get('low1Fps')} fps slowest 1%, median {result.get('medianMs')} ms"
+            + (f"; {result['shownFps']} frames a second shown" if "shownFps" in result else "")
             + ("  (INVALID: page was hidden)" if result.get("hiddenDuringRun") else ""),
             flush=True,
         )

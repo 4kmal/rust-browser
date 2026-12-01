@@ -12,6 +12,8 @@
 //   fit=1            use the window size as the canvas size
 //   n=<number>       the scene's load (each scene says what it counts)
 //   suite=a,b,c&i=0  run these scenes one after another
+//   series=1         also report the time of every measured frame, in order, as "frameMs" (for looking at how
+//                    stalls are spaced; it makes the results file large)
 //
 // Any parameter can be given for one scene only by adding the scene's name, as in "n.drawcalls=8000". That is how a
 // suite sets each scene's load.
@@ -282,6 +284,8 @@ export async function run({ name, renderer, frame, details = {} }) {
         params: Object.fromEntries(query),
         details,
     };
+    if (numberParam('series', 0) === 1)
+        result.frameMs = deltas.map((delta) => round(delta, 1));
 
     show(`${formatResult(result)}\n\nsaving...`);
     const saved = await postResult(result);

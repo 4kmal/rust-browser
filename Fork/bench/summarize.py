@@ -6,6 +6,12 @@
 
 When a label has several runs of a scene, the median of each number is shown, and the count of runs next to it.
 Runs during which the page was hidden are left out.
+
+"shown fps" and "shown 99% ms" are the frames that the browser's GPU process handed to Windows to show in the window
+while the scene was measured, and the time between two of them. Windows' window manager puts on screen at most one of
+them per pass it makes (see window-manager.py). The other numbers are the page's own, of its animation frames, which
+a page can be given faster than they are shown. Results from before 2 December 2026, and Chrome's, have only the
+page's numbers.
 """
 
 import json
@@ -17,6 +23,10 @@ from pathlib import Path
 
 RESULTS = Path(__file__).resolve().parent / "results"
 SCENES = ["pacing", "drawcalls", "batched", "instanced", "fillrate", "postfx", "uploads"]
+SHOWN_COLUMNS = [
+    ("shownFps", "shown fps"),
+    ("shownP99Ms", "shown 99% ms"),
+]
 COLUMNS = [
     ("avgFps", "avg fps"),
     ("low1Fps", "1% low fps"),
@@ -59,7 +69,10 @@ def main() -> int:
     scenes = [scene for scene in SCENES if any(scene in data[label] for label in labels)]
     scenes += sorted({scene for label in labels for scene in data[label]} - set(SCENES))
 
-    header = ["scene", "label", "runs"] + [title for _, title in COLUMNS] + ["canvas", "idle tick Hz"]
+    columns = COLUMNS
+    if any("shownFps" in run for label in labels for runs in data[label].values() for run in runs):
+        columns = SHOWN_COLUMNS + COLUMNS
+    header = ["scene", "label", "runs"] + [title for _, title in columns] + ["canvas", "idle tick Hz"]
     print("| " + " | ".join(header) + " |")
     print("|" + "|".join(["---", "---"] + ["---:"] * (len(header) - 2)) + "|")
 
@@ -69,7 +82,7 @@ def main() -> int:
             if not runs:
                 continue
             row = [scene, label, str(len(runs))]
-            for key, _ in COLUMNS:
+            for key, _ in columns:
                 values = [run[key] for run in runs if isinstance(run.get(key), (int, float))]
                 row.append(f"{statistics.median(values):.2f}" if values else "-")
             last = runs[-1]

@@ -6,6 +6,12 @@ measured under. Print any of them with `python Fork\bench\summarize.py <label> <
 All of these were measured on one PC: Ryzen 9 5950X, RTX 3060, Windows 11, canvas 1920 x 1080. The PC was busy with
 other work throughout (91 to 100% CPU), so differences of a few percent between labels mean nothing.
 
+**Two things found on 2 December apply to everything before "Change 5":** the frame rates are those of the page's
+animation frames, which can be far more than the window shows; and from some time on the evening of 1 December
+Windows' own window manager was slow, which caps every frame rate on the PC. Both are explained in
+[Change 5](#change-5-the-page-keeps-to-the-gpu-processs-pace-2-december-2026). The comparisons of changes 1 to 4 are to
+be measured again by frames shown.
+
 ## Baseline, 1 December 2026
 
 Upstream `6f8a31e5187` with no change to the browser's code (fork commit `3a9fb8ba1fa`), three runs each.
@@ -250,9 +256,119 @@ Checked besides the numbers:
 - `capabilities.py` (see [the benchmark's README](../README.md)): Ladybird now offers 14 extensions in WebGL 1 and 10
   in WebGL 2, one more each. Chrome offers 35 and 32 on this PC (`capabilities-*`).
 
-Not run: four unit tests in Rust that came with the change (how the GPU process splits the lists, what the page
-records, where a list ends). They compile, but upstream's test programs for single Rust crates do not link on Windows
-(55 symbols missing, none of them from this change), and the one for the page's side was only type-checked.
+Not run at the time: four unit tests in Rust that came with the change (how the GPU process splits the lists, what
+the page records, where a list ends). Upstream's test programs for single Rust crates do not link on Windows (55
+symbols missing, none of them from this change). `Fork\tools\test-rust.ps1` gets round that, and on 2 December they
+ran and passed with the rest: 98 tests of the page's side of WebGL, 22 of the GPU process's.
 
 One run failed: the first try of `batched` at 20,000 objects reported nothing, while a compile was running on the
 PC. The 39 runs after it all reported, 7 tries and the 32 above.
+
+## Change 5: the page keeps to the GPU process's pace, 2 December 2026
+
+**Read "The desktop was slow" below before using any number in this section.**
+
+### What the worst frames of change 4 were
+
+With `series=1` the scene reports the time of every frame. In `batched` at 60,000 objects on the 200 Hz monitor the
+long frames come at even distances, every 63 to 69 frames, about once a second (`stalls.py`, label
+`ab-shown-before-*`). That is one cause that repeats: the page writes the records of its WebGL calls into 32 MiB of
+memory that it shares with the GPU process, from the start to the end. When the end is reached, the page stands still
+until the GPU process has executed everything in it, and begins at the start again. In those runs the page was 20
+frames ahead of the GPU process at its furthest, waited 34 times, and for 353 ms at the longest.
+
+### Part one: the shared memory as a ring
+
+The page now reuses the memory behind the frames that the GPU process has executed, so it never has to wait for all
+of it. That removes the waits (0 in every later row) and the stalls with them: the slowest 1% of the page's frames
+went from 5.7 fps to 38.6 fps.
+
+It also made the picture worse, which the page's own numbers do not show.
+
+### A page's frame rate is not the screen's
+
+Three rates had been taken for one:
+
+- the page's animation frames, which is what a scene reports;
+- the WebGL frames that the GPU process executes (`LADYBIRD_WEBGL_SYNC_LOG=1`, `drawn.py`);
+- the frames that the GPU process hands to Windows to show in the window.
+
+Upstream has a log for the third (`--stats-log-dir`, one line per frame handed over). It stopped the browser on
+Windows at startup, because it opened its file in a mode that upstream's Windows file code does not have; that is
+fixed in a commit of its own. `run-suite.ps1` now turns the log on, `collect.py` counts the frames handed over while
+a scene was measured, and `summarize.py` prints them as "shown fps".
+
+By that measure the ring alone halves what reaches the window: a page that never pauses keeps the GPU process
+executing WebGL commands, and showing a frame waits its turn behind them.
+
+### Part two: no new frame while two are waiting
+
+A page is no longer asked for an animation frame while two of its WebGL frames have been handed over and not yet
+executed. The page's process can tell without asking: the GPU process writes the number of the last flush it executed
+into the shared memory. Where the answer is "two waiting", the page's process puts off the frame and looks again a
+millisecond later, for at most a second.
+
+`batched`, 60,000 objects, 200 Hz monitor, one build, three rounds of one run each in turn, 12 seconds a run:
+
+| | frames shown a second | 99% of shown frames within | page's fps | page's slowest 1% | executed a second | furthest ahead |
+|---|---:|---:|---:|---:|---:|---:|
+| before: memory from the start, no limit (`ab-shown-before-*`) | 5.5 | 557 ms | 57.5 | 5.7 fps | 58.5 | 20 frames |
+| ring, no limit (`ab-shown-ring-*`) | 2.8 | 652 ms | 64.2 | 38.6 fps | 65.6 | 25 frames |
+| ring, at most 1 waiting (`ab-shown-ahead1-*`) | 17.5 | 138 ms | 30.8 | 8.0 fps | 30.4 | 2 frames |
+| **ring, at most 2 waiting: the new default** (`ab-shown-ahead2-*`) | **16.7** | **124 ms** | 50.0 | 12.3 fps | 48.7 | 2 frames |
+| ring, at most 3 waiting (`ab-shown-ahead3-*`) | 9.6 | 175 ms | 46.4 | 10.3 fps | 46.2 | 3 frames |
+
+Three times as many frames are handed to Windows as before, and a frame that the page draws is on its way to the
+screen after two frames at most instead of twenty. The page's own frame rate reads lower (50 against 57), and that is
+the point of the change: the frames it no longer draws were never shown.
+
+One waiting frame shows as many frames as two, but lets the page draw far fewer; three lets the GPU process fall
+behind again. Two is the default. `LADYBIRD_WEBGL_FRAMES_AHEAD` takes another number, or `unbounded`;
+`LADYBIRD_WEBGL_COMMAND_REGION=linear` uses the memory from its start as before.
+
+### The desktop was slow
+
+All of the above was measured before this was found: on that night Windows' own window manager (`dwm.exe`), through
+which every window of every program reaches the screen, was composing the desktop about 17 times a second, on a
+monitor that it aims to serve 200 times a second.
+
+- `window-manager.py` (new) times its passes: 13 to 20 a second, with or without a test browser running.
+- Chrome 157 ran the one-cube scene `pacing` at 27 fps (`slow-desktop-chrome-pacing-200hz`). In the baseline, the day
+  before, it ran at 125 fps.
+- This build ran `pacing` at 176 fps in the baseline, and at 77 fps that night, of which it handed 41 a second to
+  Windows (`slow-desktop-ladybird-pacing-200hz`); on the 60 Hz monitor 39 and 36 (`slow-desktop-ladybird-pacing-60hz`).
+- One thread of `dwm.exe` was busy all the time, and for four fifths of it inside one system call into the graphics
+  kernel (`NtDCompositionBeginFrame`), by Windows' own sampling trace.
+
+What makes the window manager slow is not established. It is outside this build: nothing of this build was running
+when it was first measured.
+
+What it means for the numbers:
+
+- **The screen showed fewer frames than any row says.** "Shown fps" counts frames handed to Windows. The window
+  manager puts on screen at most one of them per pass, so about 17 a second that night, whatever the row.
+- **The GPU process waits for the window manager.** Handing a frame to Windows (`Present`) is done on the GPU
+  process's main thread, which also executes the WebGL commands of every page. In `pacing` that thread spent 81% of
+  its time waiting inside `Present`: of 200 calls about half came back within a millisecond and the others took 20 to
+  80 ms, on the 200 Hz and on the 60 Hz monitor alike, with either way of ordering the two GPU devices, and whether
+  or not Windows was asked not to wait. In the table's default row it was 26 to 29% of that thread's time. So a slow
+  desktop does not just hide frames from this browser, it holds its GPU process up. Not changed here.
+- **The size of the gain has to be measured again on a fast desktop.** The comparison between the rows stands in
+  that the rounds took turns under the same conditions. But with a window manager that takes frames at once, the GPU
+  process has that time back for executing, and all rows will move.
+- **Every result from the evening of 1 December on may be affected**, changes 3 and 4 included, and all results
+  before this section are the page's frame rate and not frames shown. They are to be measured again, by frames
+  shown, once the desktop is fast. `run-suite.ps1` now records the window manager's pace with every run and says so
+  when it is slow.
+
+### Tried on the way, and dropped
+
+Each of these looked right by the page's frame rate or by frames executed, the measures at hand before frames shown:
+waiting inside the call that hands a frame over until the GPU process had caught up; refusing the next animation
+frame outright instead of putting it off; limits of 4, 6, 8 and 12 frames, which executed 55.9, 60.8, 60.8 and 64.3
+frames a second (labels `ab-quiet-*`). Their results are kept under `ab-region-*`, `ab-pacing-*`, `ab-ahead-*`,
+`ab-hold-*` and `ab-quiet-*`.
+
+One thing had to be right for the limit to hold at all: where a page's style and layout are computed while its frame
+is under way, the page asks for its next frame before it hands over the current one. The count of waiting frames is
+therefore looked at again when that frame is done.

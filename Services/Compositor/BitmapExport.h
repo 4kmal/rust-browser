@@ -31,4 +31,14 @@ struct BitmapExportResult {
     Optional<int> target_width,
     Optional<int> target_height);
 
+// The same bytes, with every pixel drawn, as export_bitmap_to_byte_buffer() does only for the pixels that it cannot
+// copy. Tests compare the two.
+[[nodiscard]] ErrorOr<BitmapExportResult> export_bitmap_to_byte_buffer_by_drawing(
+    Bitmap const&,
+    ColorSpace const&,
+    ExportFormat,
+    int flags,
+    Optional<int> target_width,
+    Optional<int> target_height);
+
 }

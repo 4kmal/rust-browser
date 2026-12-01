@@ -6,6 +6,7 @@
 
 #include <AK/Try.h>
 #include <Compositor/BitmapExport.h>
+#include <LibCore/Environment.h>
 #include <LibGfx/Bitmap.h>
 #include <LibGfx/Color.h>
 #include <LibTest/TestCase.h>
@@ -293,4 +294,138 @@ TEST_CASE(export_bitmap_to_byte_buffer)
             }
         }
     }
+}
+
+// Rows that take no arithmetic are copied and the others are drawn. Either must give the bytes that drawing all of
+// them gives.
+TEST_CASE(export_bitmap_to_byte_buffer_copies_what_drawing_gives)
+{
+    // With this set there is no copy to compare.
+    VERIFY(!Core::Environment::has("LADYBIRD_WEBGL_UPLOAD_CONVERSION"sv));
+
+    enum class RowKind : u8 {
+        Opaque,
+        Transparent,
+        OpaqueOrTransparent,
+        Translucent,
+        TranslucentInFirstPixelOnly,
+        TranslucentInLastPixelOnly,
+    };
+    struct Content {
+        StringView name;
+        Vector<RowKind> kinds_of_rows;
+    };
+    Content contents[] = {
+        { "opaque"sv, { RowKind::Opaque } },
+        { "transparent"sv, { RowKind::Transparent } },
+        { "opaque or transparent"sv, { RowKind::OpaqueOrTransparent } },
+        { "translucent"sv, { RowKind::Translucent } },
+        { "translucent in the first pixel of each row"sv, { RowKind::TranslucentInFirstPixelOnly } },
+        { "translucent in the last pixel of each row"sv, { RowKind::TranslucentInLastPixelOnly } },
+        // Rows to draw at either edge, alone and next to each other, with rows to copy in between.
+        { "rows of every kind"sv, { RowKind::Translucent, RowKind::Opaque, RowKind::OpaqueOrTransparent, RowKind::Translucent, RowKind::TranslucentInLastPixelOnly, RowKind::Transparent, RowKind::Opaque, RowKind::TranslucentInFirstPixelOnly, RowKind::OpaqueOrTransparent, RowKind::Opaque, RowKind::Translucent } },
+        { "rows to copy at either edge"sv, { RowKind::Opaque, RowKind::Translucent, RowKind::OpaqueOrTransparent } },
+    };
+
+    Gfx::BitmapFormat bitmap_formats[] = {
+        Gfx::BitmapFormat::BGRx8888,
+        Gfx::BitmapFormat::BGRA8888,
+        Gfx::BitmapFormat::RGBx8888,
+        Gfx::BitmapFormat::RGBA8888,
+    };
+    // The formats that are made from 32 bit RGBA, which is what gets copied.
+    Gfx::ExportFormat export_formats[] = {
+        Gfx::ExportFormat::RGBA8888,
+        Gfx::ExportFormat::RGB888,
+        Gfx::ExportFormat::RGBA5551,
+        Gfx::ExportFormat::Luminance8,
+        Gfx::ExportFormat::LuminanceAlpha88,
+    };
+    // Widths on either side of what is handled several pixels at a time.
+    Gfx::IntSize sizes[] = { { 1, 1 }, { 3, 5 }, { 17, 9 }, { 37, 23 }, { 64, 4 }, { 100, 13 } };
+
+    u32 random_state = 0x2f6b1a05;
+    auto random_byte = [&] {
+        random_state = random_state * 1664525 + 1013904223;
+        return static_cast<u8>(random_state >> 16);
+    };
+
+    auto combinations = 0;
+    auto differences = 0;
+    for (auto const& content : contents) {
+        for (auto size : sizes) {
+            for (auto source_format : bitmap_formats) {
+                for (auto source_alpha_type : { Gfx::AlphaType::Premultiplied, Gfx::AlphaType::Unpremultiplied }) {
+                    // A premultiplied color is at most its alpha. One that is not should still come out the same.
+                    for (auto colors_are_at_most_alpha : { true, false }) {
+                        auto bitmap = MUST(Gfx::Bitmap::create(source_format, source_alpha_type, size));
+                        for (int y = 0; y < size.height(); ++y) {
+                            auto kind = content.kinds_of_rows[y % content.kinds_of_rows.size()];
+                            auto* row = bitmap->scanline_u8(y);
+                            for (int x = 0; x < size.width(); ++x) {
+                                u8 opaque_or_transparent = random_byte() & 1 ? 0xff : 0;
+                                u8 translucent = 1 + random_byte() % 254;
+                                u8 alpha = 0;
+                                switch (kind) {
+                                case RowKind::Opaque:
+                                    alpha = 0xff;
+                                    break;
+                                case RowKind::Transparent:
+                                    alpha = 0;
+                                    break;
+                                case RowKind::OpaqueOrTransparent:
+                                    alpha = opaque_or_transparent;
+                                    break;
+                                case RowKind::Translucent:
+                                    alpha = x == size.width() / 2 ? translucent : random_byte();
+                                    break;
+                                case RowKind::TranslucentInFirstPixelOnly:
+                                    alpha = x == 0 ? translucent : opaque_or_transparent;
+                                    break;
+                                case RowKind::TranslucentInLastPixelOnly:
+                                    alpha = x == size.width() - 1 ? translucent : opaque_or_transparent;
+                                    break;
+                                }
+                                // NB: The formats without alpha hold 255 in its place, as Bitmap::set_pixel() writes them.
+                                //     Skia is told that their pixels are opaque, and takes that byte as the proof.
+                                if (source_format == Gfx::BitmapFormat::BGRx8888 || source_format == Gfx::BitmapFormat::RGBx8888)
+                                    alpha = 0xff;
+                                for (int channel = 0; channel < 3; ++channel) {
+                                    auto color = random_byte();
+                                    row[x * 4 + channel] = colors_are_at_most_alpha ? min(color, alpha) : color;
+                                }
+                                row[x * 4 + 3] = alpha;
+                            }
+                        }
+
+                        for (auto export_format : export_formats) {
+                            for (auto export_flags = 0; export_flags < 4; ++export_flags) {
+                                auto copied = MUST(Gfx::export_bitmap_to_byte_buffer(*bitmap, {}, export_format, export_flags, {}, {}));
+                                auto drawn = MUST(Gfx::export_bitmap_to_byte_buffer_by_drawing(*bitmap, {}, export_format, export_flags, {}, {}));
+                                ++combinations;
+                                if (copied.width == drawn.width && copied.height == drawn.height && copied.buffer.bytes() == drawn.buffer.bytes())
+                                    continue;
+                                if (++differences > 20)
+                                    continue;
+                                size_t first_difference = 0;
+                                while (first_difference < min(copied.buffer.size(), drawn.buffer.size()) && copied.buffer[first_difference] == drawn.buffer[first_difference])
+                                    ++first_difference;
+                                dbgln("Copying differs from drawing: {}, {}x{}, {} {} -> {} {}, {}, colors {}: byte {} of {} is {:#02x} copied and {:#02x} drawn",
+                                    content.name, size.width(), size.height(),
+                                    source_alpha_type == Gfx::AlphaType::Premultiplied ? "premultiplied"sv : "unpremultiplied"sv, bitmap_format_name(source_format),
+                                    export_flags & Gfx::ExportFlags::PremultiplyAlpha ? "premultiplied"sv : "unpremultiplied"sv, export_format_name(export_format),
+                                    export_flags & Gfx::ExportFlags::FlipY ? "flip Y"sv : "keep Y"sv,
+                                    colors_are_at_most_alpha ? "at most alpha"sv : "of any value"sv,
+                                    first_difference, copied.buffer.size(),
+                                    first_difference < copied.buffer.size() ? copied.buffer[first_difference] : 0,
+                                    first_difference < drawn.buffer.size() ? drawn.buffer[first_difference] : 0);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    dbgln("Compared {} exports, {} differ", combinations, differences);
+    EXPECT_EQ(differences, 0);
 }

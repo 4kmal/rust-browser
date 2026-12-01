@@ -1,13 +1,14 @@
 # Starts the browser built by build.ps1, with a profile of its own.
 #
 #   .\Fork\run.ps1 https://ladybird.org
-#   .\Fork\run.ps1 -Profile C:\lb-profile-2 --force-cpu-painting https://example.com
+#   .\Fork\run.ps1 -ProfilePath C:\lb-profile-2 --force-cpu-painting https://example.com
+#   .\Fork\run.ps1 -Wait --headless=screenshot --screenshot-path C:\shot.png https://example.com
 #
 # The profile folder is separate from the one an installed Ladybird uses (%LOCALAPPDATA%\Ladybird), so this build
 # never reads or changes that browser's history, bookmarks or settings.
 
 param(
-    [string] $Profile = 'C:\lb-profile',
+    [string] $ProfilePath = 'C:\lb-profile',
     [switch] $Wait,
     [Parameter(ValueFromRemainingArguments = $true)] [string[]] $BrowserArgs = @()
 )
@@ -36,7 +37,7 @@ if (Test-Path (Join-Path $triplet 'bin')) { $env:PATH = (Join-Path $triplet 'bin
 $qtPlugins = Join-Path $triplet 'Qt6\plugins'
 if ((Test-Path $qtPlugins) -and -not (Test-Path (Join-Path $bin 'platforms\qwindows.dll'))) { $env:QT_PLUGIN_PATH = $qtPlugins }
 
-$allArgs = @('--profile-path', $Profile) + $BrowserArgs
+$allArgs = @('--profile-path', $ProfilePath) + $BrowserArgs
 if ($Wait) {
     & $exe @allArgs
     exit $LASTEXITCODE

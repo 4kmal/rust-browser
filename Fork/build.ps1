@@ -39,14 +39,15 @@ if ($Jobs -gt 0) {
     Write-Host "== Limited to $Jobs parallel jobs"
 }
 
+# Ladybird's own vcpkg checkout, not one the Visual Studio environment may point VCPKG_ROOT to. Set for the build
+# step too, because Ninja runs CMake again by itself when a CMake file changed.
+$env:VCPKG_ROOT = Join-Path $root 'Build\vcpkg-release'
+
 if ($Reconfigure -or -not (Test-Path (Join-Path $buildDir 'build.ninja'))) {
     Write-Host "== clang-cl: $((& clang-cl --version | Select-Object -First 1))"
     Write-Host '== Fetching vcpkg'
     & python Meta/ladybird.py vcpkg --preset Release
     if ($LASTEXITCODE -ne 0) { Write-Host "vcpkg setup failed ($LASTEXITCODE)"; exit $LASTEXITCODE }
-
-    # Ladybird's own vcpkg checkout, not one the Visual Studio environment may point VCPKG_ROOT to.
-    $env:VCPKG_ROOT = Join-Path $root 'Build\vcpkg-release'
 
     # The triplet is given explicitly because Ladybird detects it from CMake's host platform, and the CMake that
     # ships with Visual Studio is a 32-bit program that reports "x86" on a 64-bit PC. A 64-bit CMake picks the

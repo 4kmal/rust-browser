@@ -397,6 +397,10 @@ function(_rust_crate_common_setup)
 
     list(APPEND cargo_env "CARGO_TARGET_${target_upper}_RUSTFLAGS=${RUSTC_TARGET_FLAGS}")
 
+    # The FFI headers that build scripts write are looked up inside the target directory, which is where Cargo keeps
+    # build script output unless the user's own Cargo configuration moves it with build.build-dir.
+    list(APPEND cargo_env "CARGO_BUILD_BUILD_DIR=${cargo_target_dir}")
+
     # The optimized builds otherwise leave out every debug assertion, which then runs only in unit tests. A sanitizer
     # build is one that is run to find bugs, so it checks them too.
     if (ENABLE_ADDRESS_SANITIZER OR ENABLE_UNDEFINED_SANITIZER)

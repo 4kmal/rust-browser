@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+use std::sync::OnceLock;
+
 use ak::Utf16String;
 use libjs_rust::api::{Gc, GcWeak, Object, Trace, Vm};
 
@@ -67,6 +69,7 @@ enums_of_extension_interfaces! {
     web_gl_compressed_texture_s3tc_srgb::WebGLCompressedTextureS3tcSrgb,
     web_gl_debug_renderer_info::WebGLDebugRendererInfo,
     web_gl_draw_buffers::WebGLDrawBuffers,
+    web_gl_multi_draw::WebGLMultiDraw,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,7 +139,7 @@ static AVAILABLE_WEBGL_EXTENSIONS: [Extension; 53] = [
     Extension { name: "OVR_multiview2", required_angle_extensions: &["GL_OVR_multiview2"], kind: Kind::NotImplemented, only_for_webgl_version: Some(WebGLVersion::WebGL2) },
     Extension { name: "WEBGL_compressed_texture_etc1", required_angle_extensions: &["GL_OES_compressed_ETC1_RGB8_texture"], kind: Kind::NotImplemented, only_for_webgl_version: None },
     Extension { name: "WEBGL_compressed_texture_s3tc", required_angle_extensions: &["GL_EXT_texture_compression_dxt1", "GL_ANGLE_texture_compression_dxt3", "GL_ANGLE_texture_compression_dxt5"], kind: Kind::Interface(ExtensionInterface::WebGLCompressedTextureS3tc), only_for_webgl_version: None },
-    Extension { name: "WEBGL_multi_draw", required_angle_extensions: &["GL_ANGLE_multi_draw"], kind: Kind::NotImplemented, only_for_webgl_version: None },
+    Extension { name: "WEBGL_multi_draw", required_angle_extensions: &["GL_ANGLE_multi_draw"], kind: Kind::Interface(ExtensionInterface::WebGLMultiDraw), only_for_webgl_version: None },
     Extension { name: "EXT_conservative_depth", required_angle_extensions: &["GL_EXT_conservative_depth"], kind: Kind::NotImplemented, only_for_webgl_version: Some(WebGLVersion::WebGL2) },
     Extension { name: "WEBGL_stencil_texturing", required_angle_extensions: &["GL_ANGLE_stencil_texturing"], kind: Kind::NotImplemented, only_for_webgl_version: Some(WebGLVersion::WebGL2) },
     Extension { name: "OES_draw_buffers_indexed", required_angle_extensions: &["GL_OES_draw_buffers_indexed"], kind: Kind::NotImplemented, only_for_webgl_version: None },
@@ -154,6 +157,20 @@ pub(crate) struct EnabledEmptyExtension {
     objects: Vec<(WrapperWorld, GcWeak<Object>)>,
 }
 
+/// The environment variable LADYBIRD_WEBGL_HIDDEN_EXTENSIONS names extensions, separated by commas, that no context
+/// offers: for comparing how a page runs with an extension and without it.
+fn is_hidden_by_the_environment(extension: &Extension) -> bool {
+    static HIDDEN_EXTENSIONS: OnceLock<Vec<String>> = OnceLock::new();
+    HIDDEN_EXTENSIONS
+        .get_or_init(|| {
+            std::env::var("LADYBIRD_WEBGL_HIDDEN_EXTENSIONS")
+                .map(|names| names.split(',').map(|name| name.trim().to_owned()).collect())
+                .unwrap_or_default()
+        })
+        .iter()
+        .any(|hidden| hidden.eq_ignore_ascii_case(extension.name))
+}
+
 fn is_supported(context: &ContextState, extension: &Extension) -> bool {
     if extension
         .only_for_webgl_version
@@ -162,6 +179,9 @@ fn is_supported(context: &ContextState, extension: &Extension) -> bool {
         return false;
     }
     if extension.kind == Kind::NotImplemented && !expose_experimental_interfaces() {
+        return false;
+    }
+    if is_hidden_by_the_environment(extension) {
         return false;
     }
     let opengl_extensions = context.supported_opengl_extensions.borrow();
@@ -235,6 +255,12 @@ impl ContextState {
                 // implicitly enable it.
                 if interface == ExtensionInterface::OESTextureFloat {
                     self.extension(cx, &Utf16String::from_ascii(b"WEBGL_color_buffer_float"));
+                }
+                // https://registry.khronos.org/webgl/extensions/WEBGL_multi_draw/
+                // The ANGLE_instanced_arrays extension is implicitly enabled when this extension is enabled.
+                // NB: A WebGL 2 context has no such extension, as it draws instances without one.
+                if interface == ExtensionInterface::WebGLMultiDraw {
+                    self.extension(cx, &Utf16String::from_ascii(b"ANGLE_instanced_arrays"));
                 }
                 Some(object.wrap(cx))
             }

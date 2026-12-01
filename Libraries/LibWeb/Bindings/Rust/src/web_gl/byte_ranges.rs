@@ -345,6 +345,11 @@ impl ListTail {
         })
     }
 
+    /// Whether the list has no element from the offset on.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.elements.is_empty()
+    }
+
     /// `None` when the list has fewer elements from the offset on.
     pub(crate) fn bytes_of_leading_elements(&self, count: usize) -> Option<Range<usize>> {
         if count > self.elements.len() {
@@ -1032,6 +1037,17 @@ mod tests {
         assert_eq!(leading_bytes(8, 9, 0), Err(OutOfRange));
         assert_eq!(leading_bytes(0, 1, 0), Err(OutOfRange));
         assert_eq!(leading_bytes(8, u64::MAX, 1), Err(OutOfRange));
+    }
+
+    #[test]
+    fn a_list_tail_is_empty_where_the_offset_is_the_end_of_the_list() {
+        let is_empty =
+            |list_length, src_offset| sequence_list_tail(list_length, 4, src_offset).map(|tail| tail.is_empty());
+        assert_eq!(is_empty(8, 0), Ok(false));
+        assert_eq!(is_empty(8, 7), Ok(false));
+        assert_eq!(is_empty(8, 8), Ok(true));
+        assert_eq!(is_empty(0, 0), Ok(true));
+        assert_eq!(is_empty(8, 9), Err(OutOfRange));
     }
 
     #[test]

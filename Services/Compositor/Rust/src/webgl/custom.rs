@@ -19,7 +19,9 @@ use libgfx_rust::IntSize;
 use super::gl::GlFunctions;
 use super::gl_constants::*;
 use super::host::{DefaultBuffers, ImageConversion, ImageConversionOutcome, VideoFrameCopy, WebGLHost};
-use super::replay::{ReplayError, Replayer, bytes_of_slice, data_span, decode, split_packed_strings, string_data};
+use super::replay::{
+    ReplayError, Replayer, bytes_of_slice, data_span, decode, split_lists_of_draws, split_packed_strings, string_data,
+};
 
 const MAX_DRAWING_BUFFER_DIMENSION: i32 = 16384;
 const GL_FLOAT: u32 = 0x1406;
@@ -182,6 +184,11 @@ fn pixels_of<P: AsRef<[u8]>>(image: &ConvertedImage<P>) -> Result<(i32, *const c
     Ok((size, bytes.as_ptr().cast()))
 }
 
+/// GL takes an offset into the bound element array buffer as a pointer.
+fn offsets_as_gl_takes_them(offsets: &[i32]) -> Vec<*const c_void> {
+    offsets.iter().map(|&offset| offset as isize as *const c_void).collect()
+}
+
 impl<H: WebGLHost> Replayer<'_, H> {
     pub(super) fn shader_source(&mut self, payload: &[u8]) -> Result<(), ReplayError> {
         let command: commands::ShaderSource = decode(payload)?;
@@ -201,6 +208,67 @@ impl<H: WebGLHost> Replayer<'_, H> {
         // SAFETY: The context of the replayer is current, and every string is NUL-terminated.
         unsafe {
             (self.gl.transform_feedback_varyings)(program, command.count, varyings.as_ptr(), command.buffer_mode);
+        }
+        Ok(())
+    }
+
+    pub(super) fn multi_draw_arrays_angle(&mut self, payload: &[u8]) -> Result<(), ReplayError> {
+        let command: commands::MultiDrawArraysANGLE = decode(payload)?;
+        let [firsts, counts] = split_lists_of_draws(payload, command.lists, command.drawcount)?;
+        // SAFETY: The context of the replayer is current, and each list has a number for every draw.
+        unsafe {
+            (self.gl.multi_draw_arrays_angle)(command.mode, firsts.as_ptr(), counts.as_ptr(), command.drawcount);
+        }
+        Ok(())
+    }
+
+    pub(super) fn multi_draw_arrays_instanced_angle(&mut self, payload: &[u8]) -> Result<(), ReplayError> {
+        let command: commands::MultiDrawArraysInstancedANGLE = decode(payload)?;
+        let [firsts, counts, instance_counts] = split_lists_of_draws(payload, command.lists, command.drawcount)?;
+        // SAFETY: The context of the replayer is current, and each list has a number for every draw.
+        unsafe {
+            (self.gl.multi_draw_arrays_instanced_angle)(
+                command.mode,
+                firsts.as_ptr(),
+                counts.as_ptr(),
+                instance_counts.as_ptr(),
+                command.drawcount,
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn multi_draw_elements_angle(&mut self, payload: &[u8]) -> Result<(), ReplayError> {
+        let command: commands::MultiDrawElementsANGLE = decode(payload)?;
+        let [counts, offsets] = split_lists_of_draws(payload, command.lists, command.drawcount)?;
+        let indices = offsets_as_gl_takes_them(offsets);
+        // SAFETY: The context of the replayer is current, and each list has a number or an offset for every draw.
+        unsafe {
+            (self.gl.multi_draw_elements_angle)(
+                command.mode,
+                counts.as_ptr(),
+                command.r#type,
+                indices.as_ptr(),
+                command.drawcount,
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn multi_draw_elements_instanced_angle(&mut self, payload: &[u8]) -> Result<(), ReplayError> {
+        let command: commands::MultiDrawElementsInstancedANGLE = decode(payload)?;
+        let [counts, offsets, instance_counts] = split_lists_of_draws(payload, command.lists, command.drawcount)?;
+        let indices = offsets_as_gl_takes_them(offsets);
+        // SAFETY: The context of the replayer is current, and each list has a number or an offset for every draw.
+        unsafe {
+            (self.gl.multi_draw_elements_instanced_angle)(
+                command.mode,
+                counts.as_ptr(),
+                command.r#type,
+                indices.as_ptr(),
+                instance_counts.as_ptr(),
+                command.drawcount,
+            );
         }
         Ok(())
     }

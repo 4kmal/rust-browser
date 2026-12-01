@@ -1,0 +1,72 @@
+webgl offers the extension: true
+webgl gl_DrawID compiles before the extension is enabled: false
+webgl asking for a divisor before the extension is enabled: INVALID_ENUM
+webgl getExtension() returns the same object again: true
+webgl multiDrawArraysWEBGL is a function of 6 arguments
+webgl multiDrawElementsWEBGL is a function of 7 arguments
+webgl multiDrawArraysInstancedWEBGL is a function of 8 arguments
+webgl multiDrawElementsInstancedWEBGL is a function of 9 arguments
+webgl gl_DrawID compiles once the extension is enabled: true
+webgl asking for a divisor once the extension is enabled: 0 NO_ERROR
+webgl drawArrays() is draw 0: .R.. NO_ERROR
+webgl multiDrawArraysWEBGL() of sequences: R.G. NO_ERROR
+webgl multiDrawArraysWEBGL() of typed arrays from offsets: .RGB NO_ERROR
+webgl multiDrawArraysWEBGL() of fewer draws than the lists have: R... NO_ERROR
+webgl multiDrawElementsWEBGL() of sequences: .R.G NO_ERROR
+webgl multiDrawElementsWEBGL() of typed arrays from offsets: R.GG NO_ERROR
+webgl multiDrawArraysInstancedWEBGL(): RG.G NO_ERROR
+webgl multiDrawArraysInstancedWEBGL() from offsets: RGR. NO_ERROR
+webgl multiDrawElementsInstancedWEBGL(): RGR. NO_ERROR
+webgl multiDrawElementsInstancedWEBGL() from offsets: GRG. NO_ERROR
+webgl no draws: .... NO_ERROR
+webgl a negative number of draws: .... INVALID_VALUE
+webgl more draws than firsts: .... INVALID_OPERATION
+webgl more draws than counts: .... INVALID_OPERATION
+webgl more draws than firsts from the offset on: .... INVALID_OPERATION
+webgl more draws than counts from the offset on: .... INVALID_OPERATION
+webgl an offset at the end of a list, and no draws: .... INVALID_OPERATION
+webgl an offset far past the end of a list: .... INVALID_OPERATION
+webgl empty lists, and no draws: .... INVALID_OPERATION
+webgl more draws than offsets: .... INVALID_OPERATION
+webgl more draws of arrays than instance counts: .... INVALID_OPERATION
+webgl more draws of elements than instance counts: .... INVALID_OPERATION
+webgl a negative count: .... INVALID_VALUE
+webgl a negative offset into the element array buffer: .... INVALID_VALUE
+webgl a draw of elements past the end of their buffer: .... INVALID_OPERATION
+webgl a negative instance count: .... INVALID_VALUE
+webgl a draw after the errors: .BGR NO_ERROR
+webgl2 offers the extension: true
+webgl2 gl_DrawID compiles before the extension is enabled: false
+webgl2 getExtension() returns the same object again: true
+webgl2 multiDrawArraysWEBGL is a function of 6 arguments
+webgl2 multiDrawElementsWEBGL is a function of 7 arguments
+webgl2 multiDrawArraysInstancedWEBGL is a function of 8 arguments
+webgl2 multiDrawElementsInstancedWEBGL is a function of 9 arguments
+webgl2 gl_DrawID compiles once the extension is enabled: true
+webgl2 drawArrays() is draw 0: .R.. NO_ERROR
+webgl2 multiDrawArraysWEBGL() of sequences: R.G. NO_ERROR
+webgl2 multiDrawArraysWEBGL() of typed arrays from offsets: .RGB NO_ERROR
+webgl2 multiDrawArraysWEBGL() of fewer draws than the lists have: R... NO_ERROR
+webgl2 multiDrawElementsWEBGL() of sequences: .R.G NO_ERROR
+webgl2 multiDrawElementsWEBGL() of typed arrays from offsets: R.GG NO_ERROR
+webgl2 multiDrawArraysInstancedWEBGL(): RG.G NO_ERROR
+webgl2 multiDrawArraysInstancedWEBGL() from offsets: RGR. NO_ERROR
+webgl2 multiDrawElementsInstancedWEBGL(): RGR. NO_ERROR
+webgl2 multiDrawElementsInstancedWEBGL() from offsets: GRG. NO_ERROR
+webgl2 no draws: .... NO_ERROR
+webgl2 a negative number of draws: .... INVALID_VALUE
+webgl2 more draws than firsts: .... INVALID_OPERATION
+webgl2 more draws than counts: .... INVALID_OPERATION
+webgl2 more draws than firsts from the offset on: .... INVALID_OPERATION
+webgl2 more draws than counts from the offset on: .... INVALID_OPERATION
+webgl2 an offset at the end of a list, and no draws: .... INVALID_OPERATION
+webgl2 an offset far past the end of a list: .... INVALID_OPERATION
+webgl2 empty lists, and no draws: .... INVALID_OPERATION
+webgl2 more draws than offsets: .... INVALID_OPERATION
+webgl2 more draws of arrays than instance counts: .... INVALID_OPERATION
+webgl2 more draws of elements than instance counts: .... INVALID_OPERATION
+webgl2 a negative count: .... INVALID_VALUE
+webgl2 a negative offset into the element array buffer: .... INVALID_VALUE
+webgl2 a draw of elements past the end of their buffer: .... INVALID_OPERATION
+webgl2 a negative instance count: .... INVALID_VALUE
+webgl2 a draw after the errors: .BGR NO_ERROR

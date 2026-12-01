@@ -345,6 +345,11 @@ pub(crate) fn numbers_from_offset<L: NumberList>(
 }
 
 impl<N: PlainNumber> NumbersFromOffset<'_, N> {
+    /// Whether the offset is the end of the list.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.tail.is_empty()
+    }
+
     /// `None` when the list has fewer numbers from the offset on.
     pub(crate) fn copy_of_first(&self, count: usize) -> Option<Vec<u8>> {
         let bytes = self.tail.bytes_of_leading_elements(count)?;

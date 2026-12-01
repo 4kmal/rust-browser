@@ -57,6 +57,8 @@ pub(crate) mod web_gl_draw_buffers;
 #[cfg(not(test))]
 pub(crate) mod web_gl_framebuffer;
 #[cfg(not(test))]
+pub(crate) mod web_gl_multi_draw;
+#[cfg(not(test))]
 pub(crate) mod web_gl_object;
 #[cfg(not(test))]
 pub(crate) mod web_gl_program;

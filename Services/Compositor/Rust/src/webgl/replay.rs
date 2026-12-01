@@ -220,4 +220,30 @@ pub(super) fn split_packed_strings(bytes: &[u8], count: i32) -> Result<Vec<*cons
     Ok(strings)
 }
 
+/// Splits the `N` lists of a multi-draw command, which follow each other, each with a number of every draw.
+pub(super) fn split_lists_of_draws<const N: usize>(
+    payload: &[u8],
+    span: DataSpan,
+    drawcount: i32,
+) -> Result<[&[i32]; N], ReplayError> {
+    let draw_count =
+        usize::try_from(drawcount).map_err(|_| ReplayError("WebGL multi-draw has a negative number of draws"))?;
+    if draw_count == 0 && span.size == 0 {
+        // NB: No data follows the struct of a command without draws, so its span can lie past the end of the payload.
+        return Ok([&[]; N]);
+    }
+    let bytes = data_span(payload, span)?;
+    if !size_matches(bytes.len(), &[N as i64, i64::from(drawcount), size_of::<i32>() as i64]) {
+        return Err(ReplayError(
+            "WebGL multi-draw does not have a number in every list for every draw",
+        ));
+    }
+    let numbers = typed_data::<i32>(bytes)?;
+    // SAFETY: The bytes are those of `N * draw_count` numbers, as checked above, and typed_data() answers for their
+    //         alignment.
+    Ok(core::array::from_fn(|list| unsafe {
+        ak::slice_from_raw_parts(numbers.add(list * draw_count), draw_count)
+    }))
+}
+
 include!(concat!(env!("OUT_DIR"), "/webgl_replayer.rs"));

@@ -254,6 +254,74 @@ impl<T: Transport> Proxy<T> {
         );
     }
 
+    /// `firsts_and_counts` holds an `i32` of every draw for the firsts, and then one of every draw for the counts.
+    pub(crate) fn multi_draw_arrays_angle(&self, mode: u32, drawcount: i32, firsts_and_counts: &[u8]) {
+        let lists_data = InlineData::Bytes(firsts_and_counts);
+        self.record_with_data(
+            &commands::MultiDrawArraysANGLE {
+                mode,
+                drawcount,
+                lists: DataSpan::following::<commands::MultiDrawArraysANGLE>(lists_data),
+            },
+            lists_data,
+        );
+    }
+
+    /// `firsts_counts_and_instance_counts` holds an `i32` of every draw for the firsts, then one of every draw for
+    /// the counts, and then one of every draw for the instance counts.
+    pub(crate) fn multi_draw_arrays_instanced_angle(
+        &self,
+        mode: u32,
+        drawcount: i32,
+        firsts_counts_and_instance_counts: &[u8],
+    ) {
+        let lists_data = InlineData::Bytes(firsts_counts_and_instance_counts);
+        self.record_with_data(
+            &commands::MultiDrawArraysInstancedANGLE {
+                mode,
+                drawcount,
+                lists: DataSpan::following::<commands::MultiDrawArraysInstancedANGLE>(lists_data),
+            },
+            lists_data,
+        );
+    }
+
+    /// `counts_and_offsets` holds an `i32` of every draw for the counts, and then one of every draw for the offsets
+    /// into the element array buffer.
+    pub(crate) fn multi_draw_elements_angle(&self, mode: u32, r#type: u32, drawcount: i32, counts_and_offsets: &[u8]) {
+        let lists_data = InlineData::Bytes(counts_and_offsets);
+        self.record_with_data(
+            &commands::MultiDrawElementsANGLE {
+                mode,
+                r#type,
+                drawcount,
+                lists: DataSpan::following::<commands::MultiDrawElementsANGLE>(lists_data),
+            },
+            lists_data,
+        );
+    }
+
+    /// `counts_offsets_and_instance_counts` holds an `i32` of every draw for the counts, then one of every draw for
+    /// the offsets into the element array buffer, and then one of every draw for the instance counts.
+    pub(crate) fn multi_draw_elements_instanced_angle(
+        &self,
+        mode: u32,
+        r#type: u32,
+        drawcount: i32,
+        counts_offsets_and_instance_counts: &[u8],
+    ) {
+        let lists_data = InlineData::Bytes(counts_offsets_and_instance_counts);
+        self.record_with_data(
+            &commands::MultiDrawElementsInstancedANGLE {
+                mode,
+                r#type,
+                drawcount,
+                lists: DataSpan::following::<commands::MultiDrawElementsInstancedANGLE>(lists_data),
+            },
+            lists_data,
+        );
+    }
+
     /// Leaves `uniform_indices` as it is when the context is lost or has an error for the names.
     pub(crate) fn get_uniform_indices(&self, program: u32, uniform_names: &[&[u8]], uniform_indices: &mut [u32]) {
         assert!(uniform_indices.len() >= uniform_names.len());

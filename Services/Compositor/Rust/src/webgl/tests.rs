@@ -9,13 +9,13 @@ use libcompositing_rust::webgl::ImageSource;
 use libcompositing_rust::webgl::SHARED_DATA_REGION_OFFSET;
 use libcompositing_rust::webgl::vocabulary::{commands, sync_calls};
 use libcompositing_rust::webgl::wire::{
-    Command, DataSpan, InlineData, Record, SyncReply, WireStruct, encode_sync_request, resolve_data_span,
+    Command, DataSpan, HEADER_SIZE, InlineData, Record, SyncReply, WireStruct, encode_sync_request, resolve_data_span,
 };
 use libgfx_rust::{IntRect, IntSize};
 
 use super::gl::recording;
 use super::host::{ContextOptions, ImageConversionOutcome};
-use super::replay::ReplayError;
+use super::replay::{ReplayError, split_lists_of_draws};
 use super::testing::{FakeHost, TestMemory, record, reset, take_calls};
 use super::{WebGLContexts, gl_constants::*};
 use crate::host::WebContentClientId;
@@ -516,6 +516,112 @@ fn a_string_ends_with_a_nul_and_a_shader_source_is_passed_with_its_length() {
         replay(&mut contexts, &host, canvas_id, &[transform_feedback_varyings], &[]),
         Err(ReplayError("WebGL string is not NUL-terminated"))
     );
+}
+
+fn numbers(numbers: &[i32]) -> Vec<u8> {
+    numbers.iter().flat_map(|number| number.to_ne_bytes()).collect()
+}
+
+#[test]
+fn a_multi_draw_has_a_number_in_every_list_for_every_draw() {
+    const GL_TRIANGLES: u32 = 0x0004;
+    const GL_UNSIGNED_SHORT: u32 = 0x1403;
+    let host = FakeHost::default();
+    let (mut contexts, canvas_id) = contexts_with_one(&host, true);
+    let multi_draws = || -> Vec<String> {
+        take_calls()
+            .into_iter()
+            .filter(|call| call.starts_with("glMultiDraw"))
+            .collect()
+    };
+    let arrays = |drawcount, lists: &[i32]| {
+        let lists = numbers(lists);
+        let lists = InlineData::Bytes(&lists);
+        record_of(
+            &commands::MultiDrawArraysANGLE {
+                mode: GL_TRIANGLES,
+                drawcount,
+                lists: DataSpan::following::<commands::MultiDrawArraysANGLE>(lists),
+            },
+            lists,
+        )
+    };
+    let elements_instanced = |drawcount, lists: &[i32]| {
+        let lists = numbers(lists);
+        let lists = InlineData::Bytes(&lists);
+        record_of(
+            &commands::MultiDrawElementsInstancedANGLE {
+                mode: GL_TRIANGLES,
+                r#type: GL_UNSIGNED_SHORT,
+                drawcount,
+                lists: DataSpan::following::<commands::MultiDrawElementsInstancedANGLE>(lists),
+            },
+            lists,
+        )
+    };
+
+    let firsts_and_counts = [0, 12, 6, 6];
+    replay(&mut contexts, &host, canvas_id, &[arrays(2, &firsts_and_counts)], &[]).unwrap();
+    assert_eq!(multi_draws(), ["glMultiDrawArraysANGLE(4, \"ptr\", \"ptr\", 2)"]);
+
+    let counts_offsets_and_instance_counts = [6, 6, 6, 0, 12, 24, 1, 2, 3];
+    let record = elements_instanced(3, &counts_offsets_and_instance_counts);
+    replay(&mut contexts, &host, canvas_id, &[record], &[]).unwrap();
+    assert_eq!(
+        multi_draws(),
+        ["glMultiDrawElementsInstancedANGLE(4, \"ptr\", 5123, \"ptr\", \"ptr\", 3)"]
+    );
+
+    // NB: No data follows the struct of a command without draws, so its span lies past the end of the payload.
+    replay(&mut contexts, &host, canvas_id, &[elements_instanced(0, &[])], &[]).unwrap();
+    assert_eq!(
+        multi_draws(),
+        ["glMultiDrawElementsInstancedANGLE(4, \"ptr\", 5123, \"ptr\", \"ptr\", 0)"]
+    );
+
+    let a_number_short = Err(ReplayError(
+        "WebGL multi-draw does not have a number in every list for every draw",
+    ));
+    assert_eq!(
+        replay(&mut contexts, &host, canvas_id, &[arrays(2, &[0, 12, 6])], &[]),
+        a_number_short
+    );
+    assert_eq!(
+        replay(&mut contexts, &host, canvas_id, &[arrays(1, &firsts_and_counts)], &[]),
+        a_number_short
+    );
+    assert_eq!(
+        replay(&mut contexts, &host, canvas_id, &[arrays(0, &firsts_and_counts)], &[]),
+        a_number_short
+    );
+    let record = elements_instanced(2, &firsts_and_counts);
+    assert_eq!(replay(&mut contexts, &host, canvas_id, &[record], &[]), a_number_short);
+    assert_eq!(
+        replay(&mut contexts, &host, canvas_id, &[arrays(-1, &firsts_and_counts)], &[]),
+        Err(ReplayError("WebGL multi-draw has a negative number of draws"))
+    );
+    assert!(multi_draws().is_empty());
+}
+
+#[test]
+fn the_lists_of_a_multi_draw_are_split_in_the_order_that_they_were_recorded_in() {
+    let lists = numbers(&[6, 9, 12, 0, 24, 48, 1, 2, 3]);
+    let lists = InlineData::Bytes(&lists);
+    let command = commands::MultiDrawElementsInstancedANGLE {
+        mode: 4,
+        r#type: 0x1403,
+        drawcount: 3,
+        lists: DataSpan::following::<commands::MultiDrawElementsInstancedANGLE>(lists),
+    };
+    let record = TestMemory::new(&record_of(&command, lists));
+    let payload = &record.bytes()[HEADER_SIZE..];
+    let [counts, offsets, instance_counts] = split_lists_of_draws(payload, command.lists, command.drawcount).unwrap();
+    assert_eq!(counts, [6, 9, 12]);
+    assert_eq!(offsets, [0, 24, 48]);
+    assert_eq!(instance_counts, [1, 2, 3]);
+
+    let [counts, offsets] = split_lists_of_draws(payload, DataSpan { offset: 0, size: 0 }, 0).unwrap();
+    assert!(counts.is_empty() && offsets.is_empty());
 }
 
 fn sync_call<R: libcompositing_rust::webgl::wire::SyncRequest>(

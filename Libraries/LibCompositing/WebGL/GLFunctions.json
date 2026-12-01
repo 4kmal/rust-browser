@@ -2858,6 +2858,174 @@
         "category": "custom"
     },
     {
+        "name": "glMultiDrawArraysANGLE",
+        "args": [
+            {
+                "type": "GLenum",
+                "name": "mode"
+            },
+            {
+                "type": "GLint const*",
+                "name": "firsts"
+            },
+            {
+                "type": "GLsizei const*",
+                "name": "counts"
+            },
+            {
+                "type": "GLsizei",
+                "name": "drawcount"
+            }
+        ],
+        "category": "custom",
+        "wire_command": [
+            {
+                "type": "GLenum",
+                "name": "mode"
+            },
+            {
+                "type": "GLsizei",
+                "name": "drawcount"
+            },
+            {
+                "type": "WebGLDataSpan",
+                "name": "lists"
+            }
+        ]
+    },
+    {
+        "name": "glMultiDrawArraysInstancedANGLE",
+        "args": [
+            {
+                "type": "GLenum",
+                "name": "mode"
+            },
+            {
+                "type": "GLint const*",
+                "name": "firsts"
+            },
+            {
+                "type": "GLsizei const*",
+                "name": "counts"
+            },
+            {
+                "type": "GLsizei const*",
+                "name": "instanceCounts"
+            },
+            {
+                "type": "GLsizei",
+                "name": "drawcount"
+            }
+        ],
+        "category": "custom",
+        "wire_command": [
+            {
+                "type": "GLenum",
+                "name": "mode"
+            },
+            {
+                "type": "GLsizei",
+                "name": "drawcount"
+            },
+            {
+                "type": "WebGLDataSpan",
+                "name": "lists"
+            }
+        ]
+    },
+    {
+        "name": "glMultiDrawElementsANGLE",
+        "args": [
+            {
+                "type": "GLenum",
+                "name": "mode"
+            },
+            {
+                "type": "GLsizei const*",
+                "name": "counts"
+            },
+            {
+                "type": "GLenum",
+                "name": "type"
+            },
+            {
+                "type": "void const* const*",
+                "name": "indices"
+            },
+            {
+                "type": "GLsizei",
+                "name": "drawcount"
+            }
+        ],
+        "category": "custom",
+        "wire_command": [
+            {
+                "type": "GLenum",
+                "name": "mode"
+            },
+            {
+                "type": "GLenum",
+                "name": "type"
+            },
+            {
+                "type": "GLsizei",
+                "name": "drawcount"
+            },
+            {
+                "type": "WebGLDataSpan",
+                "name": "lists"
+            }
+        ]
+    },
+    {
+        "name": "glMultiDrawElementsInstancedANGLE",
+        "args": [
+            {
+                "type": "GLenum",
+                "name": "mode"
+            },
+            {
+                "type": "GLsizei const*",
+                "name": "counts"
+            },
+            {
+                "type": "GLenum",
+                "name": "type"
+            },
+            {
+                "type": "void const* const*",
+                "name": "indices"
+            },
+            {
+                "type": "GLsizei const*",
+                "name": "instanceCounts"
+            },
+            {
+                "type": "GLsizei",
+                "name": "drawcount"
+            }
+        ],
+        "category": "custom",
+        "wire_command": [
+            {
+                "type": "GLenum",
+                "name": "mode"
+            },
+            {
+                "type": "GLenum",
+                "name": "type"
+            },
+            {
+                "type": "GLsizei",
+                "name": "drawcount"
+            },
+            {
+                "type": "WebGLDataSpan",
+                "name": "lists"
+            }
+        ]
+    },
+    {
         "name": "glPauseTransformFeedback"
     },
     {

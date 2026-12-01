@@ -872,6 +872,78 @@ fn a_synchronous_call_returns_its_outputs_and_fills_its_buffers() {
 }
 
 #[test]
+fn a_multi_draw_carries_the_lists_of_its_draws_one_after_the_other() {
+    const GL_TRIANGLES: u32 = 0x0004;
+    const GL_UNSIGNED_SHORT: u32 = 0x1403;
+    let replayer = MockReplayer::new();
+    let recorder = replayer.recorder(SMALL_CAPACITY);
+    replayer.take_calls();
+
+    let firsts_and_counts = bytes_of(&[0i32, 12, 6, 6]);
+    recorder.multi_draw_arrays_angle(GL_TRIANGLES, 2, firsts_and_counts);
+    let firsts_counts_and_instance_counts = bytes_of(&[18i32, 6, 3]);
+    recorder.multi_draw_arrays_instanced_angle(GL_TRIANGLES, 1, firsts_counts_and_instance_counts);
+    let counts_offsets_and_instance_counts = bytes_of(&[6i32, 24, 2]);
+    recorder.multi_draw_elements_instanced_angle(
+        GL_TRIANGLES,
+        GL_UNSIGNED_SHORT,
+        1,
+        counts_offsets_and_instance_counts,
+    );
+    recorder.multi_draw_elements_angle(GL_TRIANGLES, GL_UNSIGNED_SHORT, 0, &[]);
+    recorder.flush_commands();
+    let calls = replayer.take_calls();
+    let [Call::SendFromSharedBuffer { records, .. }] = calls.as_slice() else {
+        panic!("{} calls", calls.len());
+    };
+
+    let arrays = commands::MultiDrawArraysANGLE {
+        mode: GL_TRIANGLES,
+        drawcount: 2,
+        lists: DataSpan { offset: 16, size: 16 },
+    };
+    assert_eq!(records[0].command_type, CommandType::MultiDrawArraysANGLE as u16);
+    assert_eq!(records[0].payload[..16], *arrays.as_bytes());
+    assert_eq!(records[0].payload[16..32], *firsts_and_counts);
+
+    let arrays_instanced = commands::MultiDrawArraysInstancedANGLE {
+        mode: GL_TRIANGLES,
+        drawcount: 1,
+        lists: DataSpan { offset: 16, size: 12 },
+    };
+    assert_eq!(
+        records[1].command_type,
+        CommandType::MultiDrawArraysInstancedANGLE as u16
+    );
+    assert_eq!(records[1].payload[..16], *arrays_instanced.as_bytes());
+    assert_eq!(records[1].payload[16..28], *firsts_counts_and_instance_counts);
+
+    let elements_instanced = commands::MultiDrawElementsInstancedANGLE {
+        mode: GL_TRIANGLES,
+        r#type: GL_UNSIGNED_SHORT,
+        drawcount: 1,
+        lists: DataSpan { offset: 32, size: 12 },
+    };
+    assert_eq!(
+        records[2].command_type,
+        CommandType::MultiDrawElementsInstancedANGLE as u16
+    );
+    assert_eq!(records[2].payload[..20], *elements_instanced.as_bytes());
+    assert_eq!(records[2].payload[32..44], *counts_offsets_and_instance_counts);
+
+    // NB: No data follows the struct of a command without draws, so the span lies past the end of the payload.
+    let elements = commands::MultiDrawElementsANGLE {
+        mode: GL_TRIANGLES,
+        r#type: GL_UNSIGNED_SHORT,
+        drawcount: 0,
+        lists: DataSpan { offset: 32, size: 0 },
+    };
+    assert_eq!(records[3].command_type, CommandType::MultiDrawElementsANGLE as u16);
+    assert_eq!(records[3].payload[..20], *elements.as_bytes());
+    assert!(records[3].payload.len() < 32);
+}
+
+#[test]
 fn a_string_ends_at_its_first_nul() {
     let replayer = MockReplayer::new();
     let recorder = replayer.recorder(SMALL_CAPACITY);

@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>drawcalls</title>
+<link rel="stylesheet" href="../bench.css">
+</head>
+<body class="scene">
+<script type="module">
+// Thousands of separately drawn meshes.
+//
+// Every mesh costs one draw call and its own matrix uniforms, and every mesh is rotated in JavaScript each frame.
+// So this scene is limited by how fast the page can issue WebGL calls and how fast the browser forwards them to the
+// GPU process, not by the GPU itself.
+//
+// n = number of meshes (default 4000)
+
+import { THREE, createRenderer, numberParam, run } from '../harness.js';
+
+const count = numberParam('n', 4000);
+
+const renderer = createRenderer();
+const size = renderer.getSize(new THREE.Vector2());
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x101418);
+
+const side = Math.ceil(Math.cbrt(count));
+const camera = new THREE.PerspectiveCamera(55, size.x / size.y, 0.1, side * 10);
+camera.position.set(0, 0, side * 1.5);
+
+const geometry = new THREE.BoxGeometry(0.6, 0.6, 0.6);
+const material = new THREE.MeshNormalMaterial();
+
+const meshes = [];
+for (let i = 0; i < count; ++i) {
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.position.set(
+        (i % side) - (side - 1) / 2,
+        (Math.floor(i / side) % side) - (side - 1) / 2,
+        Math.floor(i / (side * side)) - (side - 1) / 2,
+    );
+    scene.add(mesh);
+    meshes.push(mesh);
+}
+
+run({
+    name: 'drawcalls',
+    renderer,
+    details: { meshes: count },
+    frame(seconds) {
+        for (let i = 0; i < meshes.length; ++i) {
+            const mesh = meshes[i];
+            mesh.rotation.x = seconds * 0.9 + i * 0.013;
+            mesh.rotation.y = seconds * 0.6 + i * 0.007;
+        }
+        scene.rotation.y = seconds * 0.1;
+        renderer.render(scene, camera);
+    },
+});
+</script>
+</body>
+</html>

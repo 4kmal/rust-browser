@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>pacing</title>
+<link rel="stylesheet" href="../bench.css">
+</head>
+<body class="scene">
+<script type="module">
+// A single spinning cube: almost no work per frame.
+//
+// This is not a load test. It shows the frame rate the browser tops out at on this monitor, and how evenly it spaces
+// frames when nothing is slow. Look at the gap between the median and the 99% frame time and at the long-frame count.
+
+import { THREE, createRenderer, run } from '../harness.js';
+
+const renderer = createRenderer();
+const size = renderer.getSize(new THREE.Vector2());
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x101418);
+const camera = new THREE.PerspectiveCamera(50, size.x / size.y, 0.1, 50);
+camera.position.set(0, 0, 4);
+
+const cube = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.4, 1.4), new THREE.MeshNormalMaterial());
+scene.add(cube);
+
+run({
+    name: 'pacing',
+    renderer,
+    frame(seconds) {
+        cube.rotation.x = seconds * 0.9;
+        cube.rotation.y = seconds * 1.3;
+        renderer.render(scene, camera);
+    },
+});
+</script>
+</body>
+</html>

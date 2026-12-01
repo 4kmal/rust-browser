@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>fillrate</title>
+<link rel="stylesheet" href="../bench.css">
+</head>
+<body class="scene">
+<script type="module">
+// One full-screen shader that does a lot of work for every pixel.
+//
+// The page issues a single draw call per frame, so JavaScript and call forwarding cost nothing here. The scene is
+// limited by the GPU, and by how the browser waits for the GPU and shows the finished frame.
+//
+// n = ray-march steps per pixel (default 32); the cost grows in proportion
+
+import { THREE, createRenderer, numberParam, run } from '../harness.js';
+
+const steps = Math.min(512, Math.max(1, Math.round(numberParam('n', 32))));
+
+const renderer = createRenderer();
+const size = renderer.getSize(new THREE.Vector2());
+
+const material = new THREE.ShaderMaterial({
+    depthTest: false,
+    depthWrite: false,
+    uniforms: {
+        uTime: { value: 0 },
+        uSteps: { value: steps },
+        uResolution: { value: new THREE.Vector2(size.x, size.y) },
+    },
+    vertexShader: /* glsl */ `
+        void main() {
+            gl_Position = vec4(position.xy, 0.0, 1.0);
+        }
+    `,
+    fragmentShader: /* glsl */ `
+        uniform float uTime;
+        uniform int uSteps;
+        uniform vec2 uResolution;
+
+        float hash(vec3 p) {
+            p = fract(p * 0.3183099 + 0.1);
+            p *= 17.0;
+            return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+        }
+
+        float noise(vec3 x) {
+            vec3 i = floor(x);
+            vec3 f = fract(x);
+            f = f * f * (3.0 - 2.0 * f);
+            return mix(
+                mix(mix(hash(i + vec3(0.0, 0.0, 0.0)), hash(i + vec3(1.0, 0.0, 0.0)), f.x),
+                    mix(hash(i + vec3(0.0, 1.0, 0.0)), hash(i + vec3(1.0, 1.0, 0.0)), f.x), f.y),
+                mix(mix(hash(i + vec3(0.0, 0.0, 1.0)), hash(i + vec3(1.0, 0.0, 1.0)), f.x),
+                    mix(hash(i + vec3(0.0, 1.0, 1.0)), hash(i + vec3(1.0, 1.0, 1.0)), f.x), f.y),
+                f.z);
+        }
+
+        float fbm(vec3 p) {
+            float value = 0.0;
+            float amplitude = 0.5;
+            for (int i = 0; i < 4; i++) {
+                value += amplitude * noise(p);
+                p = p * 2.02 + 7.1;
+                amplitude *= 0.5;
+            }
+            return value;
+        }
+
+        void main() {
+            vec2 uv = (gl_FragCoord.xy * 2.0 - uResolution) / uResolution.y;
+            vec3 origin = vec3(0.0, 0.0, uTime * 0.6);
+            vec3 direction = normalize(vec3(uv, 1.4));
+
+            vec3 color = vec3(0.0);
+            float transmittance = 1.0;
+            float distance = 0.2;
+            for (int i = 0; i < 512; i++) {
+                if (i >= uSteps)
+                    break;
+                vec3 p = origin + direction * distance;
+                float density = max(0.0, fbm(p * 0.9) - 0.45);
+                vec3 tint = mix(vec3(0.2, 0.45, 0.95), vec3(1.0, 0.6, 0.25), fbm(p * 0.35 + 3.0));
+                color += transmittance * density * tint * 0.35;
+                transmittance *= 1.0 - density * 0.25;
+                distance += 0.12;
+            }
+            gl_FragColor = vec4(color + vec3(0.02, 0.03, 0.05) * transmittance, 1.0);
+        }
+    `,
+});
+
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+quad.frustumCulled = false;
+const scene = new THREE.Scene();
+scene.add(quad);
+const camera = new THREE.Camera();
+
+run({
+    name: 'fillrate',
+    renderer,
+    details: { steps },
+    frame(seconds) {
+        material.uniforms.uTime.value = seconds;
+        renderer.render(scene, camera);
+    },
+});
+</script>
+</body>
+</html>

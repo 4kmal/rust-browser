@@ -48,8 +48,13 @@ if ($Reconfigure -or -not (Test-Path (Join-Path $buildDir 'build.ninja'))) {
     # Ladybird's own vcpkg checkout, not one the Visual Studio environment may point VCPKG_ROOT to.
     $env:VCPKG_ROOT = Join-Path $root 'Build\vcpkg-release'
 
+    # The triplet is given explicitly because Ladybird detects it from CMake's host platform, and the CMake that
+    # ships with Visual Studio is a 32-bit program that reports "x86" on a 64-bit PC. A 64-bit CMake picks the
+    # same value by itself (see Meta/CMake/vcpkg/generate_vcpkg_toolchain_variables.cmake).
+    $tripletArgs = @('-DVCPKG_TARGET_TRIPLET=x64-windows', '-DVCPKG_HOST_TRIPLET=x64-windows')
+
     Write-Host '== Configuring (the first run builds every third-party library; this takes a long time)'
-    & cmake --preset Release -B Build/release -DLADYBIRD_ENABLE_UPDATE_CHECK=OFF @CMakeArgs
+    & cmake --preset Release -B Build/release -DLADYBIRD_ENABLE_UPDATE_CHECK=OFF @tripletArgs @CMakeArgs
     if ($LASTEXITCODE -ne 0) {
         Write-Host "CMake configure failed ($LASTEXITCODE). Last lines of the vcpkg log, if any:"
         $log = Join-Path $buildDir 'vcpkg-manifest-install.log'

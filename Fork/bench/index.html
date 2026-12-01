@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ladybird fork benchmark</title>
+<link rel="stylesheet" href="bench.css">
+</head>
+<body>
+<main>
+    <h1>WebGL benchmark</h1>
+    <p>Six three.js scenes, each limited by a different part of the browser. Keep this tab in front while a run is in
+        progress: browsers stop animation frames for hidden pages, and such runs are marked invalid.</p>
+
+    <form id="form">
+        <fieldset>
+            <label>Label for this run <input type="text" id="label" value="unlabelled" size="28"></label>
+            <label>Seconds per scene <input type="number" id="seconds" value="12" min="2" max="120"></label>
+            <label>Canvas <input type="number" id="w" value="1920" min="64" max="7680"> x
+                <input type="number" id="h" value="1080" min="64" max="4320"></label>
+        </fieldset>
+        <fieldset id="scenes"></fieldset>
+        <button type="submit">Run the selected scenes</button>
+    </form>
+
+    <h2 id="results-title">Latest result per label and scene</h2>
+    <p id="status">Loading results...</p>
+    <table id="results" hidden>
+        <thead>
+            <tr>
+                <th>Label</th>
+                <th>Scene</th>
+                <th>Average fps</th>
+                <th>Slowest 1% fps</th>
+                <th>Median ms</th>
+                <th>99% ms</th>
+                <th>Long frames</th>
+                <th>Script ms</th>
+                <th>Idle tick Hz</th>
+                <th>Canvas</th>
+                <th>When</th>
+            </tr>
+        </thead>
+        <tbody></tbody>
+    </table>
+</main>
+<script type="module">
+const scenes = [
+    ['pacing', 'one cube: the frame rate ceiling and how even the pacing is'],
+    ['drawcalls', 'thousands of separate draw calls: page script and call forwarding'],
+    ['instanced', 'one draw call, millions of triangles: GPU vertex work'],
+    ['fillrate', 'one heavy full-screen shader: GPU pixel work and presentation'],
+    ['postfx', 'off-screen targets and blur passes: fill rate and target switching'],
+    ['uploads', 'new canvas and typed-array textures every frame: pixel uploads'],
+];
+
+const sceneBox = document.getElementById('scenes');
+for (const [name, description] of scenes) {
+    const label = document.createElement('label');
+    label.style.display = 'block';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.name = 'scene';
+    checkbox.value = name;
+    checkbox.checked = true;
+    label.append(checkbox, ` ${name}: ${description}`);
+    sceneBox.appendChild(label);
+}
+
+const query = new URLSearchParams(location.search);
+const finished = query.get('finished');
+if (finished)
+    document.getElementById('label').value = finished;
+
+document.getElementById('form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const selected = [...document.querySelectorAll('input[name=scene]:checked')].map((box) => box.value);
+    if (selected.length === 0)
+        return;
+    const parameters = new URLSearchParams({
+        label: document.getElementById('label').value.trim() || 'unlabelled',
+        seconds: document.getElementById('seconds').value,
+        w: document.getElementById('w').value,
+        h: document.getElementById('h').value,
+        suite: selected.join(','),
+        i: '0',
+    });
+    location.href = `scenes/${selected[0]}.html?${parameters}`;
+});
+
+function cell(row, text) {
+    const td = document.createElement('td');
+    td.textContent = text;
+    row.appendChild(td);
+}
+
+async function showResults() {
+    const status = document.getElementById('status');
+    let results;
+    try {
+        const response = await fetch('/results.json');
+        if (!response.ok)
+            throw new Error(`the collector answered ${response.status}`);
+        results = await response.json();
+    } catch (error) {
+        status.textContent = `No results to show (${error}). Start collect.py and open this page through it.`;
+        return;
+    }
+
+    // Keep the most recent result for each label and scene.
+    const latest = new Map();
+    for (const result of results)
+        latest.set(`${result.label}\n${result.scene}`, result);
+
+    const order = new Map(scenes.map(([name], index) => [name, index]));
+    const rows = [...latest.values()].sort((a, b) =>
+        a.label === b.label ? (order.get(a.scene) ?? 99) - (order.get(b.scene) ?? 99) : a.label.localeCompare(b.label));
+
+    if (rows.length === 0) {
+        status.textContent = 'No results yet.';
+        return;
+    }
+
+    const body = document.querySelector('#results tbody');
+    for (const result of rows) {
+        const row = document.createElement('tr');
+        if (result.hiddenDuringRun)
+            row.className = 'invalid';
+        cell(row, result.label);
+        cell(row, result.scene + (result.hiddenDuringRun ? ' (invalid: hidden)' : ''));
+        cell(row, result.avgFps);
+        cell(row, result.low1Fps);
+        cell(row, result.medianMs);
+        cell(row, result.p99Ms);
+        cell(row, `${result.longFrames} / ${result.frames}`);
+        cell(row, result.scriptMedianMs);
+        cell(row, result.tickHz);
+        cell(row, `${result.width} x ${result.height}`);
+        cell(row, String(result.when).replace('T', ' ').slice(0, 19));
+        body.appendChild(row);
+    }
+    status.textContent = finished ? `Finished the run labelled "${finished}".` : '';
+    document.getElementById('results').hidden = false;
+}
+
+showResults();
+</script>
+</body>
+</html>

@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>postfx</title>
+<link rel="stylesheet" href="../bench.css">
+</head>
+<body class="scene">
+<script type="module">
+// A scene drawn off-screen, then blurred by many full-screen passes before it is shown: the shape of a typical
+// post-processing chain (bloom, depth of field and the like).
+//
+// Limited by the GPU's fill rate and by switching between render targets.
+//
+// n = number of blur passes (default 12)
+
+import { THREE, createRenderer, numberParam, run } from '../harness.js';
+
+const passes = Math.max(0, Math.round(numberParam('n', 12)));
+
+const renderer = createRenderer();
+const size = renderer.getSize(new THREE.Vector2());
+
+// The scene that gets post-processed.
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a0c10);
+const camera = new THREE.PerspectiveCamera(50, size.x / size.y, 0.1, 200);
+camera.position.set(0, 0, 34);
+
+const group = new THREE.Group();
+const knot = new THREE.TorusKnotGeometry(0.9, 0.3, 96, 14);
+const knotMaterial = new THREE.MeshNormalMaterial();
+for (let i = 0; i < 180; ++i) {
+    const mesh = new THREE.Mesh(knot, knotMaterial);
+    const angle = i * 2.399963; // the golden angle, for an even spiral
+    const distance = 1.6 * Math.sqrt(i);
+    mesh.position.set(Math.cos(angle) * distance, Math.sin(angle) * distance, ((i % 7) - 3) * 1.5);
+    mesh.rotation.set(i * 0.3, i * 0.7, 0);
+    group.add(mesh);
+}
+scene.add(group);
+
+// Off-screen targets: one for the scene, two that the blur alternates between.
+const sceneTarget = new THREE.WebGLRenderTarget(size.x, size.y, { depthBuffer: true });
+const blurTargets = [
+    new THREE.WebGLRenderTarget(size.x, size.y, { depthBuffer: false }),
+    new THREE.WebGLRenderTarget(size.x, size.y, { depthBuffer: false }),
+];
+
+const fullScreenVertexShader = /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+        vUv = uv;
+        gl_Position = vec4(position.xy, 0.0, 1.0);
+    }
+`;
+
+const blurMaterial = new THREE.ShaderMaterial({
+    depthTest: false,
+    depthWrite: false,
+    uniforms: {
+        tSource: { value: null },
+        uStep: { value: new THREE.Vector2() },
+    },
+    vertexShader: fullScreenVertexShader,
+    fragmentShader: /* glsl */ `
+        uniform sampler2D tSource;
+        uniform vec2 uStep;
+        varying vec2 vUv;
+        void main() {
+            vec4 sum = texture2D(tSource, vUv) * 0.227027;
+            sum += (texture2D(tSource, vUv + uStep * 1.0) + texture2D(tSource, vUv - uStep * 1.0)) * 0.1945946;
+            sum += (texture2D(tSource, vUv + uStep * 2.0) + texture2D(tSource, vUv - uStep * 2.0)) * 0.1216216;
+            sum += (texture2D(tSource, vUv + uStep * 3.0) + texture2D(tSource, vUv - uStep * 3.0)) * 0.054054;
+            sum += (texture2D(tSource, vUv + uStep * 4.0) + texture2D(tSource, vUv - uStep * 4.0)) * 0.016216;
+            gl_FragColor = sum;
+        }
+    `,
+});
+
+const combineMaterial = new THREE.ShaderMaterial({
+    depthTest: false,
+    depthWrite: false,
+    uniforms: {
+        tScene: { value: sceneTarget.texture },
+        tBlur: { value: null },
+    },
+    vertexShader: fullScreenVertexShader,
+    fragmentShader: /* glsl */ `
+        uniform sampler2D tScene;
+        uniform sampler2D tBlur;
+        varying vec2 vUv;
+        void main() {
+            gl_FragColor = vec4(texture2D(tScene, vUv).rgb * 0.75 + texture2D(tBlur, vUv).rgb * 0.9, 1.0);
+        }
+    `,
+});
+
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), blurMaterial);
+quad.frustumCulled = false;
+const quadScene = new THREE.Scene();
+quadScene.add(quad);
+const quadCamera = new THREE.Camera();
+
+run({
+    name: 'postfx',
+    renderer,
+    details: { blurPasses: passes },
+    frame(seconds) {
+        group.rotation.z = seconds * 0.15;
+        group.rotation.y = Math.sin(seconds * 0.3) * 0.5;
+
+        renderer.setRenderTarget(sceneTarget);
+        renderer.render(scene, camera);
+
+        // Blur: alternately across and down, each pass reading the previous pass's result.
+        let source = sceneTarget.texture;
+        quad.material = blurMaterial;
+        for (let pass = 0; pass < passes; ++pass) {
+            const target = blurTargets[pass % 2];
+            const spread = 1 + Math.floor(pass / 2);
+            blurMaterial.uniforms.tSource.value = source;
+            if (pass % 2 === 0)
+                blurMaterial.uniforms.uStep.value.set(spread / size.x, 0);
+            else
+                blurMaterial.uniforms.uStep.value.set(0, spread / size.y);
+            renderer.setRenderTarget(target);
+            renderer.render(quadScene, quadCamera);
+            source = target.texture;
+        }
+
+        combineMaterial.uniforms.tBlur.value = source;
+        quad.material = combineMaterial;
+        renderer.setRenderTarget(null);
+        renderer.render(quadScene, quadCamera);
+    },
+});
+</script>
+</body>
+</html>

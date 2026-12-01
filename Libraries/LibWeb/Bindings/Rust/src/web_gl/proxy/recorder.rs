@@ -9,9 +9,13 @@
 //! that returns something is a synchronous round trip, which everything recorded before it is flushed for.
 
 use core::cell::{Cell, RefCell};
+use core::num::NonZeroUsize;
 use core::ptr;
 use core::sync::atomic::{AtomicU64, Ordering};
+use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use libcompositing_rust::webgl::vocabulary::{CommandType, MAX_COMMAND_STRUCT_SIZE};
 use libcompositing_rust::webgl::wire::{
@@ -34,6 +38,66 @@ pub(crate) const MAX_PENDING_FRAMES: usize = 64;
 const RESERVED_RECORD_SIZE_FOR_FRAME_COMMAND: usize = 256;
 const _: () = assert!(HEADER_SIZE + MAX_COMMAND_STRUCT_SIZE <= RESERVED_RECORD_SIZE_FOR_FRAME_COMMAND);
 
+/// How many unexecuted flushes the recorder remembers the start of. A flush that is published with as many
+/// unexecuted is taken for one with the flush before it, which only frees the bytes of both later.
+pub(crate) const MAX_REMEMBERED_UNEXECUTED_FLUSHES: usize = 256;
+
+/// Records that were published and that the replayer was not seen to have executed yet.
+#[derive(Clone, Copy)]
+struct UnexecutedFlush {
+    /// Once the replayer has executed the flush with this number, it no longer reads these records.
+    sequence_number: u64,
+    /// Where the records start in the region of records.
+    start: usize,
+}
+
+/// How the recorder keeps to the pace of the replayer.
+#[derive(Clone, Copy)]
+pub(super) struct Pacing {
+    /// Unset, the cursor only goes back to the start of the region of records once everything published is
+    /// executed, and at the end of the region the recorder waits for that.
+    pub(super) region_of_records_is_a_ring: bool,
+    /// With this many frames presented and not executed, script is better not asked for another one: see
+    /// `unexecuted_frames()`. Without a number, the recorder leaves the pace of script alone.
+    pub(super) most_unexecuted_frames: Option<NonZeroUsize>,
+}
+
+/// How the frames that were presented stand with the replayer, for whoever asks script for frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+pub(crate) enum UnexecutedFrames {
+    /// The replayer has executed every frame, or the recorder leaves the pace of script alone.
+    None = 0,
+    /// The replayer is at work on frames, and another one is welcome.
+    Some = 1,
+    /// Script is better not asked for another frame.
+    AsManyAsThereMayBe = 2,
+}
+
+impl Pacing {
+    /// One frame for the replayer to execute and one for it to go on with, so that it does not stand still while
+    /// script is asked for another frame and records it.
+    const MOST_UNEXECUTED_FRAMES: Option<NonZeroUsize> = NonZeroUsize::new(2);
+
+    #[cfg(test)]
+    pub(super) const DEFAULT: Self = Self {
+        region_of_records_is_a_ring: true,
+        most_unexecuted_frames: Self::MOST_UNEXECUTED_FRAMES,
+    };
+}
+
+/// What LADYBIRD_WEBGL_PACING_LOG=1 prints about, for every so many frames.
+#[derive(Default)]
+struct PacingLog {
+    frames: u32,
+    most_unexecuted_frames: usize,
+    waits_for_room: u32,
+    time_waited: Duration,
+    longest_wait: Duration,
+}
+
+const FRAMES_PER_LINE_OF_PACING_LOG: u32 = 120;
+
 pub(crate) struct Proxy<T: Transport> {
     transport: RefCell<Rc<T>>,
     lost: Cell<bool>,
@@ -50,7 +114,19 @@ pub(crate) struct Proxy<T: Transport> {
     shared_data_cursor: Cell<usize>,
     /// Where the records that are not published yet start.
     shared_data_flush_base: Cell<usize>,
+    /// Where the room for records at the cursor ends. The region of records is a ring: when the cursor reaches the
+    /// end of the region, it starts over at the start, where the replayer has executed what was there, and may then
+    /// go up to the oldest records that the replayer has not executed, which lie ahead of it. Otherwise the room
+    /// ends where the region does. The replayer may have executed more since this was worked out.
+    shared_data_room_end: Cell<usize>,
+    /// Oldest first. Their records follow one another in the region, and start over at its start at most once.
+    unexecuted_flushes: Cell<VecDeque<UnexecutedFlush>>,
+    pacing: Pacing,
     last_published_flush_sequence_number: Cell<u64>,
+    /// The frames that were presented and that the replayer was not seen to have executed yet, oldest first: for
+    /// each the number of the flush that published the last of its records. Empty where nothing uses them.
+    unexecuted_frames: Cell<VecDeque<u64>>,
+    pacing_log: Cell<Option<Box<PacingLog>>>,
 
     /// The records of a context that could not get a shared command buffer.
     out_of_line_commands: Cell<Vec<u8>>,
@@ -73,10 +149,20 @@ pub(crate) struct Proxy<T: Transport> {
 
 impl<T: Transport> Proxy<T> {
     pub(crate) fn new(transport: T) -> Self {
-        Self::with_shared_data_capacity(transport, DEFAULT_SHARED_DATA_REGION_CAPACITY)
+        let (pacing, pacing_is_logged) = pacing_that_the_environment_asks_for();
+        let proxy = Self::with_pacing(transport, DEFAULT_SHARED_DATA_REGION_CAPACITY, pacing);
+        if pacing_is_logged {
+            proxy.pacing_log.set(Some(Box::default()));
+        }
+        proxy
     }
 
+    #[cfg(test)]
     pub(super) fn with_shared_data_capacity(transport: T, shared_data_capacity: usize) -> Self {
+        Self::with_pacing(transport, shared_data_capacity, Pacing::DEFAULT)
+    }
+
+    pub(super) fn with_pacing(transport: T, shared_data_capacity: usize, pacing: Pacing) -> Self {
         let proxy = Self {
             transport: RefCell::new(Rc::new(transport)),
             lost: Cell::new(false),
@@ -88,7 +174,12 @@ impl<T: Transport> Proxy<T> {
             wanted_shared_data_capacity: shared_data_capacity,
             shared_data_cursor: Cell::new(0),
             shared_data_flush_base: Cell::new(0),
+            shared_data_room_end: Cell::new(0),
+            unexecuted_flushes: Cell::new(VecDeque::new()),
+            pacing,
             last_published_flush_sequence_number: Cell::new(0),
+            unexecuted_frames: Cell::new(VecDeque::new()),
+            pacing_log: Cell::new(None),
             out_of_line_commands: Cell::new(Vec::new()),
             pending_frames: Cell::new(Vec::new()),
             sync_request_bytes: Cell::new(Vec::new()),
@@ -126,7 +217,9 @@ impl<T: Transport> Proxy<T> {
     fn initialize_shared_command_buffer(&self) {
         self.shared_data_cursor.set(0);
         self.shared_data_flush_base.set(0);
+        self.with_unexecuted_flushes(VecDeque::clear);
         self.last_published_flush_sequence_number.set(0);
+        self.with_unexecuted_frames(VecDeque::clear);
 
         let transport = self.transport();
         let buffer = transport.create_shared_memory(SHARED_DATA_REGION_OFFSET + self.wanted_shared_data_capacity);
@@ -143,6 +236,7 @@ impl<T: Transport> Proxy<T> {
                 self.shared_data_capacity.set(0);
             }
         }
+        self.shared_data_room_end.set(self.shared_data_capacity.get());
         // NB: The pointer above is into the new buffer already, so the old one is not used once it is unmapped here.
         self.shared_command_buffer.replace(buffer);
     }
@@ -226,7 +320,7 @@ impl<T: Transport> Proxy<T> {
 
         if transport_calls_are_deferred {
             self.rewind_shared_data_cursor_if_all_published_commands_executed();
-            if record.size() > self.shared_data_capacity.get() - self.shared_data_cursor.get() {
+            if !self.has_room_at_shared_data_cursor(record.size()) {
                 let memory = self
                     .memory_for_deferred_oversized_record
                     .take()
@@ -279,9 +373,9 @@ impl<T: Transport> Proxy<T> {
 
     fn write_at_shared_data_cursor(&self, record_size: usize, write_record_to: impl FnOnce(*mut u8)) {
         let cursor = self.shared_data_cursor.get();
-        assert!(record_size <= self.shared_data_capacity.get() - cursor);
-        // SAFETY: The region of records is mapped and has the bytes from the cursor on. The replayer does not read
-        //         the region past what was published.
+        assert!(record_size <= self.shared_data_room_end.get() - cursor);
+        // SAFETY: The region of records is mapped and has the bytes from the cursor on. The replayer reads only what
+        //         was published, and has executed what was published from these bytes before.
         let destination = unsafe {
             self.shared_command_buffer_start
                 .get()
@@ -371,32 +465,220 @@ impl<T: Transport> Proxy<T> {
         if cursor == 0 || cursor != self.shared_data_flush_base.get() {
             return;
         }
-        if self.executed_flush_sequence_number() >= self.last_published_flush_sequence_number.get() {
-            self.shared_data_cursor.set(0);
-            self.shared_data_flush_base.set(0);
+        self.forget_executed_flushes();
+    }
+
+    fn with_unexecuted_flushes<O>(&self, use_flushes: impl FnOnce(&mut VecDeque<UnexecutedFlush>) -> O) -> O {
+        let mut flushes = self.unexecuted_flushes.take();
+        let output = use_flushes(&mut flushes);
+        self.unexecuted_flushes.set(flushes);
+        output
+    }
+
+    fn remember_unexecuted_flush(&self, sequence_number: u64, start: usize) {
+        self.with_unexecuted_flushes(|flushes| {
+            if flushes.len() >= MAX_REMEMBERED_UNEXECUTED_FLUSHES
+                && let Some(newest) = flushes.back_mut()
+                // NB: Not the first flush after the cursor started over, whose records lie before all others.
+                && start > newest.start
+            {
+                newest.sequence_number = sequence_number;
+                return;
+            }
+            flushes.push_back(UnexecutedFlush { sequence_number, start });
+        });
+    }
+
+    /// Asks the replayer how far it is, and works out anew where the room at the cursor ends. With everything
+    /// published executed and nothing waiting to be published, the cursor goes back to the start of the region.
+    fn forget_executed_flushes(&self) {
+        let executed_flush_sequence_number = self.executed_flush_sequence_number();
+        let start_of_oldest_unexecuted_flush = self.with_unexecuted_flushes(|flushes| {
+            while flushes
+                .front()
+                .is_some_and(|flush| flush.sequence_number <= executed_flush_sequence_number)
+            {
+                flushes.pop_front();
+            }
+            flushes.front().map(|flush| flush.start)
+        });
+
+        let capacity = self.shared_data_capacity.get();
+        let flush_base = self.shared_data_flush_base.get();
+        match start_of_oldest_unexecuted_flush {
+            None => {
+                if self.shared_data_cursor.get() == flush_base {
+                    self.shared_data_cursor.set(0);
+                    self.shared_data_flush_base.set(0);
+                }
+                self.shared_data_room_end.set(capacity);
+            }
+            // NB: A flush has records, so only one that was published before the cursor last started over can
+            //     start at or after where the unpublished records do.
+            Some(start) if start >= flush_base => self.shared_data_room_end.set(start),
+            Some(_) => self.shared_data_room_end.set(capacity),
         }
     }
 
-    /// When the region is full, everything in it is published and the recorder waits for the replayer to have
-    /// executed it, which loses the context if the replayer never will.
+    /// Without a call of the transport.
+    fn has_room_at_shared_data_cursor(&self, record_size: usize) -> bool {
+        let has_room = || record_size <= self.shared_data_room_end.get() - self.shared_data_cursor.get();
+        if has_room() {
+            return true;
+        }
+        self.forget_executed_flushes();
+        has_room()
+    }
+
+    /// Without room at the cursor, what is in the region is published, and the cursor starts over at the start of
+    /// the region if the replayer has executed enough of what was there. Only if it has not does the recorder wait
+    /// for the replayer to have executed everything, which loses the context if the replayer never will.
     fn ensure_shared_data_capacity(&self, record_size: usize) {
         let capacity = self.shared_data_capacity.get();
         assert!(record_size <= capacity);
-        if record_size <= capacity - self.shared_data_cursor.get() {
+        if self.has_room_at_shared_data_cursor(record_size) {
             return;
         }
 
         self.flush_commands();
         assert!(self.shared_data_cursor.get() == self.shared_data_flush_base.get());
-        if self.executed_flush_sequence_number() < self.last_published_flush_sequence_number.get() {
-            if !self.transport().wait_until_published_commands_executed() {
-                self.set_lost();
+        if self.has_room_at_shared_data_cursor(record_size) {
+            return;
+        }
+        let start_of_oldest_unexecuted_flush =
+            self.with_unexecuted_flushes(|flushes| flushes.front().map(|flush| flush.start));
+        if self.pacing.region_of_records_is_a_ring
+            && let Some(start) = start_of_oldest_unexecuted_flush
+            // NB: The cursor has not started over since the oldest of them, so all of them lie behind it.
+            && start < self.shared_data_flush_base.get()
+            && record_size <= start
+        {
+            self.shared_data_cursor.set(0);
+            self.shared_data_flush_base.set(0);
+            self.shared_data_room_end.set(start);
+            return;
+        }
+
+        if !self.wait_until_published_commands_executed() {
+            self.set_lost();
+            return;
+        }
+        assert!(self.executed_flush_sequence_number() >= self.last_published_flush_sequence_number.get());
+        self.forget_executed_flushes();
+        assert!(self.shared_data_cursor.get() == 0 && self.shared_data_room_end.get() == capacity);
+    }
+
+    fn wait_until_published_commands_executed(&self) -> bool {
+        let started = self.with_pacing_log(|_| Instant::now());
+        let everything_was_executed = self.transport().wait_until_published_commands_executed();
+        if let Some(started) = started {
+            let waited = started.elapsed();
+            self.with_pacing_log(|log| {
+                log.waits_for_room += 1;
+                log.time_waited += waited;
+                log.longest_wait = log.longest_wait.max(waited);
+            });
+        }
+        everything_was_executed
+    }
+
+    /// `None` without a log.
+    fn with_pacing_log<O>(&self, use_log: impl FnOnce(&mut PacingLog) -> O) -> Option<O> {
+        let mut log = self.pacing_log.take()?;
+        let output = use_log(&mut log);
+        self.pacing_log.set(Some(log));
+        Some(output)
+    }
+
+    fn with_unexecuted_frames<O>(&self, use_frames: impl FnOnce(&mut VecDeque<u64>) -> O) -> O {
+        let mut frames = self.unexecuted_frames.take();
+        let output = use_frames(&mut frames);
+        self.unexecuted_frames.set(frames);
+        output
+    }
+
+    /// Whether anything uses the frames that were presented and not executed.
+    fn keeps_unexecuted_frames(&self) -> bool {
+        if !self.has_shared_command_buffer() {
+            return false;
+        }
+        self.pacing.most_unexecuted_frames.is_some() || self.with_pacing_log(|_| ()).is_some()
+    }
+
+    /// Script can record a frame in less time than the replayer takes to draw it, and nothing else holds it back:
+    /// the frames would pile up until the region of records is full, each of them shown that much later than it
+    /// was drawn for. So whoever asks script for frames goes by this: no frame while there are as many unexecuted
+    /// as there may be, and one soon while there are some, so that the replayer does not run out of them.
+    ///
+    /// NB: Nothing waits here for the replayer. A recorder that held a frame back until the replayer had caught up
+    ///     would keep script from being asked for its next frame meanwhile, and the replayer would run out of
+    ///     frames to execute.
+    pub(crate) fn unexecuted_frames(&self) -> UnexecutedFrames {
+        let Some(most_unexecuted_frames) = self.pacing.most_unexecuted_frames else {
+            return UnexecutedFrames::None;
+        };
+        if self.lost.get() || !self.has_shared_command_buffer() {
+            return UnexecutedFrames::None;
+        }
+        let executed_flush_sequence_number = self.executed_flush_sequence_number();
+        let unexecuted_frames = self.with_unexecuted_frames(|frames| {
+            while frames
+                .front()
+                .is_some_and(|&frame| frame <= executed_flush_sequence_number)
+            {
+                frames.pop_front();
+            }
+            frames.len()
+        });
+        if unexecuted_frames >= most_unexecuted_frames.get() {
+            UnexecutedFrames::AsManyAsThereMayBe
+        } else if unexecuted_frames > 0 {
+            UnexecutedFrames::Some
+        } else {
+            UnexecutedFrames::None
+        }
+    }
+
+    /// Call when everything of a frame is published and the frame is about to be presented.
+    fn remember_presented_frame(&self) {
+        if !self.keeps_unexecuted_frames() {
+            return;
+        }
+        let executed_flush_sequence_number = self.executed_flush_sequence_number();
+        let frame = self.last_published_flush_sequence_number.get();
+        let unexecuted_frames = self.with_unexecuted_frames(|frames| {
+            // NB: A frame that published nothing is no work for the replayer that the frame before it is not.
+            if frames.back() != Some(&frame) {
+                frames.push_back(frame);
+            }
+            while frames
+                .front()
+                .is_some_and(|&frame| frame <= executed_flush_sequence_number)
+            {
+                frames.pop_front();
+            }
+            frames.len()
+        });
+
+        let canvas_id = self.canvas_id();
+        self.with_pacing_log(|log| {
+            log.most_unexecuted_frames = log.most_unexecuted_frames.max(unexecuted_frames);
+            log.frames += 1;
+            if log.frames < FRAMES_PER_LINE_OF_PACING_LOG {
                 return;
             }
-            assert!(self.executed_flush_sequence_number() >= self.last_published_flush_sequence_number.get());
-        }
-        self.shared_data_cursor.set(0);
-        self.shared_data_flush_base.set(0);
+            ak::warnln!(
+                "WebGL pacing of canvas {:?}: {} frames, at most {} of them presented and not executed; waited {} \
+                 times for room, {:.1} ms in all and {:.1} ms at most",
+                canvas_id,
+                log.frames,
+                log.most_unexecuted_frames,
+                log.waits_for_room,
+                log.time_waited.as_secs_f64() * 1000.0,
+                log.longest_wait.as_secs_f64() * 1000.0,
+            );
+            *log = PacingLog::default();
+        });
     }
 
     pub(crate) fn flush_commands(&self) {
@@ -409,6 +691,7 @@ impl<T: Transport> Proxy<T> {
             let flush_sequence_number = self.last_published_flush_sequence_number.get() + 1;
             self.last_published_flush_sequence_number.set(flush_sequence_number);
             self.shared_data_flush_base.set(cursor);
+            self.remember_unexecuted_flush(flush_sequence_number, flush_base);
             let frames = self.pending_frames.take();
             self.transport().send_commands_from_shared_buffer(
                 flush_base as u64,
@@ -501,6 +784,7 @@ impl<T: Transport> Proxy<T> {
 
     pub(crate) fn present_canvas_for_compositing(&self, preserve_drawing_buffer: bool) {
         self.flush_commands();
+        self.remember_presented_frame();
         self.transport().present_canvas(preserve_drawing_buffer);
     }
 
@@ -540,6 +824,35 @@ impl<T: Transport> Drop for Proxy<T> {
     fn drop(&mut self) {
         self.transport().destroy_context();
     }
+}
+
+/// The pacing, and whether it is logged. The environment can ask for what the recorder did before it paced itself,
+/// for comparing the two: LADYBIRD_WEBGL_COMMAND_REGION=linear for a region of records that is not a ring, and
+/// LADYBIRD_WEBGL_FRAMES_AHEAD=unbounded for a recorder that leaves the pace of script alone. A number there is
+/// how many frames can be presented and not executed before script is no longer asked for another.
+/// LADYBIRD_WEBGL_PACING_LOG=1 prints how far ahead of the replayer the frames were, and how long the recorder
+/// waited for room.
+fn pacing_that_the_environment_asks_for() -> (Pacing, bool) {
+    static PACING: OnceLock<(Pacing, bool)> = OnceLock::new();
+    *PACING.get_or_init(|| {
+        let variable_is = |name: &str, value: &str| {
+            std::env::var(name).is_ok_and(|value_in_environment| value_in_environment.eq_ignore_ascii_case(value))
+        };
+        let most_unexecuted_frames = match std::env::var("LADYBIRD_WEBGL_FRAMES_AHEAD") {
+            Ok(value) if value.eq_ignore_ascii_case("unbounded") => None,
+            Ok(value) => value
+                .parse()
+                .ok()
+                .and_then(NonZeroUsize::new)
+                .or(Pacing::MOST_UNEXECUTED_FRAMES),
+            Err(_) => Pacing::MOST_UNEXECUTED_FRAMES,
+        };
+        let pacing = Pacing {
+            region_of_records_is_a_ring: !variable_is("LADYBIRD_WEBGL_COMMAND_REGION", "linear"),
+            most_unexecuted_frames,
+        };
+        (pacing, variable_is("LADYBIRD_WEBGL_PACING_LOG", "1"))
+    })
 }
 
 /// The product of the factors that GLFunctions.json gives for the size of a pointer argument.

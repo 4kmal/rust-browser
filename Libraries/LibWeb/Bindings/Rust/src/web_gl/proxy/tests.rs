@@ -18,7 +18,10 @@ use libcompositing_rust::webgl::SHARED_DATA_REGION_OFFSET;
 use libcompositing_rust::webgl::vocabulary::{CommandType, SyncCallType, commands, sync_calls};
 use libcompositing_rust::webgl::wire::{Command, DataSpan, HEADER_SIZE, WireStruct};
 
-use super::recorder::{MAX_PENDING_COMMAND_BYTES, MAX_PENDING_FRAMES, Proxy, bytes_of};
+use super::recorder::{
+    MAX_PENDING_COMMAND_BYTES, MAX_PENDING_FRAMES, MAX_REMEMBERED_UNEXECUTED_FLUSHES, Pacing, Proxy, UnexecutedFrames,
+    bytes_of,
+};
 use super::transport::{ReadPixelsResult, SharedMemory, Transport};
 use crate::web_gl::constants::{GL_ARRAY_BUFFER, GL_INVALID_ENUM, GL_OUT_OF_MEMORY, GL_RGBA, GL_UNSIGNED_BYTE};
 
@@ -527,6 +530,196 @@ fn a_full_region_is_published_and_waited_for() {
             vec![record_of(&commands::Enable { cap: 7 })],
             2
         )]
+    );
+}
+
+/// A recorder with a region of four viewport records, of which the replayer has executed the first two flushes and
+/// not the third. The fourth record is not published.
+fn recorder_at_the_end_of_a_region_that_is_half_executed(replayer: &Rc<MockReplayer>) -> Proxy<MockTransport> {
+    let recorder = replayer.recorder(4 * VIEWPORT_RECORD_SIZE);
+    replayer.executes_at_once.set(false);
+    for _ in 0..3 {
+        record_viewport(&recorder);
+        recorder.flush_commands();
+    }
+    replayer.store_executed_flush_sequence_number(2);
+    record_viewport(&recorder);
+    replayer.take_calls();
+    recorder
+}
+
+#[test]
+fn the_cursor_starts_over_before_the_records_that_are_not_executed() {
+    let replayer = MockReplayer::new();
+    let recorder = recorder_at_the_end_of_a_region_that_is_half_executed(&replayer);
+
+    // The replayer has executed the first half of the region, so that is where the next records go, without a wait.
+    record_viewport(&recorder);
+    assert_eq!(
+        replayer.take_calls(),
+        [sent_from_shared_buffer(
+            3 * VIEWPORT_RECORD_SIZE as u64,
+            vec![record_of(&VIEWPORT)],
+            4
+        )]
+    );
+    record_viewport(&recorder);
+    assert_eq!(replayer.take_calls(), []);
+
+    // The second half is not executed. Only now is the replayer waited for, and then for everything.
+    recorder.enable(7);
+    assert_eq!(
+        replayer.take_calls(),
+        [
+            sent_from_shared_buffer(0, vec![record_of(&VIEWPORT); 2], 5),
+            Call::WaitUntilPublishedCommandsExecuted
+        ]
+    );
+    assert!(!recorder.is_lost());
+
+    recorder.flush_commands();
+    assert_eq!(
+        replayer.take_calls(),
+        [sent_from_shared_buffer(
+            0,
+            vec![record_of(&commands::Enable { cap: 7 })],
+            6
+        )]
+    );
+}
+
+#[test]
+fn the_room_before_unexecuted_records_grows_as_the_replayer_executes_them() {
+    let replayer = MockReplayer::new();
+    let recorder = recorder_at_the_end_of_a_region_that_is_half_executed(&replayer);
+
+    for _ in 0..2 {
+        record_viewport(&recorder);
+    }
+    recorder.flush_commands();
+    replayer.take_calls();
+
+    // The third flush was executed meanwhile, so its record makes room. The fourth one, at the end, does not.
+    replayer.store_executed_flush_sequence_number(3);
+    record_viewport(&recorder);
+    assert_eq!(replayer.take_calls(), []);
+    recorder.flush_commands();
+    assert_eq!(
+        replayer.take_calls(),
+        [sent_from_shared_buffer(
+            2 * VIEWPORT_RECORD_SIZE as u64,
+            vec![record_of(&VIEWPORT)],
+            6
+        )]
+    );
+
+    record_viewport(&recorder);
+    assert_eq!(replayer.take_calls(), [Call::WaitUntilPublishedCommandsExecuted]);
+    recorder.flush_commands();
+    assert_eq!(
+        replayer.take_calls(),
+        [sent_from_shared_buffer(0, vec![record_of(&VIEWPORT)], 7)]
+    );
+}
+
+#[test]
+fn records_of_flushes_that_are_not_remembered_one_by_one_are_kept_until_the_last_of_them_is_executed() {
+    let replayer = MockReplayer::new();
+    let flush_count = MAX_REMEMBERED_UNEXECUTED_FLUSHES + 3;
+    let recorder = replayer.recorder((flush_count + 1) * VIEWPORT_RECORD_SIZE);
+    replayer.executes_at_once.set(false);
+    for _ in 0..flush_count {
+        record_viewport(&recorder);
+        recorder.flush_commands();
+    }
+    record_viewport(&recorder);
+    replayer.take_calls();
+
+    // All but the last flush are executed. The last four are remembered as one, so the records of all four stay.
+    replayer.store_executed_flush_sequence_number(flush_count as u64 - 1);
+    let kept_from = (MAX_REMEMBERED_UNEXECUTED_FLUSHES - 1) * VIEWPORT_RECORD_SIZE;
+    for _ in 0..kept_from / VIEWPORT_RECORD_SIZE {
+        record_viewport(&recorder);
+    }
+    assert_eq!(
+        replayer.take_calls(),
+        [sent_from_shared_buffer(
+            (flush_count * VIEWPORT_RECORD_SIZE) as u64,
+            vec![record_of(&VIEWPORT)],
+            flush_count as u64 + 1
+        )]
+    );
+
+    record_viewport(&recorder);
+    assert_eq!(
+        replayer.take_calls(),
+        [
+            sent_from_shared_buffer(
+                0,
+                vec![record_of(&VIEWPORT); kept_from / VIEWPORT_RECORD_SIZE],
+                flush_count as u64 + 2
+            ),
+            Call::WaitUntilPublishedCommandsExecuted
+        ]
+    );
+}
+
+#[test]
+fn a_region_that_is_not_a_ring_is_waited_for_at_its_end_whatever_was_executed() {
+    let replayer = MockReplayer::new();
+    let recorder = Proxy::with_pacing(
+        MockTransport {
+            replayer: Rc::clone(&replayer),
+        },
+        4 * VIEWPORT_RECORD_SIZE,
+        Pacing {
+            region_of_records_is_a_ring: false,
+            ..Pacing::DEFAULT
+        },
+    );
+    replayer.executes_at_once.set(false);
+    for _ in 0..3 {
+        record_viewport(&recorder);
+        recorder.flush_commands();
+    }
+    replayer.store_executed_flush_sequence_number(2);
+    record_viewport(&recorder);
+    replayer.take_calls();
+
+    record_viewport(&recorder);
+    assert_eq!(
+        replayer.take_calls(),
+        [
+            sent_from_shared_buffer(3 * VIEWPORT_RECORD_SIZE as u64, vec![record_of(&VIEWPORT)], 4),
+            Call::WaitUntilPublishedCommandsExecuted
+        ]
+    );
+    recorder.flush_commands();
+    assert_eq!(
+        replayer.take_calls(),
+        [sent_from_shared_buffer(0, vec![record_of(&VIEWPORT)], 5)]
+    );
+}
+
+#[test]
+fn a_restored_context_starts_at_the_start_of_its_new_region() {
+    let replayer = MockReplayer::new();
+    let recorder = recorder_at_the_end_of_a_region_that_is_half_executed(&replayer);
+    record_viewport(&recorder);
+    record_viewport(&recorder);
+    recorder.set_lost();
+    recorder.restore(MockTransport {
+        replayer: Rc::clone(&replayer),
+    });
+    replayer.take_calls();
+
+    for _ in 0..4 {
+        record_viewport(&recorder);
+    }
+    recorder.flush_commands();
+    assert_eq!(
+        replayer.take_calls(),
+        [sent_from_shared_buffer(0, vec![record_of(&VIEWPORT); 4], 1)]
     );
 }
 
@@ -1504,6 +1697,167 @@ fn the_drawing_buffer_is_presented_after_what_was_recorded() {
 
     drop(recorder);
     assert_eq!(replayer.take_calls(), [Call::DestroyContext]);
+}
+
+const PRESENTED: Call = Call::PresentCanvas {
+    preserve_drawing_buffer: false,
+};
+
+/// Records a frame of one command and presents it, and answers how the frames then stand with the replayer.
+fn present_frame(recorder: &Proxy<MockTransport>) -> UnexecutedFrames {
+    record_viewport(recorder);
+    recorder.present_canvas_for_compositing(false);
+    recorder.unexecuted_frames()
+}
+
+#[test]
+fn two_frames_that_are_not_executed_are_as_many_as_there_may_be() {
+    let replayer = MockReplayer::new();
+    let recorder = replayer.recorder(SMALL_CAPACITY);
+    replayer.executes_at_once.set(false);
+
+    assert_eq!(recorder.unexecuted_frames(), UnexecutedFrames::None);
+    assert_eq!(present_frame(&recorder), UnexecutedFrames::Some);
+    assert_eq!(present_frame(&recorder), UnexecutedFrames::AsManyAsThereMayBe);
+
+    // The replayer has executed the first frame.
+    replayer.store_executed_flush_sequence_number(1);
+    assert_eq!(recorder.unexecuted_frames(), UnexecutedFrames::Some);
+    assert_eq!(present_frame(&recorder), UnexecutedFrames::AsManyAsThereMayBe);
+
+    // The replayer has executed all three.
+    replayer.store_executed_flush_sequence_number(3);
+    assert_eq!(recorder.unexecuted_frames(), UnexecutedFrames::None);
+    assert_eq!(present_frame(&recorder), UnexecutedFrames::Some);
+    assert_eq!(present_frame(&recorder), UnexecutedFrames::AsManyAsThereMayBe);
+}
+
+#[test]
+fn a_frame_is_presented_however_many_frames_are_not_executed() {
+    let replayer = MockReplayer::new();
+    let recorder = replayer.recorder(SMALL_CAPACITY);
+    replayer.take_calls();
+    replayer.executes_at_once.set(false);
+
+    for frame in 0..4 {
+        record_viewport(&recorder);
+        recorder.present_canvas_for_compositing(false);
+        assert_eq!(
+            replayer.take_calls(),
+            [
+                sent_from_shared_buffer(
+                    frame * VIEWPORT_RECORD_SIZE as u64,
+                    vec![record_of(&VIEWPORT)],
+                    frame + 1
+                ),
+                PRESENTED
+            ]
+        );
+    }
+    assert!(!recorder.is_lost());
+}
+
+#[test]
+fn a_frame_is_one_frame_however_many_flushes_published_it() {
+    let replayer = MockReplayer::new();
+    let recorder = replayer.recorder(SMALL_CAPACITY);
+    replayer.executes_at_once.set(false);
+
+    // The first frame is published by the flushes 1 and 2.
+    record_viewport(&recorder);
+    recorder.flush_commands();
+    assert_eq!(recorder.unexecuted_frames(), UnexecutedFrames::None);
+    assert_eq!(present_frame(&recorder), UnexecutedFrames::Some);
+
+    // Part of the second frame is published early, by the flush 3, which is no frame of its own.
+    record_viewport(&recorder);
+    recorder.flush_commands();
+    assert_eq!(recorder.unexecuted_frames(), UnexecutedFrames::Some);
+    assert_eq!(present_frame(&recorder), UnexecutedFrames::AsManyAsThereMayBe);
+
+    // Only the whole of the first frame makes it one frame less.
+    replayer.store_executed_flush_sequence_number(1);
+    assert_eq!(recorder.unexecuted_frames(), UnexecutedFrames::AsManyAsThereMayBe);
+    replayer.store_executed_flush_sequence_number(3);
+    assert_eq!(recorder.unexecuted_frames(), UnexecutedFrames::Some);
+    replayer.store_executed_flush_sequence_number(4);
+    assert_eq!(recorder.unexecuted_frames(), UnexecutedFrames::None);
+}
+
+#[test]
+fn a_frame_that_publishes_nothing_is_no_frame_of_its_own() {
+    let replayer = MockReplayer::new();
+    let recorder = replayer.recorder(SMALL_CAPACITY);
+    replayer.executes_at_once.set(false);
+
+    assert_eq!(present_frame(&recorder), UnexecutedFrames::Some);
+    for _ in 0..3 {
+        recorder.present_canvas_for_compositing(false);
+        assert_eq!(recorder.unexecuted_frames(), UnexecutedFrames::Some);
+    }
+    assert_eq!(present_frame(&recorder), UnexecutedFrames::AsManyAsThereMayBe);
+}
+
+fn recorder_with_most_unexecuted_frames(
+    replayer: &Rc<MockReplayer>,
+    most_unexecuted_frames: Option<usize>,
+) -> Proxy<MockTransport> {
+    Proxy::with_pacing(
+        MockTransport {
+            replayer: Rc::clone(replayer),
+        },
+        SMALL_CAPACITY,
+        Pacing {
+            most_unexecuted_frames: most_unexecuted_frames
+                .map(|frames| core::num::NonZeroUsize::new(frames).expect("a number of frames that is not zero")),
+            ..Pacing::DEFAULT
+        },
+    )
+}
+
+#[test]
+fn one_unexecuted_frame_is_as_many_as_there_may_be_where_the_pacing_says_so() {
+    let replayer = MockReplayer::new();
+    let recorder = recorder_with_most_unexecuted_frames(&replayer, Some(1));
+    replayer.executes_at_once.set(false);
+
+    assert_eq!(present_frame(&recorder), UnexecutedFrames::AsManyAsThereMayBe);
+    replayer.store_executed_flush_sequence_number(1);
+    assert_eq!(recorder.unexecuted_frames(), UnexecutedFrames::None);
+}
+
+#[test]
+fn a_recorder_whose_pacing_has_no_number_leaves_the_pace_of_script_alone() {
+    let replayer = MockReplayer::new();
+    let recorder = recorder_with_most_unexecuted_frames(&replayer, None);
+    replayer.executes_at_once.set(false);
+
+    for _ in 0..4 {
+        assert_eq!(present_frame(&recorder), UnexecutedFrames::None);
+    }
+}
+
+#[test]
+fn a_recorder_without_a_shared_buffer_leaves_the_pace_of_script_alone() {
+    let replayer = MockReplayer::new();
+    replayer.refuses_shared_memory.set(true);
+    let recorder = replayer.recorder(SMALL_CAPACITY);
+
+    for _ in 0..4 {
+        assert_eq!(present_frame(&recorder), UnexecutedFrames::None);
+    }
+}
+
+#[test]
+fn a_lost_context_leaves_the_pace_of_script_alone() {
+    let replayer = MockReplayer::new();
+    let recorder = replayer.recorder(SMALL_CAPACITY);
+    replayer.executes_at_once.set(false);
+
+    assert_eq!(present_frame(&recorder), UnexecutedFrames::Some);
+    assert_eq!(present_frame(&recorder), UnexecutedFrames::AsManyAsThereMayBe);
+    recorder.set_lost();
+    assert_eq!(recorder.unexecuted_frames(), UnexecutedFrames::None);
 }
 
 #[test]

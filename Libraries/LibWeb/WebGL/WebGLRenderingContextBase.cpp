@@ -58,6 +58,7 @@ bool web_webgl_context_is_lost(void* context);
 bool web_webgl_context_canvas_id(void* context, u64* out_canvas_id);
 void web_webgl_context_set_size(void* context, i32 width, i32 height);
 void web_webgl_context_present_for_compositing(void* context);
+u8 web_webgl_unexecuted_frames_of_this_thread();
 void web_webgl_context_clear_drawing_buffer(void* context);
 void* web_webgl_context_read_back_drawing_buffer(void* context, i32 x, i32 y, i32 width, i32 height);
 bool web_webgl_context_attributes_from_value(JSVM*, JSValue, ContextAttributes* out_context_attributes, JSValue* out_exception);
@@ -139,6 +140,18 @@ void WebGLRenderingContextBase::set_size(Gfx::IntSize const& size)
 void WebGLRenderingContextBase::prepare_for_compositing()
 {
     web_webgl_context_present_for_compositing(this);
+}
+
+FramesWithCompositor WebGLRenderingContextBase::frames_with_compositor()
+{
+    switch (web_webgl_unexecuted_frames_of_this_thread()) {
+    case 0:
+        return FramesWithCompositor::None;
+    case 1:
+        return FramesWithCompositor::Some;
+    default:
+        return FramesWithCompositor::AsManyAsMayBe;
+    }
 }
 
 void WebGLRenderingContextBase::clear_drawing_buffer()

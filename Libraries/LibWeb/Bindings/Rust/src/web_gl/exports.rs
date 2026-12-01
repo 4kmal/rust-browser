@@ -15,6 +15,7 @@ use libjs_rust::api::{Gc, Realm, Vm};
 use super::canvas::Canvas;
 use super::context_loss::{
     fire_webgl_context_event, lose_contexts_of_this_thread, register_context, restore_contexts_of_this_thread,
+    unexecuted_frames_of_this_thread,
 };
 use super::host::{ContextCreation, RemoteContext};
 use super::proxy::recorder::Proxy;
@@ -238,6 +239,13 @@ pub extern "C" fn web_webgl_lose_contexts_of_this_thread(vm: &Vm) {
 #[unsafe(no_mangle)]
 pub extern "C" fn web_webgl_restore_contexts_of_this_thread(vm: &Vm) {
     restore_contexts_of_this_thread(vm);
+}
+
+/// How the WebGL frames of this thread stand with the Compositor: 0 if it has drawn them all, 1 if it has some to
+/// draw and another is welcome, 2 if script is better not asked for another: `WebGL::FramesWithCompositor`.
+#[unsafe(no_mangle)]
+pub extern "C" fn web_webgl_unexecuted_frames_of_this_thread() -> u8 {
+    unexecuted_frames_of_this_thread() as u8
 }
 
 /// Converts the options of getContext() to the dictionary, and answers true with the exception that the conversion

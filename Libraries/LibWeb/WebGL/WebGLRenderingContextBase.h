@@ -45,6 +45,16 @@ struct ContextAttributes {
 
 JS::ThrowCompletionOr<ContextAttributes> convert_to_context_attributes(JS::VM&, JS::Value);
 
+// How the WebGL frames that a page has handed over stand with the Compositor.
+enum class FramesWithCompositor : u8 {
+    // The Compositor has drawn them all.
+    None = 0,
+    // The Compositor is drawing, and another frame is welcome.
+    Some = 1,
+    // The Compositor has frames to go on with. Script is better not asked for another one.
+    AsManyAsMayBe = 2,
+};
+
 // The C++ side of a WebGLRenderingContext or a WebGL2RenderingContext, which are implemented in Rust
 // (Libraries/LibWeb/Bindings/Rust/src/web_gl): what the rest of LibWeb calls, and what the Rust code calls back.
 class WEB_API WebGLRenderingContextBase : public Bindings::RustInterfaceCell {
@@ -55,6 +65,10 @@ public:
     void set_size(Gfx::IntSize const&);
     void reset_to_default_state() { }
     void prepare_for_compositing();
+
+    // How the frames of this thread's contexts stand with the Compositor, for whoever asks script for frames.
+    static FramesWithCompositor frames_with_compositor();
+
     void clear_drawing_buffer();
     Optional<Gfx::DecodedImageFrame> read_back_drawing_buffer(Gfx::IntRect const&);
 

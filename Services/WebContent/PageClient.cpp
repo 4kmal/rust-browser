@@ -69,6 +69,7 @@
 #include <LibWeb/WebDriver/BiDi/BiDi.h>
 #include <LibWeb/WebDriver/InputState.h>
 #include <LibWeb/WebDriver/UserPrompt.h>
+#include <LibWeb/WebGL/WebGLRenderingContextBase.h>
 #include <LibWeb/WebIDL/Promise.h>
 #include <LibWebCommon/Geolocation/GeolocationPositionErrorCode.h>
 #include <LibWebCommon/HTML/NavigationPopulationRequest.h>
@@ -840,13 +841,48 @@ void PageClient::schedule_local_rendering_opportunity()
     m_frame_timer->restart(AK::Duration::from_seconds_f64(delay / 1000));
 }
 
+// How soon the watchdog looks again whether the Compositor has drawn one of the WebGL frames that hold the page back.
+static constexpr double webgl_frames_check_interval_ms = 1.0;
+
+// How long the watchdog holds the page back for such a frame. A Compositor that has not drawn a frame in this time
+// is not helped by a page that goes on waiting for it.
+static constexpr double webgl_frames_longest_hold_ms = 1000.0;
+
 void PageClient::schedule_compositor_watchdog()
 {
     VERIFY(!m_frame_timer->is_active());
-    auto delay = 4.0 * m_last_rendering_opportunity_frame_interval;
-    m_compositor_watchdog_deadline = Web::HighResolutionTime::unsafe_shared_current_time() + delay;
+    auto now = Web::HighResolutionTime::unsafe_shared_current_time();
+    m_compositor_answer_overdue_time = now + 4.0 * m_last_rendering_opportunity_frame_interval;
+
+    restart_compositor_watchdog(m_compositor_answer_overdue_time);
+    let_compositor_watchdog_look_sooner_for_webgl_frames();
+}
+
+// The Compositor answers a request after it has drawn the WebGL frames that the page handed it before the request. A
+// page that waited for that answer would start on its next frame when the Compositor is through with the last one,
+// and the two would work in turn where they can work at the same time. So while the Compositor has such frames to
+// draw, the watchdog looks one frame interval after the page's last opportunity already, and frame_timer_fired() goes
+// by how the frames stand with the Compositor then.
+void PageClient::let_compositor_watchdog_look_sooner_for_webgl_frames()
+{
+    if (!m_compositor_rendering_opportunity_outstanding || m_frame_timer_purpose != FrameTimerPurpose::CompositorWatchdog)
+        return;
+    if (Web::WebGL::WebGLRenderingContextBase::frames_with_compositor() == Web::WebGL::FramesWithCompositor::None)
+        return;
+
+    auto now = Web::HighResolutionTime::unsafe_shared_current_time();
+    auto next_opportunity_time = Web::HTML::main_thread_event_loop().last_render_opportunity_time() + m_last_rendering_opportunity_frame_interval;
+    auto deadline = min(max(next_opportunity_time, now), m_compositor_answer_overdue_time);
+    if (deadline < m_compositor_watchdog_deadline)
+        restart_compositor_watchdog(deadline);
+}
+
+void PageClient::restart_compositor_watchdog(double deadline)
+{
+    auto now = Web::HighResolutionTime::unsafe_shared_current_time();
+    m_compositor_watchdog_deadline = deadline;
     m_frame_timer_purpose = FrameTimerPurpose::CompositorWatchdog;
-    m_frame_timer->restart(AK::Duration::from_seconds_f64(delay / 1000));
+    m_frame_timer->restart(AK::Duration::from_seconds_f64(max(deadline - now, 0.0) / 1000));
 }
 
 void PageClient::frame_timer_fired()
@@ -874,6 +910,32 @@ void PageClient::frame_timer_fired()
             m_frame_timer_purpose = FrameTimerPurpose::CompositorWatchdog;
             m_frame_timer->restart(AK::Duration::from_seconds_f64((m_compositor_watchdog_deadline - now) / 1000));
             return;
+        }
+        // NB: See let_compositor_watchdog_look_sooner_for_webgl_frames().
+        auto may_hold_page_back = now < m_compositor_answer_overdue_time + webgl_frames_longest_hold_ms;
+        switch (Web::WebGL::WebGLRenderingContextBase::frames_with_compositor()) {
+        case Web::WebGL::FramesWithCompositor::AsManyAsMayBe:
+            // A frame now would be one more for the Compositor to draw, shown that much later than it was drawn for.
+            if (may_hold_page_back) {
+                restart_compositor_watchdog(now + webgl_frames_check_interval_ms);
+                return;
+            }
+            break;
+        case Web::WebGL::FramesWithCompositor::Some:
+            // The Compositor is drawing, and the page's next frame is the one for it to go on with. A rendering update
+            // whose style or layout is still flying has a frame of its own to hand over first.
+            if (may_hold_page_back && Web::HTML::main_thread_event_loop().has_rendering_update_in_flight()) {
+                restart_compositor_watchdog(now + webgl_frames_check_interval_ms);
+                return;
+            }
+            break;
+        case Web::WebGL::FramesWithCompositor::None:
+            // The Compositor is not busy with frames of this page, so it gets the time that it always got.
+            if (now < m_compositor_answer_overdue_time) {
+                restart_compositor_watchdog(m_compositor_answer_overdue_time);
+                return;
+            }
+            break;
         }
         // An opportunity IPC may already be waiting behind a long main-thread task when this timer becomes runnable.
         // Defer the fallback once so an arrived reply is handled first, while a genuinely lost reply still falls back
@@ -907,6 +969,13 @@ void PageClient::rendering_opportunity(i64 frame_time_nanoseconds, double frame_
 {
     if (!m_compositor_rendering_opportunity_outstanding)
         return;
+
+    // NB: See schedule_compositor_watchdog(). This is the answer to a request from before the frames that the
+    //     Compositor has yet to draw, and the watchdog gives the page its opportunity when one of them is drawn.
+    if (Web::WebGL::WebGLRenderingContextBase::frames_with_compositor() == Web::WebGL::FramesWithCompositor::AsManyAsMayBe) {
+        restart_compositor_watchdog(Web::HighResolutionTime::unsafe_shared_current_time() + webgl_frames_check_interval_ms);
+        return;
+    }
 
     m_compositor_rendering_opportunity_outstanding = false;
     m_compositor_watchdog_deadline = 0;
@@ -1001,6 +1070,9 @@ void PageClient::did_finish_rendering_update()
         return;
     }
     request_rendering_opportunity_if_needed();
+    // NB: A rendering update whose style or layout flew asked for the next opportunity before it handed its WebGL
+    //     frames to the Compositor, and ends here a second time, when it has.
+    let_compositor_watchdog_look_sooner_for_webgl_frames();
 }
 
 void PageClient::set_manual_rendering_opportunities(bool enabled)

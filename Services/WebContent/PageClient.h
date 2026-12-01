@@ -206,6 +206,8 @@ private:
     bool hosted_documents_are_hidden() const;
     void schedule_local_rendering_opportunity();
     void schedule_compositor_watchdog();
+    void restart_compositor_watchdog(double deadline);
+    void let_compositor_watchdog_look_sooner_for_webgl_frames();
     void frame_timer_fired();
     void grant_rendering_opportunity(double frame_time, Web::HTML::EventLoop::RenderingOpportunitySource, Optional<double> cadence, bool is_display_tick);
     bool rendered_display_tick_already(double frame_time, double display_interval) const;
@@ -518,6 +520,8 @@ private:
     Optional<double> m_last_scheduled_frame_dispatch_time;
     double m_last_rendering_opportunity_frame_interval { 1000.0 / 60.0 };
     double m_compositor_watchdog_deadline { 0 };
+    // When the watchdog stops waiting for an answer from a Compositor that has no WebGL frames of this page to draw.
+    double m_compositor_answer_overdue_time { 0 };
     bool m_rendering_update_requested { false };
     bool m_compositor_rendering_opportunity_outstanding { false };
     bool m_rendering_opportunity_granted { false };

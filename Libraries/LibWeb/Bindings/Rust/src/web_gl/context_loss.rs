@@ -11,6 +11,7 @@ use libjs_rust::api::{EmbedderCell, GcWeak, MarkedVec, Vm};
 
 use super::canvas::Canvas;
 use super::exports::create_remote_context;
+use super::proxy::recorder::UnexecutedFrames;
 use super::state::{ContextRef, RenderingContext, WebGL1, WebGL2};
 use super::web_gl_context_event::{WebGLContextEvent, WebGLContextEventInit};
 use crate::bindings::interface::{Wrapped, with_temporary_execution_context_and_callbacks};
@@ -80,6 +81,19 @@ fn live_contexts_of_this_thread(vm: &Vm) -> MarkedVec<'_, ContextRef> {
         }
     });
     live_contexts
+}
+
+/// How the frames of the context of this thread that is furthest ahead of the replayer stand with it.
+pub(crate) fn unexecuted_frames_of_this_thread() -> UnexecutedFrames {
+    CONTEXTS_OF_THIS_THREAD.with_borrow(|contexts| {
+        contexts
+            .contexts
+            .iter()
+            .filter_map(WeakContext::get)
+            .map(|context| context.state().proxy.unexecuted_frames())
+            .max()
+            .unwrap_or(UnexecutedFrames::None)
+    })
 }
 
 // https://www.khronos.org/registry/webgl/specs/latest/1.0/#fire-a-webgl-context-event

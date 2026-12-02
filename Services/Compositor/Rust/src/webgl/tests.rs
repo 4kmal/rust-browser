@@ -597,7 +597,7 @@ fn a_multi_draw_has_a_number_in_every_list_for_every_draw() {
         ["glMultiDrawElementsInstancedANGLE(4, \"ptr\", 5123, \"ptr\", \"ptr\", 3)"]
     );
 
-    // NB: No data follows the struct of a command without draws, so its span lies past the end of the payload.
+    // NB: No data follows the struct of a command without draws, so its span is the empty one.
     replay(&mut contexts, &host, canvas_id, &[elements_instanced(0, &[])], &[]).unwrap();
     assert_eq!(
         multi_draws(),
@@ -647,6 +647,29 @@ fn the_lists_of_a_multi_draw_are_split_in_the_order_that_they_were_recorded_in()
 
     let [counts, offsets] = split_lists_of_draws(payload, DataSpan { offset: 0, size: 0 }, 0).unwrap();
     assert!(counts.is_empty() && offsets.is_empty());
+}
+
+#[test]
+fn empty_data_lies_inside_its_record() {
+    let host = FakeHost::default();
+    let (mut contexts, canvas_id) = contexts_with_one(&host, true);
+    let no_varyings = InlineData::Bytes(&[]);
+    let transform_feedback_varyings = record_of(
+        &commands::TransformFeedbackVaryings {
+            program: 0,
+            count: 0,
+            varyings: DataSpan::following::<commands::TransformFeedbackVaryings>(no_varyings),
+            buffer_mode: 0,
+        },
+        no_varyings,
+    );
+    take_calls();
+    replay(&mut contexts, &host, canvas_id, &[transform_feedback_varyings], &[]).unwrap();
+    assert!(
+        take_calls()
+            .iter()
+            .any(|call| call.starts_with("glTransformFeedbackVaryings("))
+    );
 }
 
 fn sync_call<R: libcompositing_rust::webgl::wire::SyncRequest>(

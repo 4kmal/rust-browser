@@ -869,7 +869,7 @@ bool OpenGLContext::order_compositing_after_drawing()
     fence.d3d11_context->Flush();
 
     // Skia's queue starts nothing it is given after this before ANGLE's device has reached that mark.
-    if (FAILED(m_skia_backend_context->direct3d_context().queue()->Wait(fence.d3d12_fence.Get(), value)))
+    if (!m_skia_backend_context->direct3d_context().start_later_work_after(*fence.d3d12_fence.Get(), value))
         return false;
 
     // A page that draws faster than the GPU does would otherwise queue up frame after frame, and what is on screen

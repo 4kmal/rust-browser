@@ -54,6 +54,8 @@ struct Direct3DContext::Impl {
     HANDLE mark_reached_event { nullptr };
     u64 last_mark { 0 };
     bool marks_are_unavailable { false };
+    // The mark behind the fence of another device that the queue was told last to wait for.
+    Optional<u64> mark_behind_last_fence_of_another_device;
 };
 
 Direct3DContext::Direct3DContext(NonnullOwnPtr<Impl> impl)
@@ -118,6 +120,26 @@ bool Direct3DContext::wait_for_work_before(u64 mark, u32 timeout_in_milliseconds
         return false;
     // NB: The event may have been left set by a wait that gave up, for a mark before this one.
     return m_impl->mark_fence->GetCompletedValue() >= mark;
+}
+
+bool Direct3DContext::has_done_work_before(u64 mark) const
+{
+    return m_impl->mark_fence && mark <= m_impl->last_mark && m_impl->mark_fence->GetCompletedValue() >= mark;
+}
+
+bool Direct3DContext::start_later_work_after(ID3D12Fence& fence, u64 value)
+{
+    if (FAILED(m_impl->queue->Wait(&fence, value)))
+        return false;
+    // NB: Where there are no marks, nothing can tell how long the queue is held back, and it counts as not held back.
+    m_impl->mark_behind_last_fence_of_another_device = mark_end_of_queued_work();
+    return true;
+}
+
+bool Direct3DContext::is_held_back_by_another_device() const
+{
+    auto const& mark = m_impl->mark_behind_last_fence_of_another_device;
+    return mark.has_value() && !has_done_work_before(*mark);
 }
 
 static ErrorOr<ComPtr<IDXGIAdapter1>> get_hardware_adapter(IDXGIFactory4& factory)

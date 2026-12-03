@@ -159,12 +159,15 @@ private:
     Gfx::PaintingSurface const* wrap_d3d12_resource_as_surface(void* resource, Gfx::IntSize);
     void finish_gpu_work();
     u64 submit_frame(Gfx::PaintingSurface*);
+    void frame_finished(u64 token, Core::EventLoop&);
+    void finish_frames_behind_drawing_that_is_done();
     void hand_off_once_gpu_work_is_scheduled(u64 token);
     void hand_off_frame(u64 token);
     void take_note_of_finished_gpu_work();
     void hand_off_frames_awaiting_a_turn();
     void wait_for_frame_that_holds_the_next_one_back();
     void show_frames_before_long_work();
+    void finish_frame_in_flight_before_webgl_frame();
     void release_store_later(Web::CompositorContextId, i32 bitmap_id);
     void gpu_work_finished(u64 token);
     void schedule_gpu_completion_check();
@@ -239,6 +242,14 @@ private:
     u64 m_count_of_frames_submitted { 0 };
     // The end of the work that the GPU was given for the frame submitted last, where its queue can be marked.
     Optional<u64> m_mark_after_frame_submitted_last;
+    // A frame that was submitted while the queue waited for the drawing of another device, which the frame may show.
+    struct FrameBehindDrawing {
+        u64 token { 0 };
+        // The end of the work that the queue was given for the frame, where the queue can be marked.
+        Optional<u64> mark;
+        bool has_finished_its_own_work { false };
+    };
+    Vector<FrameBehindDrawing> m_frames_behind_drawing;
     RefPtr<Core::Timer> m_gpu_completion_timer;
     // The contexts that draw a video sink with a new frame, while the video sinks are updated for a display tick.
     Vector<u64>* m_contexts_with_new_video_frames { nullptr };

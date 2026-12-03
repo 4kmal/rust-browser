@@ -16,6 +16,7 @@
 
 struct ID3D12CommandQueue;
 struct ID3D12Device;
+struct ID3D12Fence;
 struct IDXGIAdapter1;
 
 namespace Gfx {
@@ -34,6 +35,14 @@ public:
     // Waits until the GPU has done the work that the queue was given before the mark, for the time given at most.
     // Answers whether it has.
     bool wait_for_work_before(u64 mark, u32 timeout_in_milliseconds);
+    // Whether the GPU has done the work that the queue was given before the mark.
+    bool has_done_work_before(u64 mark) const;
+
+    // Has the queue start nothing that it is given from now on before the fence, which another device signals, has
+    // reached the value. Answers whether the queue took that.
+    bool start_later_work_after(ID3D12Fence&, u64 value);
+    // Whether the queue is still held back by a fence of another device.
+    bool is_held_back_by_another_device() const;
 
 private:
     struct Impl;

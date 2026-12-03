@@ -1307,18 +1307,40 @@ void CompositorState::finish_gpu_work()
 #endif
 }
 
+#ifdef USE_DIRECTX
+// LADYBIRD_WEBGL_FRAME_FINISH=early has a frame finished as soon as the work it gave the queue itself is, as before
+// frames waited for the drawing that they show. It is there for comparing the two.
+static bool frames_wait_for_drawing_of_another_device()
+{
+    static bool const result = [] {
+        auto value = Core::Environment::get("LADYBIRD_WEBGL_FRAME_FINISH"sv);
+        return !value.has_value() || *value != "early"sv;
+    }();
+    return result;
+}
+#endif
+
 u64 CompositorState::submit_frame(Gfx::PaintingSurface* surface)
 {
     auto token = m_next_gpu_work_token++;
     m_gpu_work_in_flight.set(token);
+#ifdef USE_DIRECTX
+    // A client's WebGL frame is drawn by another device, which the queue is told to wait for. A frame that shows that
+    // drawing as it is can give the queue no work of its own, and would have finished with the drawing still to be
+    // done: the window server, which reads what it is handed in no order with the drawing, would be handed it too
+    // soon. So a frame submitted while the queue is held back has finished once the queue is past the frame.
+    if (frames_wait_for_drawing_of_another_device() && m_skia_backend_context && m_skia_backend_context->direct3d_context().is_held_back_by_another_device())
+        m_frames_behind_drawing.append({ .token = token, .mark = {}, .has_finished_its_own_work = false });
+#endif
     auto& event_loop = Core::EventLoop::current();
     auto did_finish = [self = NonnullRefPtr { *this }, &event_loop, token] {
-        if (self->m_frame_being_submitted == token)
-            self->m_frame_submitted_with_no_gpu_work_in_flight = token;
-        self->m_finished_gpu_work_awaiting_turn.append(token);
-        event_loop.deferred_invoke([self, token] {
-            self->gpu_work_finished(token);
-        });
+        for (auto& frame : self->m_frames_behind_drawing) {
+            if (frame.token == token) {
+                frame.has_finished_its_own_work = true;
+                return;
+            }
+        }
+        self->frame_finished(token, event_loop);
     };
     // A flush that finds no GPU work to submit, with none submitted before still in flight, finishes before it returns.
     m_frame_being_submitted = token;
@@ -1333,9 +1355,43 @@ u64 CompositorState::submit_frame(Gfx::PaintingSurface* surface)
 #ifdef USE_DIRECTX
     if (m_skia_backend_context)
         m_mark_after_frame_submitted_last = m_skia_backend_context->direct3d_context().mark_end_of_queued_work();
+    if (!m_frames_behind_drawing.is_empty() && m_frames_behind_drawing.last().token == token) {
+        m_frames_behind_drawing.last().mark = m_mark_after_frame_submitted_last;
+        // NB: A queue that takes no mark tells nothing of the drawing, and the frame has finished as its own work has.
+        if (!m_mark_after_frame_submitted_last.has_value())
+            finish_frames_behind_drawing_that_is_done();
+    }
 #endif
     schedule_gpu_completion_check();
     return token;
+}
+
+void CompositorState::frame_finished(u64 token, Core::EventLoop& event_loop)
+{
+    if (m_frame_being_submitted == token)
+        m_frame_submitted_with_no_gpu_work_in_flight = token;
+    m_finished_gpu_work_awaiting_turn.append(token);
+    event_loop.deferred_invoke([self = NonnullRefPtr { *this }, token] {
+        self->gpu_work_finished(token);
+    });
+}
+
+void CompositorState::finish_frames_behind_drawing_that_is_done()
+{
+#ifdef USE_DIRECTX
+    if (m_frames_behind_drawing.is_empty() || !m_skia_backend_context)
+        return;
+    auto const& direct3d_context = m_skia_backend_context->direct3d_context();
+    Vector<u64, 4> finished;
+    m_frames_behind_drawing.remove_all_matching([&](auto const& frame) {
+        if (!frame.has_finished_its_own_work || (frame.mark.has_value() && !direct3d_context.has_done_work_before(*frame.mark)))
+            return false;
+        finished.append(frame.token);
+        return true;
+    });
+    for (auto token : finished)
+        frame_finished(token, Core::EventLoop::current());
+#endif
 }
 
 void CompositorState::gpu_work_finished(u64 token)
@@ -1385,13 +1441,16 @@ void CompositorState::hand_off_frame(u64 token)
 
 enum class FrameTicks : u8 {
     BeforeLongWork,
+    BeforeLongWorkWithDrawingGivenToTheGPUFirst,
     BeforeLongWorkWithoutWaitingForTheGPU,
     FromTheTimerAlone,
 };
 
 // LADYBIRD_WEBGL_FRAME_TICKS=timer leaves display ticks and the hand-off of frames to the turns the event loop gives
 // them, as before WebGL frames made way for them. LADYBIRD_WEBGL_FRAME_TICKS=nowait makes way for them, but waits
-// for no frame that the GPU has not finished. Both are for comparing the ways with each other.
+// for no frame that the GPU has not finished. LADYBIRD_WEBGL_FRAME_TICKS=drawingfirst waits for a frame only where
+// the next one is ready to be painted behind it, and gives a client's WebGL frame to the GPU while a frame is in
+// flight. All three are for comparing the ways with each other.
 static FrameTicks frame_ticks()
 {
     static auto const result = [] {
@@ -1400,9 +1459,16 @@ static FrameTicks frame_ticks()
             return FrameTicks::FromTheTimerAlone;
         if (value.has_value() && *value == "nowait"sv)
             return FrameTicks::BeforeLongWorkWithoutWaitingForTheGPU;
+        if (value.has_value() && *value == "drawingfirst"sv)
+            return FrameTicks::BeforeLongWorkWithDrawingGivenToTheGPUFirst;
         return FrameTicks::BeforeLongWork;
     }();
     return result;
+}
+
+static bool waits_for_frames_in_flight()
+{
+    return frame_ticks() == FrameTicks::BeforeLongWork || frame_ticks() == FrameTicks::BeforeLongWorkWithDrawingGivenToTheGPUFirst;
 }
 
 static bool shows_frames_before_long_work()
@@ -1435,11 +1501,31 @@ static constexpr u32 longest_wait_for_frame_in_flight_ms = 100;
 void CompositorState::wait_for_frame_that_holds_the_next_one_back()
 {
 #ifdef USE_DIRECTX
-    if (frame_ticks() != FrameTicks::BeforeLongWork)
+    if (!waits_for_frames_in_flight())
         return;
     if (m_gpu_work_in_flight.is_empty() || !m_mark_after_frame_submitted_last.has_value() || !m_skia_backend_context)
         return;
     if (!RustFFI::compositor_core_frame_waits_for_frame_in_flight(m_core))
+        return;
+    if (m_skia_backend_context->direct3d_context().wait_for_work_before(*m_mark_after_frame_submitted_last, longest_wait_for_frame_in_flight_ms))
+        take_note_of_finished_gpu_work();
+#endif
+}
+
+// The frame that shows a client's WebGL frame is ordered behind that drawing, and the GPU takes up what waits behind
+// drawing only once it has nothing before it: the client's next WebGL frame, given to the GPU meanwhile, is run
+// first. The frame in flight is then finished a whole WebGL frame late, and the frame that shows the next one a
+// moment after it, so that of every two frames handed off the window manager shows one. So the frame in flight is
+// finished and handed off before the client's next WebGL frame is given to the GPU. The GPU has the WebGL frame
+// before to draw meanwhile, and idles only from the end of that until the next one reaches it.
+void CompositorState::finish_frame_in_flight_before_webgl_frame()
+{
+#ifdef USE_DIRECTX
+    if (frame_ticks() != FrameTicks::BeforeLongWork)
+        return;
+    take_note_of_finished_gpu_work();
+    hand_off_frames_awaiting_a_turn();
+    if (m_gpu_work_in_flight.is_empty() || !m_mark_after_frame_submitted_last.has_value() || !m_skia_backend_context)
         return;
     if (m_skia_backend_context->direct3d_context().wait_for_work_before(*m_mark_after_frame_submitted_last, longest_wait_for_frame_in_flight_ms))
         take_note_of_finished_gpu_work();
@@ -1528,6 +1614,7 @@ void CompositorState::check_gpu_completions()
 
     if (m_skia_backend_context)
         m_skia_backend_context->check_async_work_completion();
+    finish_frames_behind_drawing_that_is_done();
 
     if (m_gpu_work_in_flight.is_empty() && m_gpu_completion_timer)
         m_gpu_completion_timer->stop();
@@ -1700,6 +1787,7 @@ RustFFI::FfiRasterHost CompositorState::raster_host(CompositorState& state)
         .submit_frame = [](void* host, u64, Gfx::PaintingSurface const* surface) { return state_of(host).submit_frame(const_cast<Gfx::PaintingSurface*>(surface)); },
         .hand_off_once_gpu_work_is_scheduled = [](void* host, u64 token) { state_of(host).hand_off_once_gpu_work_is_scheduled(token); },
         .show_frames_before_long_work = [](void* host) { state_of(host).show_frames_before_long_work(); },
+        .finish_frame_in_flight_before_webgl_frame = [](void* host) { state_of(host).finish_frame_in_flight_before_webgl_frame(); },
         .window_server_gpu_device = [](void* host, RustFFI::FfiWindowServerGpuDevice* device) { return state_of(host).window_server_gpu_device(*device); },
         .wrap_d3d12_resource_as_surface = [](void* host, void* resource, Gfx::IntSize size) { return state_of(host).wrap_d3d12_resource_as_surface(resource, size); },
         .flush_surface_for_presentation = [](Gfx::PaintingSurface const* surface) { flush_surface_for_presentation(mutable_surface(surface)); },

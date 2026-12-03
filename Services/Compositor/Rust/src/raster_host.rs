@@ -280,6 +280,10 @@ pub struct FfiRasterHost {
     /// those turns away for long. It calls `compositor_core_gpu_work_finished`, `compositor_core_vsync` and
     /// `compositor_core_frame_ready_for_hand_off`, so the core must not be entered.
     pub show_frames_before_long_work: unsafe extern "C" fn(*mut c_void),
+    /// Waits for the GPU to finish the frame that is in flight, and hands it off, before a client's next WebGL frame
+    /// is given to the GPU, which would run that one first. It calls `compositor_core_gpu_work_finished` and
+    /// `compositor_core_frame_ready_for_hand_off`, so the core must not be entered.
+    pub finish_frame_in_flight_before_webgl_frame: unsafe extern "C" fn(*mut c_void),
     /// Writes the GPU that the main thread's Skia context paints with, where it paints with Direct3D 12, which the
     /// window server of Windows shows the surfaces of that context on. Answers false otherwise.
     pub window_server_gpu_device: unsafe extern "C" fn(*mut c_void, *mut FfiWindowServerGpuDevice) -> bool,
@@ -739,6 +743,13 @@ impl RasterHost {
     pub fn show_frames_before_long_work(&self) {
         // SAFETY: The host outlives this.
         unsafe { (self.0.show_frames_before_long_work)(self.host()) };
+    }
+
+    /// Finishes and hands off the frame in flight before a WebGL frame is given to the GPU. The core must not be
+    /// entered, and nothing of it borrowed: this calls back into it.
+    pub fn finish_frame_in_flight_before_webgl_frame(&self) {
+        // SAFETY: The host outlives this.
+        unsafe { (self.0.finish_frame_in_flight_before_webgl_frame)(self.host()) };
     }
 
     pub fn log_presented_frame(&self, page_id: u64, damage_rect: IntRect) {

@@ -68,8 +68,8 @@ folder of its own, next to any Chrome that is already open, and leaves that one 
   python Fork\bench\window-manager.py
   ```
 
-  A healthy desktop is expected to make about as many passes a second as its fastest monitor refreshes (not yet
-  confirmed on the PC this was written on, whose desktop made 15 to 20). `run-suite.ps1` measures this before every
+  A healthy desktop makes about as many passes a second as its fastest monitor refreshes: 200 on the PC this was
+  written on, which made 15 to 20 on the night the tool was written. `run-suite.ps1` measures this before every
   run, records it, and says so when it is under half the monitor's refresh rate. Results taken then compare browsers
   and builds with one another at best; they say little about what the browser can do.
 

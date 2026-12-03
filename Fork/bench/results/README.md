@@ -266,7 +266,8 @@ PC. The 39 runs after it all reported, 7 tries and the 32 above.
 
 ## Change 5: the page keeps to the GPU process's pace, 2 December 2026
 
-**Read "The desktop was slow" below before using any number in this section.**
+**The first table of this section was measured on a desktop that was itself slow. "The desktop was slow" says what
+that means, and "Measured again on the fast desktop" has the numbers to use.**
 
 ### What the worst frames of change 4 were
 
@@ -340,8 +341,8 @@ monitor that it aims to serve 200 times a second.
 - One thread of `dwm.exe` was busy all the time, and for four fifths of it inside one system call into the graphics
   kernel (`NtDCompositionBeginFrame`), by Windows' own sampling trace.
 
-What makes the window manager slow is not established. It is outside this build: nothing of this build was running
-when it was first measured.
+It was outside this build: nothing of this build was running when it was first measured. What it was is in "The
+desktop made fast again" below.
 
 What it means for the numbers:
 
@@ -353,13 +354,65 @@ What it means for the numbers:
   80 ms, on the 200 Hz and on the 60 Hz monitor alike, with either way of ordering the two GPU devices, and whether
   or not Windows was asked not to wait. In the table's default row it was 26 to 29% of that thread's time. So a slow
   desktop does not just hide frames from this browser, it holds its GPU process up. Not changed here.
-- **The size of the gain has to be measured again on a fast desktop.** The comparison between the rows stands in
-  that the rounds took turns under the same conditions. But with a window manager that takes frames at once, the GPU
-  process has that time back for executing, and all rows will move.
+- **The size of the gain had to be measured again on a fast desktop**, which was done the same night: see below.
 - **Every result from the evening of 1 December on may be affected**, changes 3 and 4 included, and all results
   before this section are the page's frame rate and not frames shown. They are to be measured again, by frames
   shown, once the desktop is fast. `run-suite.ps1` now records the window manager's pace with every run and says so
   when it is slow.
+
+### The desktop made fast again
+
+A copy of the released Ladybird (2026.48.2, a separate installation, not this build) had been open on the PC since
+19:40 the evening before, showing a page with WebGL. When it was closed, the window manager went from 13 to 20 passes
+a second to 112 to 152 within seconds, and to 187 once a compile had finished as well.
+
+| one cube (`pacing`), 200 Hz monitor | that copy open | that copy closed |
+|---|---:|---:|
+| the window manager's passes a second | 13 to 20 | 100 to 150 |
+| this build: the page's fps, and frames handed to Windows | 77 and 41 | 200 and 199 |
+| Chrome 157: the page's fps | 27 | 125 |
+
+What a browser that animates costs the window manager can be measured from outside: the processor time of `dwm.exe`
+divided by its passes. With nothing animating a pass cost it about 10 ms that night (6 ms once the compile was
+done), which is why it did not reach 200 a second then. A day later, with much less open on the PC, it made 200. While this build ran `pacing` at 200 fps a pass cost
+16 ms (62 to 70 passes a second); while Chrome ran it at 125 fps, 15 ms (68 to 70); and 10 ms again as soon as
+either was closed. On the 60 Hz monitor this build cost it 13 ms (74 to 81 passes a second). So in a run of a
+minute this build costs the window manager what Chrome does, and the more the more often it hands over a frame.
+
+What the released copy did to cost it 60 ms a pass is not known: whether that grows with the hours a page is open,
+comes from that page, or is fixed upstream since. None of those has been tried with this build.
+
+### Measured again on the fast desktop
+
+The same five ways, the same scene, three rounds of one run each in turn, with the window manager at 122 to 194
+passes a second (labels `ab-fast-*`):
+
+| | frames shown a second | 99% of shown frames within | page's fps | page's slowest 1% | executed a second | furthest ahead |
+|---|---:|---:|---:|---:|---:|---:|
+| before: memory from the start, no limit | 14.4 | 269 ms | 60.9 | 9.1 fps | 63.2 | 17 frames |
+| ring, no limit | 7.9 | 470 ms | 64.1 | 38.3 fps | 64.2 | 37 frames |
+| ring, at most 1 waiting | **36.5** | **61 ms** | 61.1 | 27.9 fps | 60.9 | 2 frames |
+| ring, at most 2 waiting: the default | 22.0 | 80 ms | 62.5 | 32.1 fps | 63.0 | 2 frames |
+| ring, at most 3 waiting | 14.2 | 126 ms | 67.1 | 30.6 fps | 66.4 | 3 frames |
+
+What changes with a fast desktop, and what does not:
+
+- **The change costs the page nothing now.** The page draws 61 to 62 frames a second with the limit and 61
+  without. On the slow desktop it was 50 against 57: that loss was the GPU process waiting for the window manager.
+- **The stalls are gone either way.** Before, the page still waited 36 times for the shared memory, 295 ms at the
+  longest, and its slowest 1% of frames ran at 9 fps; with the default they run at 32 fps.
+- **More frames are shown with the limit, and most with a limit of one**: 36.5 a second against 14.4 before, and
+  22.0 with the default of two.
+- **Most executed frames are still not shown.** The GPU process executes 61 to 66 frames a second in every row and
+  shows 8 to 36 of them. The pattern across the rows says why: the fewer frames wait to be executed, the more are
+  shown. In the code, a canvas that has a new frame is not shown at once. It is put down for the GPU process's next
+  frame tick, which is a timer, and handing the result to Windows takes one more turn of that process's event loop.
+  Neither gets its turn while messages from the page are waiting, and each waiting WebGL frame is such a message: the
+  GPU process executes them one after another and shows what is there at the end. A limit of one leaves a gap after
+  every frame; a limit of two rarely does. That is a fault in the order of the GPU process's work, not something a
+  page should have to make room for, and it is the next change to make: with it fixed, a limit of two lets the page
+  and the GPU process work at the same time, which a limit of one does not. Until then the default stays at two,
+  and `LADYBIRD_WEBGL_FRAMES_AHEAD=1` shows more.
 
 ### Tried on the way, and dropped
 

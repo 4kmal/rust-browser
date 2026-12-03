@@ -1,0 +1,14 @@
+{
+  "name": "webgpu-dawn-trial",
+  "version-string": "0",
+  "builtin-baseline": "944dee83774536dd280cf459f41989584b9ef86a",
+  "dependencies": [
+    {
+      "name": "dawn",
+      "default-features": false,
+      "features": [
+        "d3d12"
+      ]
+    }
+  ]
+}

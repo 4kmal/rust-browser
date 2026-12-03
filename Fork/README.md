@@ -69,5 +69,7 @@ $env:LADYBIRD_WEBGL_SYNC = 'finish'; .\Fork\run.ps1 https://threejs.org/examples
 | `build.ps1` | Configures and builds into `Build\release`. |
 | `run.ps1` | Starts the built browser with a separate profile. |
 | `bench/` | WebGL benchmark scenes and the tools that record their results; see [bench/README.md](bench/README.md). |
+| `notes/webgpu-trial.md` | What a trial of WebGPU through Dawn showed, what it would cost, and a recommendation. |
+| `trials/webgpu-dawn/` | The trial itself: builds Dawn with the browser's package manager and draws into the browser's kind of shared texture (`.\Fork\trials\webgpu-dawn\build.ps1`). |
 | `tools/sample.ps1` | Shows where a running process spends its CPU time (`.\Fork\tools\sample.ps1 -Name ladybird-render`). Needs no admin rights. Not to be run while a benchmark is being recorded. |
 | `tools/test-rust.ps1` | Runs the unit tests of one of the browser's Rust crates (`.\Fork\tools\test-rust.ps1 -Crate libweb_bindings_rust -Filter web_gl::`). The build's own targets for this do not link on Windows; the script says why and what it does about it. |

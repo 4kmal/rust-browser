@@ -22,6 +22,7 @@
 #include <LibCompositing/DisplayList/RegisteredImageFrames.h>
 #include <LibCompositing/RustFFI.h>
 #include <LibCore/AnonymousBuffer.h>
+#include <LibCore/Environment.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/StatsLog.h>
 #include <LibCore/Timer.h>
@@ -1314,6 +1315,7 @@ u64 CompositorState::submit_frame(Gfx::PaintingSurface* surface)
     auto did_finish = [self = NonnullRefPtr { *this }, &event_loop, token] {
         if (self->m_frame_being_submitted == token)
             self->m_frame_submitted_with_no_gpu_work_in_flight = token;
+        self->m_finished_gpu_work_awaiting_turn.append(token);
         event_loop.deferred_invoke([self, token] {
             self->gpu_work_finished(token);
         });
@@ -1333,6 +1335,8 @@ u64 CompositorState::submit_frame(Gfx::PaintingSurface* surface)
 
 void CompositorState::gpu_work_finished(u64 token)
 {
+    m_finished_gpu_work_awaiting_turn.remove_first_matching([&](auto waiting) { return waiting == token; });
+    m_frames_awaiting_hand_off.remove_first_matching([&](auto waiting) { return waiting == token; });
     m_gpu_work_in_flight.remove(token);
     if (m_gpu_work_in_flight.is_empty() && m_gpu_completion_timer)
         m_gpu_completion_timer->stop();
@@ -1341,6 +1345,11 @@ void CompositorState::gpu_work_finished(u64 token)
 
 void CompositorState::hand_off_once_gpu_work_is_scheduled(u64 token)
 {
+#if defined(AK_OS_WINDOWS) && defined(USE_DIRECTX)
+    // NB: The work is scheduled as soon as it is submitted, so the frame waits for nothing but a turn of the event
+    //     loop, which show_frames_before_long_work() does not leave it waiting for.
+    m_frames_awaiting_hand_off.append(token);
+#endif
     // The frame waits for no GPU work, and is delivered as finished on the next turn of the event loop.
     if (m_frame_submitted_with_no_gpu_work_in_flight == token)
         return;
@@ -1348,7 +1357,7 @@ void CompositorState::hand_off_once_gpu_work_is_scheduled(u64 token)
     auto& event_loop = Core::EventLoop::current();
     auto deliver = [self = NonnullRefPtr { *this }, &event_loop, token] {
         event_loop.deferred_invoke([self, token] {
-            RustFFI::compositor_core_frame_ready_for_hand_off(self->m_core, token, now_nanoseconds());
+            self->hand_off_frame(token);
         });
     };
 #endif
@@ -1360,6 +1369,61 @@ void CompositorState::hand_off_once_gpu_work_is_scheduled(u64 token)
 #else
     VERIFY_NOT_REACHED();
 #endif
+}
+
+void CompositorState::hand_off_frame(u64 token)
+{
+    m_frames_awaiting_hand_off.remove_first_matching([&](auto waiting) { return waiting == token; });
+    // NB: A frame that was handed off before its turn came is not handed off again: the core hands each off once.
+    RustFFI::compositor_core_frame_ready_for_hand_off(m_core, token, now_nanoseconds());
+}
+
+// LADYBIRD_WEBGL_FRAME_TICKS=timer leaves display ticks and the hand-off of frames to the turns the event loop gives
+// them, as before WebGL frames made way for them, for comparing the two.
+static bool shows_frames_before_long_work()
+{
+    static bool const result = [] {
+        auto value = Core::Environment::get("LADYBIRD_WEBGL_FRAME_TICKS"sv);
+        return !(value.has_value() && *value == "timer"sv);
+    }();
+    return result;
+}
+
+// Takes note of the GPU work that has finished, without the two turns of the event loop that it otherwise takes: one
+// to look, and one to tell the core. A frame that waits for its work to finish is then shown, and the next one is
+// free to be painted.
+void CompositorState::take_note_of_finished_gpu_work()
+{
+    check_gpu_completions();
+    // NB: The core hands a frame off once, so the turn that is still to come for each of these finds nothing to do.
+    auto finished = move(m_finished_gpu_work_awaiting_turn);
+    for (auto token : finished)
+        gpu_work_finished(token);
+}
+
+// A display tick, the hand-off of a frame, and the news that the GPU has finished one each wait for a turn of the
+// event loop. The messages of a client that are waiting are all handled in one turn, so a client whose WebGL frames
+// each take longer to execute than a tick lasts, and that is a frame or more ahead, keeps all three waiting: of the
+// frames it executes, most are replaced by the next before they are shown. This gives all three their turn before
+// such a frame is executed.
+void CompositorState::show_frames_before_long_work()
+{
+    if (!shows_frames_before_long_work())
+        return;
+
+    take_note_of_finished_gpu_work();
+
+    // NB: A tick may make the scheduler of another display, which moves the schedulers' places in the map, but not
+    //     the schedulers.
+    Vector<VSyncScheduler*, 4> schedulers;
+    for (auto& scheduler : m_vsync_schedulers_by_display)
+        schedulers.append(scheduler.value.ptr());
+    for (auto* scheduler : schedulers)
+        scheduler->fire_tick_whose_time_has_passed();
+
+    auto tokens = move(m_frames_awaiting_hand_off);
+    for (auto token : tokens)
+        RustFFI::compositor_core_frame_ready_for_hand_off(m_core, token, now_nanoseconds());
 }
 
 void CompositorState::release_store_later(Web::CompositorContextId context_id, i32 bitmap_id)
@@ -1416,6 +1480,10 @@ VSyncScheduler& CompositorState::vsync_scheduler_for_display(Optional<u64> displ
 {
     return *m_vsync_schedulers_by_display.ensure(display_id, [this, display_id] {
         return create_vsync_scheduler(display_id, [this, display_id](MonotonicTime frame_time) {
+            // NB: A tick paints no frame while the frame before it waits for the GPU, so a tick that came before the
+            //     news that the GPU has finished would be a tick lost.
+            if (shows_frames_before_long_work())
+                take_note_of_finished_gpu_work();
             RustFFI::compositor_core_vsync(m_core, display_id.has_value(), display_id.value_or(0), frame_time.nanoseconds(), now_nanoseconds());
         });
     });
@@ -1571,6 +1639,7 @@ RustFFI::FfiRasterHost CompositorState::raster_host(CompositorState& state)
         .live_content = [](void* host, u64 context_id, ReadonlySpan<u64> canvas_ids, void* receiver, void (*receive)(void*, RustFFI::FfiLiveContent const*)) { state_of(host).report_live_content(Context { context_id }, canvas_ids, receiver, receive); },
         .submit_frame = [](void* host, u64, Gfx::PaintingSurface const* surface) { return state_of(host).submit_frame(const_cast<Gfx::PaintingSurface*>(surface)); },
         .hand_off_once_gpu_work_is_scheduled = [](void* host, u64 token) { state_of(host).hand_off_once_gpu_work_is_scheduled(token); },
+        .show_frames_before_long_work = [](void* host) { state_of(host).show_frames_before_long_work(); },
         .window_server_gpu_device = [](void* host, RustFFI::FfiWindowServerGpuDevice* device) { return state_of(host).window_server_gpu_device(*device); },
         .wrap_d3d12_resource_as_surface = [](void* host, void* resource, Gfx::IntSize size) { return state_of(host).wrap_d3d12_resource_as_surface(resource, size); },
         .flush_surface_for_presentation = [](Gfx::PaintingSurface const* surface) { flush_surface_for_presentation(mutable_surface(surface)); },

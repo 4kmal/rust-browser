@@ -23,6 +23,10 @@ public:
     virtual void schedule(double refresh_rate) = 0;
     virtual Optional<MonotonicTime> most_recent_tick_time(MonotonicTime now, double refresh_rate) = 0;
 
+    // Fires the tick that was asked for now, without a turn of the event loop, where a tick time of the display has
+    // passed since the tick that fired last. Answers whether it fired.
+    virtual bool fire_tick_whose_time_has_passed() { return false; }
+
 protected:
     VSyncScheduler() = default;
 };

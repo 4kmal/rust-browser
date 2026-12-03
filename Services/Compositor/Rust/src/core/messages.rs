@@ -420,6 +420,9 @@ impl compositor_web_content_server::Stub for MessagesFromWebContent<'_> {
     }
 
     fn webgl_commands_from_shared_buffer(&mut self, message: WebglCommandsFromSharedBuffer) -> Result<(), Misbehavior> {
+        // NB: The commands of one frame can take longer to execute than a display tick lasts, and the messages of the
+        //     frames after it may be waiting already. The frame before them is shown first.
+        self.core.raster().show_frames_before_long_work();
         self.core
             .webgl_contexts()
             .execute_commands_from_shared_buffer(
@@ -443,6 +446,7 @@ impl compositor_web_content_server::Stub for MessagesFromWebContent<'_> {
 
     fn webgl_commands(&mut self, message: WebglCommands) -> Result<(), Misbehavior> {
         let commands = self.map_shared_memory(message.commands)?;
+        self.core.raster().show_frames_before_long_work();
         self.core
             .webgl_contexts()
             .execute_commands(

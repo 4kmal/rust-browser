@@ -160,6 +160,9 @@ private:
     void finish_gpu_work();
     u64 submit_frame(Gfx::PaintingSurface*);
     void hand_off_once_gpu_work_is_scheduled(u64 token);
+    void hand_off_frame(u64 token);
+    void take_note_of_finished_gpu_work();
+    void show_frames_before_long_work();
     void release_store_later(Web::CompositorContextId, i32 bitmap_id);
     void gpu_work_finished(u64 token);
     void schedule_gpu_completion_check();
@@ -227,6 +230,10 @@ private:
     u64 m_next_gpu_work_token { 1 };
     Optional<u64> m_frame_being_submitted;
     Optional<u64> m_frame_submitted_with_no_gpu_work_in_flight;
+    // The frames that are handed off on a later turn of the event loop, or before long work that is in its way.
+    Vector<u64> m_frames_awaiting_hand_off;
+    // The GPU work that has finished, which the core is told of on a later turn of the event loop, or sooner.
+    Vector<u64> m_finished_gpu_work_awaiting_turn;
     RefPtr<Core::Timer> m_gpu_completion_timer;
     // The contexts that draw a video sink with a new frame, while the video sinks are updated for a display tick.
     Vector<u64>* m_contexts_with_new_video_frames { nullptr };

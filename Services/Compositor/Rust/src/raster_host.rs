@@ -275,6 +275,11 @@ pub struct FfiRasterHost {
     pub submit_frame: unsafe extern "C" fn(*mut c_void, u64, *const PaintingSurface) -> u64,
     /// Calls `compositor_core_frame_ready_for_hand_off` with the token on a later turn, once the work is scheduled.
     pub hand_off_once_gpu_work_is_scheduled: unsafe extern "C" fn(*mut c_void, u64),
+    /// Takes note of the GPU work that has finished, fires the display ticks that were asked for and whose time has
+    /// passed, and hands off the frames that wait for a turn of the event loop to be handed off, before work that keeps
+    /// those turns away for long. It calls `compositor_core_gpu_work_finished`, `compositor_core_vsync` and
+    /// `compositor_core_frame_ready_for_hand_off`, so the core must not be entered.
+    pub show_frames_before_long_work: unsafe extern "C" fn(*mut c_void),
     /// Writes the GPU that the main thread's Skia context paints with, where it paints with Direct3D 12, which the
     /// window server of Windows shows the surfaces of that context on. Answers false otherwise.
     pub window_server_gpu_device: unsafe extern "C" fn(*mut c_void, *mut FfiWindowServerGpuDevice) -> bool,
@@ -727,6 +732,13 @@ impl RasterHost {
     pub fn hand_off_once_gpu_work_is_scheduled(&self, token: u64) {
         // SAFETY: The host outlives this.
         unsafe { (self.0.hand_off_once_gpu_work_is_scheduled)(self.host(), token) };
+    }
+
+    /// Shows the frames that are ready to be shown before work that takes long. The core must not be entered, and
+    /// nothing of it borrowed: this calls back into it.
+    pub fn show_frames_before_long_work(&self) {
+        // SAFETY: The host outlives this.
+        unsafe { (self.0.show_frames_before_long_work)(self.host()) };
     }
 
     pub fn log_presented_frame(&self, page_id: u64, damage_rect: IntRect) {

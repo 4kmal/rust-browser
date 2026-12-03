@@ -69,12 +69,34 @@ public:
         return *m_next_tick_time - frame_interval();
     }
 
+    virtual bool fire_tick_whose_time_has_passed() override
+    {
+        if (!m_timer->is_active() || !m_next_tick_time.has_value())
+            return false;
+
+        // NB: A tick is asked for at the next tick time of the display, however long ago the last one fired. One that
+        //     is asked for while the event loop is kept from its timers, with a tick time gone by unused, would have
+        //     fired at that tick time had it been asked for then, so it fires as that tick, late as any tick may be.
+        //     No more ticks fire for it than the display has tick times.
+        auto now = MonotonicTime::now();
+        advance_next_tick_time_past(now);
+        auto frame_time = *m_next_tick_time - frame_interval();
+        if (m_frame_time_of_last_tick.has_value() && frame_time <= *m_frame_time_of_last_tick)
+            return false;
+
+        m_timer->stop();
+        m_frame_time_of_last_tick = frame_time;
+        m_tick_callback(frame_time);
+        return true;
+    }
+
 private:
     void fire()
     {
         auto now = MonotonicTime::now();
         advance_next_tick_time_past(now);
         auto frame_time = *m_next_tick_time - frame_interval();
+        m_frame_time_of_last_tick = frame_time;
         m_tick_callback(frame_time);
     }
 
@@ -109,6 +131,7 @@ private:
     double m_refresh_rate { 60.0 };
     RefPtr<Core::Timer> m_timer;
     Optional<MonotonicTime> m_next_tick_time;
+    Optional<MonotonicTime> m_frame_time_of_last_tick;
 };
 
 #if defined(AK_OS_MACOS)

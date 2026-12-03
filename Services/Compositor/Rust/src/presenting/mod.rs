@@ -764,6 +764,21 @@ impl ContextPresenting {
         self.pending_present_frame_scheduled
     }
 
+    /// Whether a frame is queued for a display tick that nothing holds back.
+    pub fn pending_present_frame_is_free_to_be_painted(&self) -> bool {
+        self.presents_to_client
+            && self.pending_present_frame_scheduled
+            && self.pending_present_frame.is_some()
+            && !self.is_present_blocked()
+    }
+
+    /// Whether a frame is queued that nothing holds back but the frame before it, which the GPU has not finished.
+    pub fn pending_present_frame_waits_for_frame_in_flight(&self) -> bool {
+        self.presents_to_client
+            && self.pending_present_frame.is_some()
+            && (self.backing_stores.is_rendering() || self.frame_without_store_in_flight)
+    }
+
     pub fn can_schedule_pending_present_frame_if_unblocked(&self) -> bool {
         !self.is_present_blocked() && self.pending_present_frame.is_some() && !self.pending_present_frame_scheduled
     }

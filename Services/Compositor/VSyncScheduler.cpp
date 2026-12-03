@@ -69,7 +69,7 @@ public:
         return *m_next_tick_time - frame_interval();
     }
 
-    virtual bool fire_tick_whose_time_has_passed() override
+    virtual bool fire_tick_whose_time_has_passed(FrameToPaint frame_to_paint) override
     {
         if (!m_timer->is_active() || !m_next_tick_time.has_value())
             return false;
@@ -81,13 +81,24 @@ public:
         auto now = MonotonicTime::now();
         advance_next_tick_time_past(now);
         auto frame_time = *m_next_tick_time - frame_interval();
-        if (m_frame_time_of_last_tick.has_value() && frame_time <= *m_frame_time_of_last_tick)
-            return false;
+        count_tick_times_up_to(frame_time);
+        if (m_frame_time_of_last_tick.has_value() && frame_time <= *m_frame_time_of_last_tick) {
+            // NB: A tick with this tick time has fired. No more frames are painted than the display has tick times,
+            //     whichever ticks paint them.
+            if (frame_to_paint == FrameToPaint::No || m_tick_times_without_a_frame == 0)
+                return false;
+        }
 
         m_timer->stop();
         m_frame_time_of_last_tick = frame_time;
         m_tick_callback(frame_time);
         return true;
+    }
+
+    virtual void did_paint_frame() override
+    {
+        if (m_tick_times_without_a_frame > 0)
+            --m_tick_times_without_a_frame;
     }
 
 private:
@@ -96,8 +107,27 @@ private:
         auto now = MonotonicTime::now();
         advance_next_tick_time_past(now);
         auto frame_time = *m_next_tick_time - frame_interval();
+        count_tick_times_up_to(frame_time);
         m_frame_time_of_last_tick = frame_time;
         m_tick_callback(frame_time);
+    }
+
+    // The tick times that no frame was painted for, of which the two latest count: a frame that the GPU finishes late
+    // is followed closely by the next one, and both are painted.
+    void count_tick_times_up_to(MonotonicTime frame_time)
+    {
+        static constexpr i64 most_tick_times_counted = 2;
+        if (!m_frame_time_counted_up_to.has_value()) {
+            m_frame_time_counted_up_to = frame_time;
+            m_tick_times_without_a_frame = 1;
+            return;
+        }
+        if (frame_time <= *m_frame_time_counted_up_to)
+            return;
+        auto interval = frame_interval().to_nanoseconds();
+        auto tick_times_passed = ((frame_time - *m_frame_time_counted_up_to).to_nanoseconds() + interval / 2) / interval;
+        m_tick_times_without_a_frame = min(most_tick_times_counted, m_tick_times_without_a_frame + tick_times_passed);
+        m_frame_time_counted_up_to = frame_time;
     }
 
     AK::Duration frame_interval() const
@@ -132,6 +162,8 @@ private:
     RefPtr<Core::Timer> m_timer;
     Optional<MonotonicTime> m_next_tick_time;
     Optional<MonotonicTime> m_frame_time_of_last_tick;
+    Optional<MonotonicTime> m_frame_time_counted_up_to;
+    i64 m_tick_times_without_a_frame { 0 };
 };
 
 #if defined(AK_OS_MACOS)

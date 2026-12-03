@@ -1329,6 +1329,11 @@ u64 CompositorState::submit_frame(Gfx::PaintingSurface* surface)
     else
         did_finish();
     m_frame_being_submitted = {};
+    ++m_count_of_frames_submitted;
+#ifdef USE_DIRECTX
+    if (m_skia_backend_context)
+        m_mark_after_frame_submitted_last = m_skia_backend_context->direct3d_context().mark_end_of_queued_work();
+#endif
     schedule_gpu_completion_check();
     return token;
 }
@@ -1378,15 +1383,31 @@ void CompositorState::hand_off_frame(u64 token)
     RustFFI::compositor_core_frame_ready_for_hand_off(m_core, token, now_nanoseconds());
 }
 
+enum class FrameTicks : u8 {
+    BeforeLongWork,
+    BeforeLongWorkWithoutWaitingForTheGPU,
+    FromTheTimerAlone,
+};
+
 // LADYBIRD_WEBGL_FRAME_TICKS=timer leaves display ticks and the hand-off of frames to the turns the event loop gives
-// them, as before WebGL frames made way for them, for comparing the two.
-static bool shows_frames_before_long_work()
+// them, as before WebGL frames made way for them. LADYBIRD_WEBGL_FRAME_TICKS=nowait makes way for them, but waits
+// for no frame that the GPU has not finished. Both are for comparing the ways with each other.
+static FrameTicks frame_ticks()
 {
-    static bool const result = [] {
+    static auto const result = [] {
         auto value = Core::Environment::get("LADYBIRD_WEBGL_FRAME_TICKS"sv);
-        return !(value.has_value() && *value == "timer"sv);
+        if (value.has_value() && *value == "timer"sv)
+            return FrameTicks::FromTheTimerAlone;
+        if (value.has_value() && *value == "nowait"sv)
+            return FrameTicks::BeforeLongWorkWithoutWaitingForTheGPU;
+        return FrameTicks::BeforeLongWork;
     }();
     return result;
+}
+
+static bool shows_frames_before_long_work()
+{
+    return frame_ticks() != FrameTicks::FromTheTimerAlone;
 }
 
 // Takes note of the GPU work that has finished, without the two turns of the event loop that it otherwise takes: one
@@ -1401,6 +1422,30 @@ void CompositorState::take_note_of_finished_gpu_work()
         gpu_work_finished(token);
 }
 
+// The longest that executing a client's WebGL commands waits for the GPU to finish the frame before the one that
+// is ready to be painted. A frame that takes the GPU longer than this is passed over, as it was before there was a
+// wait.
+static constexpr u32 longest_wait_for_frame_in_flight_ms = 100;
+
+// A frame is painted only once the GPU has finished the frame before it. Where frames are ordered behind a client's
+// WebGL drawing, the GPU is given the frame before to finish at the moment it finishes that drawing, which is the
+// moment this process goes on to the client's next commands: the frame is then a millisecond from done, and a
+// whole WebGL frame passes before anyone looks again. The frame that is ready by then is never painted. So this
+// waits for the GPU to finish the frame before, which the GPU is busy with or about to be.
+void CompositorState::wait_for_frame_that_holds_the_next_one_back()
+{
+#ifdef USE_DIRECTX
+    if (frame_ticks() != FrameTicks::BeforeLongWork)
+        return;
+    if (m_gpu_work_in_flight.is_empty() || !m_mark_after_frame_submitted_last.has_value() || !m_skia_backend_context)
+        return;
+    if (!RustFFI::compositor_core_frame_waits_for_frame_in_flight(m_core))
+        return;
+    if (m_skia_backend_context->direct3d_context().wait_for_work_before(*m_mark_after_frame_submitted_last, longest_wait_for_frame_in_flight_ms))
+        take_note_of_finished_gpu_work();
+#endif
+}
+
 // A display tick, the hand-off of a frame, and the news that the GPU has finished one each wait for a turn of the
 // event loop. The messages of a client that are waiting are all handled in one turn, so a client whose WebGL frames
 // each take longer to execute than a tick lasts, and that is a frame or more ahead, keeps all three waiting: of the
@@ -1412,6 +1457,12 @@ void CompositorState::show_frames_before_long_work()
         return;
 
     take_note_of_finished_gpu_work();
+    // NB: A frame that waits for a turn alone is handed off before anything is waited for, so that it holds the next
+    //     frame back no longer, and is not taken for a frame that the GPU has yet to finish.
+    hand_off_frames_awaiting_a_turn();
+    wait_for_frame_that_holds_the_next_one_back();
+
+    auto frame_to_paint = RustFFI::compositor_core_frame_is_free_to_be_painted(m_core) ? VSyncScheduler::FrameToPaint::Yes : VSyncScheduler::FrameToPaint::No;
 
     // NB: A tick may make the scheduler of another display, which moves the schedulers' places in the map, but not
     //     the schedulers.
@@ -1419,8 +1470,14 @@ void CompositorState::show_frames_before_long_work()
     for (auto& scheduler : m_vsync_schedulers_by_display)
         schedulers.append(scheduler.value.ptr());
     for (auto* scheduler : schedulers)
-        scheduler->fire_tick_whose_time_has_passed();
+        scheduler->fire_tick_whose_time_has_passed(frame_to_paint);
 
+    // The frame that a tick has just painted, where it waits for a turn alone.
+    hand_off_frames_awaiting_a_turn();
+}
+
+void CompositorState::hand_off_frames_awaiting_a_turn()
+{
     auto tokens = move(m_frames_awaiting_hand_off);
     for (auto token : tokens)
         RustFFI::compositor_core_frame_ready_for_hand_off(m_core, token, now_nanoseconds());
@@ -1484,7 +1541,10 @@ VSyncScheduler& CompositorState::vsync_scheduler_for_display(Optional<u64> displ
             //     news that the GPU has finished would be a tick lost.
             if (shows_frames_before_long_work())
                 take_note_of_finished_gpu_work();
+            auto count_of_frames_submitted_before = m_count_of_frames_submitted;
             RustFFI::compositor_core_vsync(m_core, display_id.has_value(), display_id.value_or(0), frame_time.nanoseconds(), now_nanoseconds());
+            if (m_count_of_frames_submitted != count_of_frames_submitted_before)
+                vsync_scheduler_for_display(display_id).did_paint_frame();
         });
     });
 }

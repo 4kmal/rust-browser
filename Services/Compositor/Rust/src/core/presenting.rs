@@ -512,6 +512,27 @@ impl CompositorCore {
         })
     }
 
+    /// Whether a context that is on screen has a frame queued that waits for nothing but the GPU to finish the frame
+    /// before it.
+    pub fn frame_waits_for_frame_in_flight(&self) -> bool {
+        let _entered = self.enter();
+
+        self.presenting.iter().any(|(&context_id, presenting)| {
+            presenting.borrow().pending_present_frame_waits_for_frame_in_flight()
+                && self.context_is_effectively_visible_inner(context_id)
+        })
+    }
+
+    /// Whether a context that is on screen has a frame queued for a display tick that nothing holds back.
+    pub fn frame_is_free_to_be_painted(&self) -> bool {
+        let _entered = self.enter();
+
+        self.presenting.iter().any(|(&context_id, presenting)| {
+            presenting.borrow().pending_present_frame_is_free_to_be_painted()
+                && self.context_is_effectively_visible_inner(context_id)
+        })
+    }
+
     pub fn gpu_work_finished(&self, token: u64, now: MonotonicTime) {
         let _entered = self.enter();
 

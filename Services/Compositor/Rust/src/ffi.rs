@@ -177,6 +177,16 @@ pub extern "C" fn compositor_core_vsync(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn compositor_core_frame_waits_for_frame_in_flight(core: &CompositorCore) -> bool {
+    core.frame_waits_for_frame_in_flight()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn compositor_core_frame_is_free_to_be_painted(core: &CompositorCore) -> bool {
+    core.frame_is_free_to_be_painted()
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn compositor_core_gpu_work_finished(core: &CompositorCore, token: u64, now_nanoseconds: i64) {
     core.gpu_work_finished(token, time(now_nanoseconds));
 }

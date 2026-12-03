@@ -29,6 +29,12 @@ public:
     ID3D12CommandQueue* queue() const;
     u64 adapter_luid() const;
 
+    // Marks the end of the work that the queue has been given so far. Answers nothing where that cannot be done.
+    Optional<u64> mark_end_of_queued_work();
+    // Waits until the GPU has done the work that the queue was given before the mark, for the time given at most.
+    // Answers whether it has.
+    bool wait_for_work_before(u64 mark, u32 timeout_in_milliseconds);
+
 private:
     struct Impl;
 

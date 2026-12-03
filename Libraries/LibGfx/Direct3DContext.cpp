@@ -39,9 +39,21 @@ struct Direct3DContext::Impl {
     {
     }
 
+    ~Impl()
+    {
+        if (mark_reached_event)
+            CloseHandle(mark_reached_event);
+    }
+
     ComPtr<IDXGIAdapter1> adapter;
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
+
+    // A fence that the queue signals at each mark, made when the first mark is.
+    ComPtr<ID3D12Fence> mark_fence;
+    HANDLE mark_reached_event { nullptr };
+    u64 last_mark { 0 };
+    bool marks_are_unavailable { false };
 };
 
 Direct3DContext::Direct3DContext(NonnullOwnPtr<Impl> impl)
@@ -69,6 +81,43 @@ ID3D12CommandQueue* Direct3DContext::queue() const
 u64 Direct3DContext::adapter_luid() const
 {
     return pack_adapter_luid(m_impl->device->GetAdapterLuid());
+}
+
+Optional<u64> Direct3DContext::mark_end_of_queued_work()
+{
+    if (m_impl->marks_are_unavailable)
+        return {};
+    if (!m_impl->mark_fence) {
+        ComPtr<ID3D12Fence> fence;
+        auto event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!event || FAILED(m_impl->device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)))) {
+            if (event)
+                CloseHandle(event);
+            m_impl->marks_are_unavailable = true;
+            return {};
+        }
+        m_impl->mark_fence = move(fence);
+        m_impl->mark_reached_event = event;
+    }
+    auto mark = m_impl->last_mark + 1;
+    if (FAILED(m_impl->queue->Signal(m_impl->mark_fence.Get(), mark)))
+        return {};
+    m_impl->last_mark = mark;
+    return mark;
+}
+
+bool Direct3DContext::wait_for_work_before(u64 mark, u32 timeout_in_milliseconds)
+{
+    if (!m_impl->mark_fence || mark > m_impl->last_mark)
+        return false;
+    if (m_impl->mark_fence->GetCompletedValue() >= mark)
+        return true;
+    if (FAILED(m_impl->mark_fence->SetEventOnCompletion(mark, m_impl->mark_reached_event)))
+        return false;
+    if (WaitForSingleObject(m_impl->mark_reached_event, timeout_in_milliseconds) != WAIT_OBJECT_0)
+        return false;
+    // NB: The event may have been left set by a wait that gave up, for a mark before this one.
+    return m_impl->mark_fence->GetCompletedValue() >= mark;
 }
 
 static ErrorOr<ComPtr<IDXGIAdapter1>> get_hardware_adapter(IDXGIFactory4& factory)

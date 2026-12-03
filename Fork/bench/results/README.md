@@ -9,8 +9,10 @@ other work throughout (91 to 100% CPU), so differences of a few percent between 
 **Two things found on 2 December apply to everything before "Change 5":** the frame rates are those of the page's
 animation frames, which can be far more than the window shows; and from some time on the evening of 1 December
 Windows' own window manager was slow, which caps every frame rate on the PC. Both are explained in
-[Change 5](#change-5-the-page-keeps-to-the-gpu-processs-pace-2-december-2026). The comparisons of changes 1 to 4 are to
-be measured again by frames shown.
+[Change 5](#change-5-the-page-keeps-to-the-gpu-processs-pace-2-december-2026). Changes 1, 3 and 4 were measured again
+by frames shown on 3 December, on a fast desktop: each of their sections ends with that. For change 1 it turned the
+result round in two scenes, which [Change 7](#change-7-waiting-for-the-frame-in-flight-3-december-2026) then put
+right.
 
 ## Baseline, 1 December 2026
 
@@ -90,6 +92,34 @@ pictures at 32 steps, 9 of 60 at 512), but when repeated after these runs it pas
 be finished. So the fault that the fence prevents is intermittent on this PC, and a clean check is evidence that the
 fence works, not proof. What makes it sound is that Direct3D 12 guarantees a queue runs nothing past a `Wait` before
 the fence is reached.
+
+### Measured again by frames shown, 3 December 2026
+
+The table above is the page's frame rate. Measured again by frames shown, on the 200 Hz monitor, with changes 3 to 6
+in the build and the window manager at 200 passes a second: three rounds, each one run of the whole suite with
+`glFinish` and one with the fence (labels `recheck-glfinish-suite-200hz` and `recheck-now-suite-200hz`). The PC was
+at 41 to 80% CPU, and no other window was in front in any run.
+
+| scene | shown, `glFinish` | shown, fence | page's fps, `glFinish` | page's fps, fence |
+|---|---:|---:|---:|---:|
+| pacing | 199.9 | 199.9 | 200.0 | 200.0 |
+| drawcalls | 164.5 | 161.5 | 166.0 | 162.9 |
+| batched | 197.6 | 197.3 | 197.9 | 197.6 |
+| instanced | **64.0** | 30.1 | 63.9 | 82.2 |
+| fillrate | **63.7** | 27.4 | 63.7 | 72.3 |
+| postfx | 64.0 | **199.8** | 63.9 | 200.0 |
+| uploads | 106.0 | **116.8** | 106.4 | 117.4 |
+
+- **`postfx` is shown three times as often with the fence**, 200 times a second against 64, and `uploads` 10% more
+  often.
+- **`glFinish` holds each scene that it has to wait in to 64 frames a second**, `postfx` included, which the GPU can
+  draw 200 times a second. 64 a second is one frame every 15.6 ms, the interval of Windows' default timer tick.
+  Where inside `glFinish` such a wait sits was not traced.
+- **In the two scenes that the GPU limits, the fence let the page draw more and showed less of it.** The page drew
+  82 and 72 frames a second where it drew 64, which is the kind of gain the first table measured, and 30 and 27 of
+  them reached the screen where 64 did. By frames shown the fence was behind in these two scenes.
+  [Change 7](#change-7-waiting-for-the-frame-in-flight-3-december-2026) is the fix, and has the numbers with it.
+- **The three other scenes are level**, within 2%.
 
 ## Change 2, tried and not kept: showing WebGL buffers without a copy, 1 December 2026
 
@@ -193,6 +223,22 @@ page's own process waits for the readback for over a third of its time. The pixe
 page's process and back to the GPU. Upstream has a path that keeps a video frame on the GPU for this, on other
 systems; on Windows it is switched off, with a note that the two GPU devices must be ordered first.
 
+### Measured again by frames shown, 3 December 2026
+
+`uploads` on the 200 Hz monitor with changes 4 to 6 in the build, the window manager at 200 passes a second, three
+rounds of each way in turn (labels `recheck-draw-uploads-200hz` and, for copying, the scene's runs in
+`recheck-now-suite-200hz`). The PC was at 37 to 76% CPU.
+
+| `uploads`, 200 Hz | drawing | copying | |
+|---|---:|---:|---:|
+| frames shown a second | 92.2 | 116.8 | +27% |
+| the page's fps | 92.8 | 117.4 | |
+| the page's script, per frame | 9.9 ms | 7.6 ms | |
+
+This scene shows what it draws either way, so the page's frame rate was the right measure for it, and the gain
+holds: +27% here, +18% then. The two ways did not run quite alike: copying ran as one of the suite's seven scenes,
+and drawing ran as the only scene. The 60 Hz monitor was not measured again.
+
 ## Change 4: the `WEBGL_multi_draw` extension, 1 December 2026
 
 A page that draws many objects with one material can keep them in one batch (in three.js, a `BatchedMesh`). Where
@@ -263,6 +309,32 @@ ran and passed with the rest: 98 tests of the page's side of WebGL, 22 of the GP
 
 One run failed: the first try of `batched` at 20,000 objects reported nothing, while a compile was running on the
 PC. The 39 runs after it all reported, 7 tries and the 32 above.
+
+### Measured again by frames shown, 3 December 2026
+
+`batched` on the 200 Hz monitor with changes 5 and 6 in the build, the window manager at 197 to 200 passes a second,
+three rounds of each way in turn (labels `recheck-nomultidraw-batched-200hz`,
+`recheck-nomultidraw-batched-60000-200hz`, `recheck-now-batched-60000-200hz` and, for 20,000 objects with the
+extension offered, the scene's runs in `recheck-now-suite-200hz`). The PC was at 33 to 88% CPU.
+
+| `batched`, 200 Hz | hidden | offered | |
+|---|---:|---:|---:|
+| 20,000 objects: frames shown a second | 133.5 | 197.3 | +48% |
+| the page's fps | 135.3 | 197.6 | |
+| the page's slowest 1% | 71.5 fps | 98.2 fps | |
+| the page's script, per frame | 6.5 ms | 0.1 ms | |
+| 60,000 objects: frames shown a second | 49.3 | 83.7 | +70% |
+| the page's fps | 49.3 | 83.8 | |
+| the page's slowest 1% | 25.0 fps | 46.5 fps | |
+| the page's script, per frame | 18.5 ms | 0.3 ms | |
+
+- **The gain holds by frames shown**: +70% at 60,000 objects. At 20,000 the scene reaches the monitor's 200 frames a
+  second with the extension, so the +48% there is what the monitor leaves room for, not all that the extension is
+  worth.
+- **The worst frames are no longer worse with the extension.** At 60,000 objects the slowest 1% of frames ran at
+  5 fps with it and 9 fps without. Now they run at 46 fps and 25 fps. That is change 5.
+- **Both columns are far above the first table's** (49 fps hidden, where 29 were): the PC had much less other work on
+  this day, and changes 5 and 6 are in the build. Numbers compare within a table.
 
 ## Change 5: the page keeps to the GPU process's pace, 2 December 2026
 
@@ -358,7 +430,7 @@ What it means for the numbers:
 - **Every result from the evening of 1 December on may be affected**, changes 3 and 4 included, and all results
   before this section are the page's frame rate and not frames shown. They are to be measured again, by frames
   shown, once the desktop is fast. `run-suite.ps1` now records the window manager's pace with every run and says so
-  when it is slow.
+  when it is slow. (Measured again on 3 December: the sections of changes 1, 3 and 4 each end with it.)
 
 ### The desktop made fast again
 
@@ -517,7 +589,8 @@ All seven scenes with their usual loads, the old way and the new in turn, three 
   frame at a time, and the GPU is busy with the frames the page has drawn since. The page draws 72 to 83 frames a
   second and 28 to 30 reach the screen; the rest cost GPU time and are never seen. This is the next thing to fix:
   if a page were not asked for a frame while one of its frames waits to be shown, the GPU's time would go to frames
-  that are shown.
+  that are shown. [Change 7](#change-7-waiting-for-the-frame-in-flight-3-december-2026) fixes it from the other
+  side: the GPU process waits for the frame that is being shown, and every frame the page draws is shown.
 
 ### The 60 Hz monitor
 
@@ -543,3 +616,174 @@ The 41 page tests for WebGL and the 22 unit tests of the GPU process's WebGL cod
 now starts by asking the GPU what has finished, for every page and not only for WebGL, all of the browser's page
 tests were also run with the change and with `LADYBIRD_WEBGL_FRAME_TICKS=timer`: 20869 pass and 142 are skipped
 either way, and none fails.
+
+## Change 7: waiting for the frame in flight, 3 December 2026
+
+Change 6 left the two scenes that the GPU limits showing a third of what the page drew. Measuring change 1 again by
+frames shown said the same from the other side: in those two scenes the old `glFinish` showed 64 frames a second and
+the fence 30. With this change the fence shows every frame the page draws, and more of them than `glFinish` did.
+
+### Why frames went unshown
+
+The GPU process paints a frame of a page only once the GPU has finished the frame before it: one is in flight at a
+time. Where the GPU is the limit, this is what became of the frame before:
+
+1. The fence of change 1 puts that frame behind the page's WebGL drawing on the GPU, so the GPU starts on it at the
+   moment it finishes that drawing.
+2. The GPU process waits for the same fence before it executes the page's next WebGL frame, so it goes on at that
+   same moment. It asks whether the frame before has finished (change 6), and the answer is no: the GPU has just
+   started on it, and is done a fraction of a millisecond later.
+3. Then a whole WebGL frame is executed, 12 to 14 ms in these scenes, before anyone asks again. By then the canvas
+   holds a later picture, and the one that was ready to be painted all that time never is.
+
+With `glFinish` this cannot happen, because it waits until the GPU has nothing left to do.
+
+### The change
+
+Before the GPU process executes a message of WebGL commands, after the steps of change 6:
+
+- **It waits for the frame in flight, if a frame is ready to be painted behind it**: until the GPU has finished the
+  work it was given for that frame, and 100 ms at the longest. The end of that work is marked on the GPU's queue
+  when the frame is submitted (a Direct3D 12 fence that the queue signals), so the wait is for that frame, not for
+  an idle GPU. Where no frame is held back there is nothing to wait for.
+- **It then paints the frame that was held back**, with a frame tick of its own. Change 6 fires a tick here for a
+  refresh time of the display that no tick has fired for. Where the GPU is the limit that tick has usually fired
+  already, while the frame was held back, and painted nothing. So a tick now fires again for a refresh time that
+  no frame was painted for. Refresh times are counted as they pass, a painted frame uses one up, and at most two are
+  kept, so no more frames are painted than the display refreshes.
+
+`LADYBIRD_WEBGL_FRAME_TICKS=nowait` leaves the wait out. (`timer` switches off change 6 and this change.)
+
+### The scenes that the GPU limits
+
+The whole suite on the 200 Hz monitor, four ways in turn, three rounds of one run each, the window manager at 200
+passes a second and the PC at 30 to 71% CPU (labels `ab-wait-timer-suite-200hz`, `ab-wait-nowait-suite-200hz`,
+`ab-wait-wait-suite-200hz`, `ab-wait-glfinish-suite-200hz`). "99% within" is the time within which 99% of the shown
+frames follow the one before.
+
+| `instanced`, 200 Hz | frames shown a second | page's fps | 99% within | page's slowest 1% |
+|---|---:|---:|---:|---:|
+| change 6 off (`timer`) | 14.5 | 83.5 | 73 ms | 54.6 fps |
+| change 6, without the wait (`nowait`) | 30.6 | 82.5 | 37 ms | 55.7 fps |
+| **with the wait: the default** | **78.2** | 78.2 | 25 ms | 40.0 fps |
+| `glFinish` instead of the fence | 64.4 | 64.4 | 17 ms | 54.7 fps |
+
+| `fillrate`, 200 Hz | frames shown a second | page's fps | 99% within | page's slowest 1% |
+|---|---:|---:|---:|---:|
+| change 6 off (`timer`) | 12.9 | 73.4 | 83 ms | 50.8 fps |
+| change 6, without the wait (`nowait`) | 28.5 | 72.5 | 42 ms | 50.1 fps |
+| **with the wait: the default** | **69.2** | 69.2 | 28 ms | 34.8 fps |
+| `glFinish` instead of the fence | 64.6 | 64.5 | 29 ms | 44.1 fps |
+
+- **Every frame the page draws is shown**: 78 and 69 a second where 31 and 28 were, about two and a half times as
+  many, and over five times as many as before change 6.
+- **More than `glFinish` shows**: 21% more in `instanced` and 7% more in `fillrate`.
+- **The page draws 5% fewer frames than without the wait** (78 against 83, and 69 against 72). The GPU now also
+  composes every one of them for the window, where it composed a third.
+- **Frames come less evenly than with `glFinish` in `instanced`.** Half of the page's frames follow the one before
+  within 11 ms, and one in a hundred takes 25 ms or more: with `glFinish` that is 15.5 ms and 18 ms. The page's
+  slowest 1% of frames run at 40 fps against 55. In `fillrate` the two ways are level by the shown frames (28 and
+  29 ms), and `glFinish` varied between its rounds (17, 29 and 31 ms) where the wait did not. Why the wait's frames
+  come in uneven steps was not traced. It is the next thing to look at.
+
+### The other scenes
+
+The same rounds, and `batched` with 60000 objects in three rounds of its own (labels
+`ab-wait-*-batched-60000-200hz`). Frames shown a second:
+
+| scene | without the wait | with the wait | `glFinish` |
+|---|---:|---:|---:|
+| pacing | 200.0 | 199.9 | 200.0 |
+| drawcalls | 163.5 | 160.8 | 164.2 |
+| batched | 197.5 | 196.9 | 198.0 |
+| batched, 60000 objects | 85.8 | 84.0 | 85.4 |
+| postfx | 199.8 | 199.9 | 64.8 |
+| uploads | 114.8 | 112.1 | 101.3 |
+
+In all of these the page's frame rate is within two frames a second of the frames shown.
+
+- **No scene loses more than 3%**, and the three that neither the monitor nor the GPU limits (`drawcalls`,
+  `uploads`, `batched` with 60000 objects) are each about 2% lower with the wait. The rounds spread wider than that:
+  `uploads` showed 101.6, 112.1 and 116.4 with the wait, and 114.8, 118.9 and 111.3 without. So these runs neither
+  show that the wait costs those scenes something nor that it does not.
+
+### The 60 Hz monitor
+
+`instanced` and `fillrate` on the 60 Hz monitor, the same four ways, three rounds (labels `ab-wait-*-gpu-60hz`):
+
+| `instanced`, 60 Hz | frames shown a second | page's fps | 99% within |
+|---|---:|---:|---:|
+| change 6 off (`timer`) | 60.0 | 60.0 | 18 ms |
+| change 6, without the wait (`nowait`) | 30.2 | 80.0 | 37 ms |
+| **with the wait: the default** | **60.0** | 60.0 | 18 ms |
+| `glFinish` instead of the fence | 60.1 | 64.6 | 32 ms |
+
+| `fillrate`, 60 Hz | frames shown a second | page's fps | 99% within |
+|---|---:|---:|---:|
+| change 6 off (`timer`) | 13.1 | 73.2 | 83 ms |
+| change 6, without the wait (`nowait`) | 27.7 | 71.6 | 42 ms |
+| **with the wait: the default** | **60.0** | 60.0 | 18 ms |
+| `glFinish` instead of the fence | 59.9 | 64.3 | 31 ms |
+
+- **With the wait both scenes run at the monitor's 60 frames a second, every frame shown, evenly.** In all six runs
+  the longest gap between two shown frames was under 19 ms.
+- **Without it the page drew more frames than the monitor refreshes**, 72 to 80 a second, and 28 to 30 were shown.
+  A page that is ahead takes its pace from the GPU process's work and not from the display (change 5), which is how
+  it gets past 60.
+- **These are two states, not two points on a scale.** A page that keeps to the display's ticks leaves the GPU time
+  to spare, 12 to 14 ms of work in every 16.7, so nothing is held back and it stays that way. A page that is ahead
+  keeps the GPU busy with frames that are not shown, and stays that way too. `instanced` with change 6 off was in the
+  first state in its three runs, and `fillrate` in the second. With the wait both scenes were in the first in six
+  runs of six. What tips a run into one state or the other was not traced, so that the wait always does is
+  observed here, not proven.
+- **`glFinish` shows 60 too, but unevenly** (99% within 32 ms): the page draws 64 frames for 60 refreshes.
+
+### The other way of showing frames
+
+On a PC where Windows cannot show the browser's textures as they are, frames are copied into swap chains and handed
+over without waiting for the GPU. No frame is in flight there in the sense above, so the wait should never be taken.
+That path was run with a switch put into the build for the purpose and taken out again: two rounds on the 200 Hz
+monitor and one run on the 60 Hz one. Those runs are not kept.
+
+| swap chains | frames shown a second | page's fps | 99% within |
+|---|---:|---:|---:|
+| `instanced`, 200 Hz: change 6 off | 41.3 | 82.4 | 25 ms |
+| without the wait | 80.8 | 80.8 | 13 ms |
+| with the wait | 81.3 | 81.3 | 13 ms |
+| `fillrate`, 200 Hz: change 6 off | 36.3 | 72.5 | 28 ms |
+| without the wait | 71.8 | 71.8 | 15 ms |
+| with the wait | 71.8 | 71.8 | 15 ms |
+| `batched` with 60000 objects, 200 Hz: change 6 off | 42.8 | 87.4 | 45 ms |
+| without the wait | 85.7 | 85.7 | 17 ms |
+| with the wait | 83.2 | 83.3 | 18 ms |
+| `instanced`, 60 Hz, with the wait | 60.0 | 82.2 | 25 ms |
+| `fillrate`, 60 Hz, with the wait | 60.0 | 72.3 | 28 ms |
+
+- **The wait changes nothing there**, as intended: change 6 alone shows every frame the page draws. One thing was
+  put right for that. A frame that waits for nothing but its turn to be handed over is now handed over before the
+  wait, so that it is not taken for a frame in flight.
+- **On the 200 Hz monitor that path showed the two scenes more evenly than the default path does with the wait**:
+  99% of the frames within 13 and 15 ms of the one before, where the default path has 25 and 28 ms. It also showed
+  a few more of them (81 and 72 against 78 and 69), but those were different rounds an hour apart, so the counts do
+  not compare. The evenness differs by two to one, which is more than rounds differ.
+- **On the 60 Hz monitor it was the other way round**: the page drew 72 to 82 frames a second for the 60 that were
+  shown, unevenly, where the default path with the wait has 60 of 60, evenly.
+
+So which way of showing frames suits a page like these depends on the monitor, and on this PC neither was better on
+both. A proper comparison needs the switch kept in the build and rounds that take the two ways in turn. That is
+the next thing to try, together with the uneven steps of `instanced` above: the two may be one question.
+
+### Tests
+
+The 41 page tests for WebGL and the 22 unit tests of the GPU process's WebGL code pass. All of the browser's page
+tests were run with the change: 20869 pass and 142 are skipped, as before it, and none fails.
+
+### What was not measured
+
+- **More than one page.** The wait is on the GPU process's main thread, which works for every page. While it waits
+  for one page's frame, for as long as the GPU needs for it, the others' work waits too. The fence of change 1
+  already waits in the same place, and `glFinish` waited there longer, but two pages at once were not tried.
+- **Other GPUs and other systems.** The wait is for Direct3D only. Elsewhere nothing changes.
+
+These results were measured before the change was committed. Their conditions files name the commit before it,
+`e97394c6beb`.

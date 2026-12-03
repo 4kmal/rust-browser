@@ -27,7 +27,22 @@ thread_local! {
     static D3D11_DEVICE_FOR_COMPOSITION_TEXTURES: OnceCell<Option<ID3D11Device1>> = const { OnceCell::new() };
 }
 
+/// LADYBIRD_COMPOSITION_TEXTURES=off has the window server show no surface as it is, as where DirectComposition has no
+/// composition textures: surfaces are then copied into swap chains. It is there for comparing the two ways.
+fn composition_textures_are_switched_off() -> bool {
+    std::env::var("LADYBIRD_COMPOSITION_TEXTURES").is_ok_and(|value| value == "off")
+}
+
+/// LADYBIRD_COMPOSITION_HAND_OFF=finished has a frame that is copied into swap chains handed off only once the GPU
+/// has finished it, as a frame of composition textures is. It is there for comparing the two moments of handing off.
+pub(super) fn swap_chains_are_handed_off_late() -> bool {
+    std::env::var("LADYBIRD_COMPOSITION_HAND_OFF").is_ok_and(|value| value == "finished")
+}
+
 fn create_d3d11_device_for_composition_textures(adapter: &IDXGIAdapter1) -> Option<ID3D11Device1> {
+    if composition_textures_are_switched_off() {
+        return None;
+    }
     // The device opens the textures that the main thread's Skia context paints, so it is created on the same adapter.
     let feature_levels = [
         D3D_FEATURE_LEVEL_12_1,

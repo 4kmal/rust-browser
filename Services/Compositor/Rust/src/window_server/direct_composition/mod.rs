@@ -235,7 +235,7 @@ impl WindowServer for DirectCompositionWindowServer {
     /// The window server reads a composition texture in no order with the GPU work that drew into it, unlike a swap
     /// chain, which this process copies surfaces into on its own queue.
     fn frame_hand_off(&self) -> FrameHandOff {
-        if self.shared.device_showing_composition_textures.is_some() {
+        if self.shared.device_showing_composition_textures.is_some() || device::swap_chains_are_handed_off_late() {
             FrameHandOff::OnceGpuWorkIsFinished
         } else {
             FrameHandOff::OnceGpuWorkIsScheduled

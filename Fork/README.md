@@ -46,6 +46,7 @@ are in [bench/results/README.md](bench/results/README.md).
 | Pixels of a canvas or an image that becomes a WebGL texture are copied into the layout WebGL wants, where that changes no value, instead of being drawn into it with Skia on the CPU. Rows that need arithmetic (alphas other than none and all, unless they are kept as they are) are still drawn. | `Services/Compositor/BitmapExport.cpp` | `LADYBIRD_WEBGL_UPLOAD_CONVERSION=draw` brings the old behaviour back. |
 | The WebGL extension `WEBGL_multi_draw` is offered, so a page draws a batch of objects (a three.js `BatchedMesh`) with one call that carries a list, instead of a uniform and a draw call per object. | `Libraries/LibWeb/Bindings/Rust/src/web_gl/web_gl_multi_draw.rs`, `Services/Compositor/Rust/src/webgl/custom.rs` | `LADYBIRD_WEBGL_HIDDEN_EXTENSIONS=WEBGL_multi_draw` hides it from pages. The variable takes any extensions' names, separated by commas. |
 | A page keeps to the GPU process's pace. It reuses the memory it shares with the GPU process for WebGL calls as soon as they are executed (a ring), instead of filling it and then waiting for all of it; and it is not asked for another animation frame while two of its WebGL frames wait to be executed. Fewer frames are drawn, and three times as many of them reach the window. | `Libraries/LibWeb/Bindings/Rust/src/web_gl/proxy/recorder.rs`, `Services/WebContent/PageClient.cpp` | `LADYBIRD_WEBGL_FRAMES_AHEAD` takes another number of frames, or `unbounded`. `LADYBIRD_WEBGL_COMMAND_REGION=linear` brings the old use of the memory back. `LADYBIRD_WEBGL_PACING_LOG=1` prints how far ahead each page was. |
+| The GPU process shows each WebGL frame before it executes the next one. A frame tick, the GPU's report that a frame is finished, and the hand-over of a frame to Windows each waited for a turn of the GPU process's event loop, and a page that is a frame ahead keeps those turns away. All three now get their turn before each WebGL frame is executed. Two and a half times as many frames reach the window, and twice as many where the GPU is the limit. | `Services/Compositor/CompositorState.cpp`, `Services/Compositor/VSyncScheduler.cpp` | `LADYBIRD_WEBGL_FRAME_TICKS=timer` brings the old behaviour back. |
 | The log of frames shown (`--stats-log-dir=<folder>`) works on Windows. It stopped the browser at startup. | `Libraries/LibCore/StatsLog.cpp` | |
 
 Tried and not kept, with the reasons in the same file:
@@ -54,8 +55,8 @@ Tried and not kept, with the reasons in the same file:
 |---|---|
 | WebGL buffers shown by Windows as they are, without a copy into a swap chain per frame. No gain where it worked, and the picture froze whenever the GPU was the limit. | `notes/webgl-direct-presentation.patch` |
 
-The switches are environment variables, read when the browser's processes start (those of the first two changes by
-the GPU process, the others by each page's process):
+The switches are environment variables, read when the browser's processes start, so they are set before the browser
+is:
 
 ```powershell
 $env:LADYBIRD_WEBGL_SYNC = 'finish'; .\Fork\run.ps1 https://threejs.org/examples/

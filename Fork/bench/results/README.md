@@ -413,6 +413,8 @@ What changes with a fast desktop, and what does not:
   page should have to make room for, and it is the next change to make: with it fixed, a limit of two lets the page
   and the GPU process work at the same time, which a limit of one does not. Until then the default stays at two,
   and `LADYBIRD_WEBGL_FRAMES_AHEAD=1` shows more.
+  [Change 6](#change-6-the-gpu-process-shows-each-webgl-frame-it-executes-3-december-2026) is that change, and
+  what holds frames back turned out to have one more step than is described here.
 
 ### Tried on the way, and dropped
 
@@ -425,3 +427,119 @@ frames a second (labels `ab-quiet-*`). Their results are kept under `ab-region-*
 One thing had to be right for the limit to hold at all: where a page's style and layout are computed while its frame
 is under way, the page asks for its next frame before it hands over the current one. The count of waiting frames is
 therefore looked at again when that frame is done.
+
+## Change 6: the GPU process shows each WebGL frame it executes, 3 December 2026
+
+Change 5 ended with most executed frames not being shown. This change is the fix: on the scene measured there, the
+GPU process now hands Windows every frame it executes.
+
+### What held frames back
+
+A frame of a page reaches Windows in steps, and in the GPU process each step waits for its own turn of the event
+loop:
+
+1. A frame tick, which is a timer on the display's refresh times, paints the page with the newest picture of its
+   canvas and gives the work to the GPU.
+2. A timer that runs every millisecond asks the GPU whether that work has finished.
+3. On the turn after, the browser's own compositing code is told, and hands the frame to Windows. (Where Windows
+   cannot show the browser's textures as they are, the frame is handed over sooner, on the turn after step 1.)
+4. Only then may the next tick paint another frame.
+
+Every message of a page that is waiting is handled in one turn. A page that is a frame ahead always has messages
+waiting, and each WebGL frame is one: so a whole frame, 11 ms of work in the scene below, is executed between any
+two of those steps. By the time a frame's turn comes, the canvas already holds a later one.
+
+The first attempt moved only the tick, and changed nothing: 33 frames shown, as before. Counters put into the GPU
+process for one run said why. In a second it executed about 88 frames and fired about 88 ticks, and 33 of the
+ticks painted a frame. The others found the frame before them still waiting for steps 2 and 3. (This PC shows
+textures as they are, so its frames wait for the GPU. The first attempt had assumed the other way.)
+
+### The change
+
+Before the GPU process executes a message of WebGL commands, it now does three things that otherwise wait for a
+turn:
+
+- it asks the GPU what has finished, and hands those frames to Windows;
+- it fires a frame tick that was asked for, if one of the display's refresh times has gone by unused since the last
+  tick;
+- it hands over the frames that only waited for a turn (the other way of showing them).
+
+Every frame tick also asks the GPU what has finished before it does anything else, so that a tick is not lost to a
+frame that is done but not yet reported.
+
+No more ticks fire than the display has refresh times, so nothing is painted that the screen could not show. A page
+that is not ahead of the GPU process is treated as before: its ticks come from the timer.
+
+`LADYBIRD_WEBGL_FRAME_TICKS=timer` brings the old behaviour back.
+
+### The scene of change 5
+
+`batched` with 60000 objects, on the 200 Hz monitor, three rounds of one run each in turn, the window manager at
+200 passes a second throughout (labels `ab-ticks-*-batched-60000-200hz`). "Old" and "new" are this change off and
+on; the number of frames is how far ahead change 5 lets the page get.
+
+| | frames shown a second | 99% of shown frames within | page's fps | page's slowest 1% | executed a second |
+|---|---:|---:|---:|---:|---:|
+| old, 2 frames: before this change | 32.1 | 47 ms | 86.4 | 47.0 fps | 86.9 |
+| **new, 2 frames: the default** | **81.9** | **23 ms** | 81.9 | 45.9 fps | 81.3 |
+| old, 1 frame | 45.4 | 41 ms | 79.9 | 37.4 fps | 80.6 |
+| new, 1 frame | 75.9 | 29 ms | 77.2 | 35.6 fps | 76.6 |
+| new, 3 frames | 80.6 | 23 ms | 80.6 | 43.2 fps | 80.5 |
+
+- **Every executed frame is shown**: 81.9 a second where 32.1 were, two and a half times as many.
+- **The page draws 5% fewer** (81.9 against 86.4), because painting and handing over 50 more frames a second is
+  work on the same thread that executes the page's WebGL calls.
+- **Two frames ahead stays the default.** Change 5 left open whether one would be better, since one showed more
+  while frames were held back. With that fixed, two shows the most.
+
+The PC had far less other work on this day than on the days before, which is why this scene runs at 86 frames a
+second here and ran at 62 in the tables of change 5. Numbers compare within a table, not across them.
+
+### Every scene
+
+All seven scenes with their usual loads, the old way and the new in turn, three rounds (labels
+`ab-ticks-timer-suite-200hz` and `ab-ticks-shown-suite-200hz`):
+
+| scene | shown, old | shown, new | page's fps, old | page's fps, new |
+|---|---:|---:|---:|---:|
+| pacing | 199.9 | 199.9 | 200.0 | 200.0 |
+| drawcalls | 156.1 | 157.4 | 159.9 | 158.5 |
+| batched | 93.7 | **197.8** | 198.9 | 198.5 |
+| instanced | 14.7 | **30.4** | 83.0 | 82.1 |
+| fillrate | 12.7 | **27.9** | 73.2 | 72.4 |
+| postfx | 199.5 | 199.7 | 200.0 | 200.0 |
+| uploads | 109.7 | 112.3 | 112.2 | 112.8 |
+
+- **Nothing is slower.** The four scenes that already showed what they drew are within a percent or two.
+- **`batched` with its usual load is shown at the monitor's rate**: 198 a second where 94 were.
+- **`instanced` and `fillrate` show twice as many frames, and still only a third of what the page draws.** These
+  are the two scenes the GPU limits. Their frames wait for the GPU to finish before Windows may read them, one
+  frame at a time, and the GPU is busy with the frames the page has drawn since. The page draws 72 to 83 frames a
+  second and 28 to 30 reach the screen; the rest cost GPU time and are never seen. This is the next thing to fix:
+  if a page were not asked for a frame while one of its frames waits to be shown, the GPU's time would go to frames
+  that are shown.
+
+### The 60 Hz monitor
+
+`batched` with 60000 objects on the 60 Hz monitor, three rounds (labels `ab-ticks-*-batched-60000-60hz`):
+
+| | frames shown a second | 99% of shown frames within | page's fps |
+|---|---:|---:|---:|
+| old | 32.1 | 55 ms | 59.8 |
+| new | **59.7** | **27 ms** | 60.0 |
+
+The page was already kept to the monitor's 60 frames a second, and every other one was shown. Now all are, and no
+more than the monitor refreshes.
+
+### The other way of showing frames
+
+On a PC where Windows cannot show the browser's textures as they are, frames are copied into swap chains and handed
+over without waiting for the GPU. That path was tried with a switch put in for the purpose and taken out again: two
+rounds of the scene of change 5 showed 41.8 frames a second the old way and 82.3 the new. Those runs are not kept.
+
+### Tests
+
+The 41 page tests for WebGL and the 22 unit tests of the GPU process's WebGL code pass. Because every frame tick
+now starts by asking the GPU what has finished, for every page and not only for WebGL, all of the browser's page
+tests were also run with the change and with `LADYBIRD_WEBGL_FRAME_TICKS=timer`: 20869 pass and 142 are skipped
+either way, and none fails.

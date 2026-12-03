@@ -58,9 +58,12 @@ folder of its own, next to any Chrome that is already open, and leaves that one 
 - **A scene must run below the monitor's refresh rate to show an improvement.** If a scene already reaches the
   refresh rate, raise its load with `n=` (see the comment at the top of each scene) until it does not.
 - **Run each label at least three times.** The summary shows the median of the runs.
-- **Look at "shown fps" first.** A scene reports the rate of its page's animation frames ("avg fps"). That can be far
-  more than reaches the window: see [Three frame rates](#three-frame-rates). For the browser built here, the summary
-  also has the frames that its GPU process handed to Windows to show while the scene was measured.
+- **Look at "on screen fps" first, and run with `-OnScreen` to get it.** A scene reports the rate of its page's
+  animation frames ("avg fps"). That can be far more than reaches the window, and what reaches the window can be more
+  than reaches the monitor: see [Four frame rates](#four-frame-rates). With `-OnScreen` the summary has how often the
+  monitor's picture changed while the scene was measured, which is counted past the browser and so means the same
+  for Chrome. For the browser built here, it also has the frames that its GPU process handed to Windows ("shown
+  fps").
 - **Check the desktop before blaming the browser.** Every window reaches the screen through Windows' window manager,
   and nothing can show more frames a second than it makes passes:
 
@@ -166,16 +169,49 @@ another. Stalls at even distances have one cause that repeats:
 python Fork\bench\stalls.py stalls
 ```
 
-## Three frame rates
+## Four frame rates
 
-A WebGL frame passes three places, and each has a rate of its own:
+A WebGL frame passes four places, and each has a rate of its own:
 
 1. **The page draws it.** This is the rate of the page's animation frames, which a scene reports as "avg fps".
 2. **The GPU process executes it.** The page only records its WebGL calls and hands them over. Where the page is the
    faster of the two, it reports a rate that nothing behind it keeps up with.
 3. **The GPU process hands it to Windows to show in the window.** This can be a fraction of the other two.
+4. **Windows' window manager puts it on the monitor.** It makes a new picture at most once per refresh of the fastest
+   monitor, from the newest frame it has. Two frames handed over within one refresh make one picture, and a frame
+   handed over while the GPU is busy waits for the GPU.
 
-Windows' window manager then puts on screen at most one of those per pass it makes (see `window-manager.py` above).
+The fourth is "on screen fps" in the summary, and the only one that somebody looking at the monitor sees. It comes
+from `on-screen.py`, which `run-suite.ps1 -OnScreen` runs next to the browser:
+
+```powershell
+python Fork\bench\on-screen.py DISPLAY2
+```
+
+Windows tells a program that asks each time it has made a new picture for a monitor, with the time and the area
+that changed (the interface is Desktop Duplication, which screen recorders use). The tool reads only those: it never
+copies or looks at the picture. `collect.py` counts the changes of a tenth of the monitor or more that fall into the
+time a scene was measured. Five things to know when reading it:
+
+- **Use the fastest monitor, with no other window on it, not even behind the browser's.** The window manager makes
+  pictures at the pace of the fastest monitor, so for a slower one it makes more than that monitor refreshes: Chrome
+  counted 169 a second on the 60 Hz monitor here. And every window counts. With the browser's window on top of other
+  programs' windows, 76 to 82 pictures a second were counted for 60 frames handed over, some of them changing an area
+  that was not the page's.
+- Where the GPU is kept busy, or the tool gets its turn late, Windows tells of two or more pictures at once. All are
+  counted, but only one has a time and an area, so "on screen 99% ms" is then longer than the true time between
+  pictures, and the others may have been small changes of something else, such as the taskbar. A result has their
+  number as `screenUntimed`: the true count lies between the count without them and the count, which the summary
+  has as "on screen fps, at least" and "on screen fps".
+- **A count above the frames handed over means the run was disturbed.** In one round of three, with the PC busy, every
+  browser counted 20 to 60% more pictures than its page drew, most of them without a time. What Windows counts
+  there is not known. Leave such a run out, or read its count as the range that `screenUntimed` gives.
+- It counts pictures and does not know what is in them. A browser that showed the same frame twice would count
+  twice; none of the browsers measured here does.
+- Asking Windows for this costs the window manager a little GPU time per picture, the same for every browser.
+
+A result without the count means that the tool wrote no log for the run. `run-suite.ps1` says when the tool stopped by
+itself, and keeps what it printed in `results\logs\stats\<label>\screen-errors.log`.
 
 The third is "shown fps" in the summary. It comes from a log that upstream's browser writes when started with
 `--stats-log-dir=<folder>`: one line for every frame its GPU process shows. `run-suite.ps1` turns the log on (in
@@ -203,6 +239,8 @@ python Fork\bench\drawn.py drawn
 
 | Number | Meaning |
 |---|---|
+| On screen fps | Pictures that Windows' window manager made for the monitor per second, over the measured period (with `-OnScreen`) |
+| On screen 99% ms | Time between those pictures: near-worst |
 | Shown fps | Frames that the GPU process handed to Windows to show in the window per second, over the measured period |
 | Shown 99% ms | Time between those frames: near-worst |
 | Average fps | The page's animation frames per second over the measured period |
@@ -225,6 +263,7 @@ python Fork\bench\drawn.py drawn
 | `stalls.py` | Lists the long frames of runs that recorded the time of every frame |
 | `drawn.py` | Shows how many WebGL frames the GPU process executed, and how far ahead of it the page was |
 | `window-manager.py` | Times the passes of Windows' window manager, the most frames a second that anything can show |
+| `on-screen.py` | Counts how often the picture on one monitor changes, without looking at the picture |
 | `results/` | Recorded results; see [results/README.md](results/README.md) |
 | `harness.js` | Shared timing, statistics and reporting |
 | `scenes/` | The scenes |

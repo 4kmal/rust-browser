@@ -20,7 +20,9 @@
 #
 # A scene reports the rate of its page's animation frames. The browser is started with a log of its own
 # (--stats-log-dir, in results\logs\stats\<label>) that has every frame its GPU process hands to Windows to show in
-# the window, and collect.py adds how many there were while the scene was measured to the scene's result.
+# the window, and collect.py adds how many there were while the scene was measured to the scene's result. With
+# -OnScreen it also adds how often the monitor's picture changed meanwhile, which is counted past the browser and so
+# means the same for Chrome, and for every way this browser has of handing its frames to Windows.
 
 param(
     [Parameter(Mandatory = $true)] [string] $Label,
@@ -34,6 +36,9 @@ param(
     [string[]] $BrowserArgs = @(),
     # Environment variables for the browser, such as 'LADYBIRD_WEBGL_SYNC=finish'. They are recorded with the run.
     [string[]] $Environment = @(),
+    # Also count how often the monitor's picture changes while each scene is measured (see on-screen.py). The
+    # monitor should show nothing but the browser's window, as every window on it counts.
+    [switch] $OnScreen,
     # Keep what the browser prints in results\logs\<label>-run<N>.log (not for -ChromeExe).
     [switch] $KeepLog,
     [string] $ChromeExe = '',
@@ -177,57 +182,75 @@ for ($run = 1; $run -le $Runs; ++$run) {
         Write-Host "== NOTE: The window manager is slow, so the screen shows about $windowManagerPace frames a second at most, whatever the browser does."
     }
 
-    if ($useChrome) {
-        # A profile folder of its own makes this a separate Chrome, instead of a new window of one already running.
-        # Chrome stops drawing a window that another window covers; the two switches after --new-window keep it
-        # drawing, so that a run survives someone using the PC meanwhile.
-        $launchArgs = @("--user-data-dir=$ProfilePath", '--no-first-run', '--no-default-browser-check', '--new-window',
-            '--disable-features=CalculateNativeWinOcclusion', '--disable-backgrounding-occluded-windows') + @($BrowserArgs) + @($url)
-        $process = Start-Process -FilePath $ChromeExe -ArgumentList $launchArgs -PassThru
-    } else {
-        # NB: Only this run's log, so that collect.py takes the frames of this start of the browser.
+    # With -OnScreen, on-screen.py logs every change of the monitor's picture for as long as the browser runs, and
+    # collect.py adds how many there were while a scene was measured to the scene's result.
+    $recorder = $null
+    if ($OnScreen) {
         New-Item -ItemType Directory -Force $statsDirectory | Out-Null
-        Get-ChildItem $statsDirectory -Filter '*.jsonl' | Remove-Item -Confirm:$false
-        $launchArgs = @("--stats-log-dir=$statsDirectory") + @($BrowserArgs) + @($url)
-        $logFile = ''
-        if ($KeepLog) {
-            $logFile = Join-Path $results "logs\$Label-run$run.log"
-            New-Item -ItemType Directory -Force (Split-Path -Parent $logFile) | Out-Null
-        }
-        # The browser inherits this script's environment, so the variables are set here just while it starts.
-        $previous = @{}
-        foreach ($pair in $Environment) {
-            $name, $value = $pair -split '=', 2
-            $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
-            [Environment]::SetEnvironmentVariable($name, $value, 'Process')
-        }
-        try {
-            $process = & (Join-Path $root 'Fork\run.ps1') -ProfilePath $ProfilePath -PassThru -ErrorLog $logFile @launchArgs
-        } finally {
-            foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }
-        }
+        $screenLog = Join-Path $statsDirectory 'screen.log'
+        if (Test-Path $screenLog) { Remove-Item $screenLog -Confirm:$false }
+        $recorderErrors = Join-Path $statsDirectory 'screen-errors.log'
+        $recorder = Start-Process -FilePath python -ArgumentList @((Join-Path $PSScriptRoot 'on-screen.py'), $screen.DeviceName, $screenLog, '--log') -PassThru -WindowStyle Hidden -RedirectStandardError $recorderErrors
     }
+    $recorderStopped = $false
 
-    $deadline = (Get-Date).AddSeconds(60)
-    while ($process.MainWindowHandle -eq [IntPtr]::Zero -and -not $process.HasExited -and (Get-Date) -lt $deadline) {
-        Start-Sleep -Milliseconds 250
-        $process.Refresh()
-    }
-    if ($process.HasExited) { throw "The browser exited straight away with code $($process.ExitCode)." }
-    if ($process.MainWindowHandle -eq [IntPtr]::Zero) { throw 'The browser did not open a window within a minute.' }
+    try {
+        if ($useChrome) {
+            # A profile folder of its own makes this a separate Chrome, instead of a new window of one already running.
+            # Chrome stops drawing a window that another window covers; the two switches after --new-window keep it
+            # drawing, so that a run survives someone using the PC meanwhile.
+            $launchArgs = @("--user-data-dir=$ProfilePath", '--no-first-run', '--no-default-browser-check', '--new-window',
+                '--disable-features=CalculateNativeWinOcclusion', '--disable-backgrounding-occluded-windows') + @($BrowserArgs) + @($url)
+            $process = Start-Process -FilePath $ChromeExe -ArgumentList $launchArgs -PassThru
+        } else {
+            # NB: Only this run's log, so that collect.py takes the frames of this start of the browser.
+            New-Item -ItemType Directory -Force $statsDirectory | Out-Null
+            Get-ChildItem $statsDirectory -Filter '*.jsonl' | Remove-Item -Confirm:$false
+            $launchArgs = @("--stats-log-dir=$statsDirectory") + @($BrowserArgs) + @($url)
+            $logFile = ''
+            if ($KeepLog) {
+                $logFile = Join-Path $results "logs\$Label-run$run.log"
+                New-Item -ItemType Directory -Force (Split-Path -Parent $logFile) | Out-Null
+            }
+            # The browser inherits this script's environment, so the variables are set here just while it starts.
+            $previous = @{}
+            foreach ($pair in $Environment) {
+                $name, $value = $pair -split '=', 2
+                $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+                [Environment]::SetEnvironmentVariable($name, $value, 'Process')
+            }
+            try {
+                $process = & (Join-Path $root 'Fork\run.ps1') -ProfilePath $ProfilePath -PassThru -ErrorLog $logFile @launchArgs
+            } finally {
+                foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }
+            }
+        }
 
-    $window = $process.MainWindowHandle
-    $area = $screen.WorkingArea
-    [LadybirdBenchWindow]::ShowWindow($window, 9) | Out-Null    # restore, so that it can be moved
-    [LadybirdBenchWindow]::SetWindowPos($window, [IntPtr]::Zero, $area.X + 40, $area.Y + 40, 1280, 800, 0x0004) | Out-Null
-    [LadybirdBenchWindow]::ShowWindow($window, 3) | Out-Null    # maximize on that monitor
-    [LadybirdBenchWindow]::SetForegroundWindow($window) | Out-Null
+        $deadline = (Get-Date).AddSeconds(60)
+        while ($process.MainWindowHandle -eq [IntPtr]::Zero -and -not $process.HasExited -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 250
+            $process.Refresh()
+        }
+        if ($process.HasExited) { throw "The browser exited straight away with code $($process.ExitCode)." }
+        if ($process.MainWindowHandle -eq [IntPtr]::Zero) { throw 'The browser did not open a window within a minute.' }
 
-    $deadline = (Get-Date).AddSeconds($timeoutSeconds)
-    $lostFront = $false
-    while ((Get-LineCount $resultFile) -lt ($before + $Scenes.Count) -and -not $process.HasExited -and (Get-Date) -lt $deadline) {
-        Start-Sleep -Seconds 2
-        if ([LadybirdBenchWindow]::GetForegroundWindow() -ne $window) { $lostFront = $true }
+        $window = $process.MainWindowHandle
+        $area = $screen.WorkingArea
+        [LadybirdBenchWindow]::ShowWindow($window, 9) | Out-Null    # restore, so that it can be moved
+        [LadybirdBenchWindow]::SetWindowPos($window, [IntPtr]::Zero, $area.X + 40, $area.Y + 40, 1280, 800, 0x0004) | Out-Null
+        [LadybirdBenchWindow]::ShowWindow($window, 3) | Out-Null    # maximize on that monitor
+        [LadybirdBenchWindow]::SetForegroundWindow($window) | Out-Null
+
+        $deadline = (Get-Date).AddSeconds($timeoutSeconds)
+        $lostFront = $false
+        while ((Get-LineCount $resultFile) -lt ($before + $Scenes.Count) -and -not $process.HasExited -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 2
+            if ([LadybirdBenchWindow]::GetForegroundWindow() -ne $window) { $lostFront = $true }
+        }
+    } finally {
+        # A recorder that stopped by itself counted nothing from then on, and the results lack the count or have it low.
+        if ($recorder -and $recorder.HasExited) { $recorderStopped = $true }
+        if ($recorder -and -not $recorder.HasExited) { Stop-Process -Id $recorder.Id -Force -ErrorAction SilentlyContinue }
     }
     $received = (Get-LineCount $resultFile) - $before
     $loadAfter = Get-CpuLoad
@@ -257,12 +280,14 @@ for ($run = 1; $run -le $Runs; ++$run) {
         scenesExpected = $Scenes.Count; scenesReceived = $received
         anotherWindowWasInFront = $lostFront; browserExitedEarly = $crashed
         browserArgs = @($BrowserArgs); environment = @($Environment); loads = @($Loads); seconds = $Seconds; warmup = $Warmup
+        onScreen = [bool] $OnScreen; onScreenRecorderStopped = $recorderStopped
     }
     [System.IO.File]::AppendAllText($conditionsFile, (($conditions | ConvertTo-Json -Compress) + "`n"), $noBom)
 
     $note = ''
     if ($crashed) { $note += '  THE BROWSER EXITED DURING THE RUN.' }
     if ($lostFront) { $note += '  Another window was in front at some point.' }
+    if ($recorderStopped) { $note += "  on-screen.py stopped by itself, so the count on screen is missing or low: see $recorderErrors." }
     Write-Host "== Run ${run}: $received of $($Scenes.Count) scenes reported (PC at $loadAfter% CPU).$note"
 }
 

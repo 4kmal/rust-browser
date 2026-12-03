@@ -12,6 +12,12 @@ while the scene was measured, and the time between two of them. Windows' window 
 them per pass it makes (see window-manager.py). The other numbers are the page's own, of its animation frames, which
 a page can be given faster than they are shown. Results from before 2 December 2026, and Chrome's, have only the
 page's numbers.
+
+"on screen fps" and "on screen 99% ms" are how often the monitor's picture changed meanwhile, and the time between
+two changes, for runs made with run-suite.ps1 -OnScreen (see on-screen.py). That is counted past the browser, so it
+is the one number that means the same for every browser and for every way of handing frames to Windows. Where
+Windows told of several pictures at once, only one of them is known to be the scene's: "on screen fps, at least" is
+the count without the others, and the true count lies between the two.
 """
 
 import json
@@ -26,6 +32,11 @@ SCENES = ["pacing", "drawcalls", "batched", "instanced", "fillrate", "postfx", "
 SHOWN_COLUMNS = [
     ("shownFps", "shown fps"),
     ("shownP99Ms", "shown 99% ms"),
+]
+SCREEN_COLUMNS = [
+    ("screenFpsAtLeast", "on screen fps, at least"),
+    ("screenFps", "on screen fps"),
+    ("screenP99Ms", "on screen 99% ms"),
 ]
 COLUMNS = [
     ("avgFps", "avg fps"),
@@ -47,6 +58,11 @@ def load(label: str) -> dict[str, list[dict]]:
             result = json.loads(line)
             if result.get("hiddenDuringRun"):
                 continue
+            try:
+                measured_seconds = result["frames"] / result["avgFps"]
+                result["screenFpsAtLeast"] = result["screenFps"] - result["screenUntimed"] / measured_seconds
+            except (KeyError, TypeError, ZeroDivisionError):
+                pass
             by_scene[result.get("scene", "?")].append(result)
     return by_scene
 
@@ -69,9 +85,14 @@ def main() -> int:
     scenes = [scene for scene in SCENES if any(scene in data[label] for label in labels)]
     scenes += sorted({scene for label in labels for scene in data[label]} - set(SCENES))
 
+    def any_run_has(key):
+        return any(key in run for label in labels for runs in data[label].values() for run in runs)
+
     columns = COLUMNS
-    if any("shownFps" in run for label in labels for runs in data[label].values() for run in runs):
-        columns = SHOWN_COLUMNS + COLUMNS
+    if any_run_has("shownFps"):
+        columns = SHOWN_COLUMNS + columns
+    if any_run_has("screenFps"):
+        columns = SCREEN_COLUMNS + columns
     header = ["scene", "label", "runs"] + [title for _, title in columns] + ["canvas", "idle tick Hz"]
     print("| " + " | ".join(header) + " |")
     print("|" + "|".join(["---", "---"] + ["---:"] * (len(header) - 2)) + "|")

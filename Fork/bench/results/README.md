@@ -14,6 +14,12 @@ by frames shown on 3 December, on a fast desktop: each of their sections ends wi
 result round in two scenes, which [Change 7](#change-7-waiting-for-the-frame-in-flight-3-december-2026) then put
 right.
 
+**A third thing, found on 4 December, applies to changes 5 to 7:** "frames shown" counts the frames that the browser
+hands to Windows, and Windows does not put every one of them on the monitor. Counted on the monitor, change 7 showed
+about 45 pictures a second in the two scenes that the GPU limits, not the 78 and 69 its section gives.
+[Change 8](#change-8-a-frame-waits-for-the-webgl-drawing-it-shows-4-december-2026) has the count, the reason, and
+what was done.
+
 ## Baseline, 1 December 2026
 
 Upstream `6f8a31e5187` with no change to the browser's code (fork commit `3a9fb8ba1fa`), three runs each.
@@ -623,6 +629,13 @@ Change 6 left the two scenes that the GPU limits showing a third of what the pag
 frames shown said the same from the other side: in those two scenes the old `glFinish` showed 64 frames a second and
 the fence 30. With this change the fence shows every frame the page draws, and more of them than `glFinish` did.
 
+> **Corrected on 4 December.** "Shown" in this section means handed to Windows. With this change the frames of the
+> two GPU-limited scenes were handed over in pairs, a millisecond or two apart and then nothing for 25 ms, and the
+> monitor showed about one picture for each pair: about 45 a second, counted on the monitor, where this section says
+> 78 and 69. So "every frame the page draws is shown" and "more than `glFinish` shows" below do not hold for what
+> reaches the monitor. The uneven steps that this section leaves untraced were those pairs.
+> [Change 8](#change-8-a-frame-waits-for-the-webgl-drawing-it-shows-4-december-2026) has the count and the cause.
+
 ### Why frames went unshown
 
 The GPU process paints a frame of a page only once the GPU has finished the frame before it: one is in flight at a
@@ -787,3 +800,254 @@ tests were run with the change: 20869 pass and 142 are skipped, as before it, an
 
 These results were measured before the change was committed. Their conditions files name the commit before it,
 `e97394c6beb`.
+
+## Change 8: a frame waits for the WebGL drawing it shows, 4 December 2026
+
+Change 7 ended with a question: is the other way of handing frames to Windows, swap chains, the better one for these
+pages? Answering it needed a count of what reaches the monitor, and that count showed three things: change 7 put far
+fewer pictures on the monitor than it handed over, the fence of change 1 had let frames be handed over before the GPU
+had drawn them, and swap chains do put more pictures on the monitor where the GPU is the limit.
+
+### Counting pictures on the monitor
+
+`on-screen.py` asks Windows each time its window manager has made a new picture for one monitor, and `collect.py`
+counts those that change a tenth of the monitor or more while a scene is measured ("on screen fps"; how it works and
+what to watch for is in [the benchmark's README](../README.md#four-frame-rates)). Only the times and the changed
+areas are read, never the picture. All counts below are from the 200 Hz monitor, which had no other window on it.
+
+### What reached the monitor before this change
+
+Five ways of handing frames over and Chrome, in turn, three rounds of one run each on the 200 Hz monitor (labels
+`paths-*-200hz`, measured on the build before this change, with the wait described under "The change" already in
+it). In the second round every browser counted more pictures than its page drew (see the benchmark's README), so the
+tables have the first and the third.
+
+| `instanced`, 200 Hz | on screen, a second | handed over | page's fps |
+|---|---:|---:|---:|
+| change 7 as it was (`paths-textures-before`) | 48, 45 | 72, 70 | 72, 70 |
+| with the wait before a WebGL frame goes to the GPU (`paths-textures`) | 50, 48 | 72, 70 | 72, 70 |
+| swap chains, change 7 as it was (`paths-swapchains-before`) | 74, 73 | 72, 73 | 72, 73 |
+| swap chains, with that wait (`paths-swapchains`) | 70, 75 | 76, 71 | 76, 71 |
+| `glFinish` instead of the fence (`paths-glfinish`) | 50, 61 | 59, 64 | 59, 64 |
+| Chrome (`paths-chrome`) | 70, 70 | | 68, 73 |
+
+| `fillrate`, 200 Hz | on screen, a second | handed over | page's fps |
+|---|---:|---:|---:|
+| change 7 as it was | 43, 44 | 65, 64 | 65, 64 |
+| with the wait before a WebGL frame goes to the GPU | 45, 42 | 64, 64 | 64, 64 |
+| swap chains, change 7 as it was | 63, 70 | 65, 66 | 65, 66 |
+| swap chains, with that wait | 58, 64 | 68, 64 | 68, 64 |
+| `glFinish` instead of the fence | 43, 52 | 48, 56 | 48, 56 |
+| Chrome | 65, 69 | | 62, 67 |
+
+- **Change 7 put about 45 pictures a second on the monitor**, two thirds of the 64 to 72 frames it handed over. Its
+  section says every frame was shown. That was the count of frames handed over.
+- **Swap chains put up what they hand over**, 58 to 75 a second, which is what Chrome puts up.
+- **`glFinish` puts up most of what it hands over** (85 to 95%), but hands over fewer.
+
+In the scenes that the GPU does not limit, the ways do not differ by more than their rounds do. `pacing` hands over
+200 frames a second every way, and 132 to 195 pictures were counted, with no way ahead of another. Chrome drew 145
+to 179 frames a second there and put up nearly all of them. That loss is a different one, taken up under "What
+this leaves".
+
+### Why frames were handed over in pairs
+
+Each event of the GPU process was logged with its time for one run, next to the pictures on the monitor. Where the
+GPU is the limit, change 7 handed two frames over 2 ms apart, then none for 20 to 25 ms, and the monitor showed one
+picture for the two. This is how:
+
+1. Where Windows shows the browser's textures as they are (the default on this PC), a frame that changes nothing
+   but a WebGL canvas gives the GPU no work of its own: the canvas is one of those textures.
+2. The fence of change 1 holds the queue of the device that paints pages until the page's WebGL frame is drawn. A
+   frame with no work on that queue is not held by it. It counted as finished the moment it was submitted, and was
+   handed to Windows while the GPU still had 14 ms of drawing to do on the canvas it shows. Before change 1,
+   `glFinish` had waited for that drawing.
+3. Every other frame was caught by the wait of change 7, which waits for the queue itself, and was handed over
+   when its canvas was drawn. The frame after it then went out at once, by 2.
+
+So half of the frames reached Windows before their picture was drawn. Whether a half-drawn picture was ever on the
+monitor was not checked: nothing here looks at the picture. Nothing promises that Windows waits for the drawing.
+
+### The change
+
+- **A frame that is submitted while the queue is held back by a page's WebGL drawing has finished once the queue is
+  past that frame**, whether or not the frame gave the queue work. The queue is marked behind each fence it is told
+  to wait for, and behind each frame (the Direct3D 12 fence of change 7).
+  `LADYBIRD_WEBGL_FRAME_FINISH=early` brings the old moment back.
+- **The frame in flight is finished and handed over before a page's next WebGL frame is given to the GPU.** The GPU
+  takes up what waits on that queue only once it has nothing before it, so a WebGL frame given to it meanwhile is
+  drawn first, and the frame in flight is finished a whole WebGL frame late. The GPU has the WebGL frame before to
+  draw in that time, but it idles from the end of that until the next one reaches it, which costs frames where they
+  are short (see "The scenes that the GPU does not limit"). `LADYBIRD_WEBGL_FRAME_TICKS=drawingfirst` leaves this
+  wait out.
+- **Two switches for comparing the ways of showing frames**, both kept in the build:
+  `LADYBIRD_COMPOSITION_TEXTURES=off` has frames copied into swap chains, as on a PC where Windows cannot show the
+  browser's textures as they are, and `LADYBIRD_COMPOSITION_HAND_OFF=finished` has those swap chains handed over
+  only once the GPU has finished the frame.
+
+### What reaches the monitor with this change
+
+Six ways and Chrome, in turn, on the 200 Hz monitor (labels `paths2-*-200hz`): three rounds of one run each, then
+two more of the default, swap chains and Chrome. All ran on the build with this change, the older ways through the
+switches above. The PC was in use meanwhile: before the runs it was at 50 to 99% CPU, and the window manager made
+169 to 197 passes a second. In 11 of the 48 runs another window had the keyboard at some point. Their numbers lie
+among the others'.
+
+Where Windows told of several pictures at once, only one of them is known to be the page's. The count is then a
+range: without the others, and with them.
+
+| `instanced`, 200 Hz | on screen, a second | handed over | 99% of hand-overs within | page's 1% low |
+|---|---:|---:|---:|---:|
+| the default before this change (`paths2-textures-early-finish`) | 46-47, 45-47, 46-52 | 66, 68, 68 | 30, 28, 29 ms | 47, 49, 50 |
+| **the default with this change (`paths2-textures`)** | 50, 50-51, 52-53, 55-57, 53-60 | 65, 68, 66, 70, 63 | 18, 17, 18, 16, 19 ms | 51, 57, 52, 56, 49 |
+| this change without the wait before a WebGL frame goes to the GPU (`paths2-textures-drawingfirst`) | 42-46, 44-47, 51-53 | 67, 67, 66 | 29, 29, 30 ms | 34, 33, 34 |
+| swap chains before this change (`paths2-swapchains-early-finish`) | 66, 67-68, 65-75 | 66, 67, 65 | 17, 16, 18 ms | 56, 57, 52 |
+| swap chains (`paths2-swapchains`) | 66, 68, 64, 62-63, 64-68 | 66, 68, 64, 66, 65 | 17, 16, 18, 20, 18 ms | 55, 57, 53, 44, 52 |
+| swap chains handed over once finished (`paths2-swapchains-late`) | 57-66, 56-58, 53 | 62, 63, 59 | 18, 17, 21 ms | 53, 54, 40 |
+| Chrome (`paths2-chrome`), which drew 72, 71, 67, 66, 68 | none, none, 59-82, 60-86, 60-85 | | | 34, 33, 30, 30, 30 |
+
+| `fillrate`, 200 Hz | on screen, a second | handed over | 99% of hand-overs within | page's 1% low |
+|---|---:|---:|---:|---:|
+| the default before this change | 43-44, 41, 40-41 | 60, 61, 62 | 33, 32, 32 ms | 45, 46, 44 |
+| **the default with this change** | 48-49, 48-54, 48-51, 47, 50 | 60, 60, 59, 63, 58 | 20, 19, 20, 18, 20 ms | 49, 47, 47, 54, 45 |
+| this change without the wait before a WebGL frame goes to the GPU | 39-43, 41, 49-50 | 61, 60, 59 | 32, 32, 33 ms | 31, 31, 30 |
+| swap chains before this change | 60, 61, 58-60 | 60, 61, 58 | 18, 18, 20 ms | 52, 53, 46 |
+| swap chains | 60, 60-64, 58-61, 56, 58-60 | 61, 61, 59, 58, 58 | 18, 18, 19, 21, 20 ms | 52, 52, 50, 44, 48 |
+| swap chains handed over once finished | 52-53, 50-51, 51-53 | 57, 57, 55 | 19, 19, 21 ms | 50, 50, 46 |
+| Chrome, which drew 64, 65, 61, 59, 61 | none, none, 48-60, 52-59, 47-60 | | | 33, 32, 30, 30, 30 |
+
+- **With this change the default puts more pictures on the monitor, in each of the three rounds that have both**: 50
+  to 53 a second instead of 45 to 52 in `instanced`, and 48 to 54 instead of 40 to 44 in `fillrate`. Frames are
+  handed over evenly, 99% of them within 16 to 20 ms of the one before instead of 28 to 33 ms. One or two fewer are
+  handed over a second.
+- **A fifth of the frames handed over still does not reach the monitor**: on average 52 to 54 of 66, and 48 to 50 of
+  60. Before this change it was close to a third.
+- **The wait before a WebGL frame goes to the GPU is what keeps the page's frames even.** Without it the slowest
+  hundredth of the page's frames run at 30 to 34 a second instead of 45 to 57, and fewer pictures reach the monitor
+  (46 to 49 of 67, and 43 to 45 of 60).
+- **Swap chains put every frame on the monitor**: on average 65 to 66 of 66, and 59 to 60 of 59. That is 16 to 26%
+  more than the default with this change. This change makes no difference to them, as a frame there always has a
+  copy for the queue to make.
+- **Handed over only once the GPU has finished, the same swap chains lose that**: 55 to 59 of 61, and 51 to 52 of
+  57. That is close to what the default puts up, and a tenth to a sixth less than they put up when handed over
+  early.
+- **Chrome's count is too wide to use here.** `on-screen.py` wrote no log in Chrome's first two rounds: it had
+  stopped by itself, for a reason it did not leave behind. One way that it can stop is closed since, and
+  `run-suite.ps1` now says when it does. In the other rounds Windows told of an eighth to a third of Chrome's
+  pictures along with another, so Chrome put up between 59 and all of the 66 to 68 frames it drew in `instanced`,
+  and between 47 and all of the 59 to 61 in `fillrate`. In the rounds before this change it put up all of them (70
+  and 70 of 68 and 73, and 65 and 69 of 62 and 67).
+
+### Why swap chains handed over early reach the monitor one for one
+
+A swap chain is handed over by a call that goes into the GPU's queue behind the drawing, the moment the frame is
+submitted. Windows takes the frame when the GPU gets there, and no process has to hear of it first. A texture that
+Windows shows as it is has nothing of the kind: Windows reads it whenever it makes its next picture. So this process
+first has to hear that the GPU has finished, and only then tells Windows. The interface for such textures
+(`IDCompositionTexture`) tells when Windows has stopped reading one, and nothing else.
+
+That the moment decides, and not swap chain against texture, is what `paths2-swapchains-late` shows: the same swap
+chains, the same copy, handed over at the later moment, and a tenth to a sixth fewer pictures reach the monitor. One
+run of each way was also logged with the window manager's passes next to it. The window manager kept making 150 to
+180 passes a second every way. With early swap chains every picture came 10 to 20 ms after the one before. With both
+late ways some came less than 10 ms after the one before, and more came 25 to 35 ms after (41 and 91 in the run of
+the default).
+
+What happens to a frame that is handed over late was not traced further. The likely reading: by the time this
+process has heard that the GPU finished, the GPU has the next WebGL frame, which takes 15 ms here, and the window
+manager's picture with the frame in it waits behind that drawing, so that the frame after it arrives in time for the
+same picture.
+
+### The scenes that the GPU does not limit
+
+Five ways, four runs each on the 200 Hz monitor, the mean of the four (`paths2-swapchains-early-finish` ran once and
+is left out):
+
+| | `postfx`: on screen / handed over / page's fps | `drawcalls` | `uploads` |
+|---|---:|---:|---:|
+| the default before this change | 140 / 187 / 182 | 108 / 112 / 113 | 65 / 65 / 65 |
+| **the default with this change** | 138 / 165 / 164 | 104 / 107 / 107 | 64 / 64 / 64 |
+| this change without the wait before a WebGL frame goes to the GPU | 132 / 190 / 186 | 109 / 112 / 113 | 68 / 68 / 68 |
+| swap chains | 156 / 192 / 191 | 110 / 116 / 116 | 76 / 76 / 76 |
+| swap chains handed over once finished | 146 / 171 / 170 | 103 / 107 / 108 | 69 / 69 / 69 |
+
+- **`postfx` draws a tenth fewer frames with this change, and as many reach the monitor as before.** All four runs
+  agree: 157 to 170 frames handed over a second instead of 182 to 194, and 126 to 146 pictures on the monitor
+  either way. The page's frames are 5 to 6 ms apart here. The likely reason is the wait before a WebGL frame goes
+  to the GPU: it leaves the GPU idle from the end of one frame until the next one reaches it, which is little of a
+  frame of 15 ms (about two frames in a hundred, in the tables above) and much of a frame of 5 ms. Without that
+  wait the frames are there. They were also there before this change, when a frame that showed nothing new but a
+  canvas had finished at once and left the wait nothing to wait for. The frames that are no longer drawn are ones
+  that did not reach the monitor before either. Somebody who watches a frame counter on such a page sees a lower
+  number, and `LADYBIRD_WEBGL_FRAME_TICKS=drawingfirst` gives it back, at the price in the tables above.
+- **`drawcalls` shows no difference.** The runs of one way differ by more than the ways do. One run of the default
+  with this change (81 frames handed over) and one of swap chains (94) stand apart: the page's own script took
+  longer in them (10.4 ms instead of 6.9, and 7.6 instead of 6.5), so the PC was busy. Without that run the default
+  with this change has 112 pictures on the monitor and 115 frames handed over.
+- **`uploads` tells nothing here.** Its runs go from 52 to 92 frames a second and follow the time the page's script
+  took, 9.5 to 17.6 ms, which the PC's other work decided.
+- **`pacing`** (in the rounds of the scenes above) hands over 200 frames a second every way, and 129 to 194 pictures
+  were counted, with no way clearly ahead: 139 before this change, 156 with it, 160 with swap chains, on average.
+  Chrome drew 147 to 178 and put up 144 to 152 in the three rounds that have its count.
+- **Swap chains put more pictures on the monitor in `postfx` too**: 140 to 181 in their four runs, 156 on average,
+  against 138 to 140.
+
+### The 60 Hz monitor
+
+Four ways, four runs each (labels `paths2-*-60hz`: one round of all six ways, then three of these four). The count
+on screen is of no use on this monitor (see the benchmark's README), which leaves the frames handed over and the
+page's own frames.
+
+| `instanced`, 60 Hz | handed over | page's fps | 99% of hand-overs within | page's 1% low |
+|---|---:|---:|---:|---:|
+| the default before this change | 60, 60, 60, 60 | 66, 67, 66, 73 | 40, 40, 40, 39 ms | 44, 46, 44, 55 |
+| **the default with this change** | 60, 60, 60, 60 | 66, 66, 66, 71 | 29, 31, 29, 29 ms | 49, 51, 39, 53 |
+| this change without the wait before a WebGL frame goes to the GPU | 60, 60, 60, 60 | 60, 60, 60, 60 | 31, 32, 19, 18 ms | 60, 37, 60, 60 |
+| swap chains | 60, 60, 60, 60 | 66, 64, 72, 73 | 29, 29, 27, 27 ms | 54, 52, 56, 58 |
+
+| `fillrate`, 60 Hz | handed over | page's fps | 99% of hand-overs within | page's 1% low |
+|---|---:|---:|---:|---:|
+| the default before this change | 60, 60, 60, 60 | 60, 60, 60, 60 | 19, 19, 21, 18 ms | 60, 60, 60, 60 |
+| **the default with this change** | 58, 58, 60, 60 | 58, 58, 60, 60 | 20, 20, 19, 18 ms | 30, 45, 60, 60 |
+| this change without the wait before a WebGL frame goes to the GPU | 58, 58, 60, 60 | 58, 57, 60, 60 | 34, 34, 33, 32 ms | 30, 27, 60, 60 |
+| swap chains | 59, 59, 60, 60 | 59, 59, 64, 60 | 19, 20, 30, 18 ms | 49, 48, 55, 60 |
+
+- **`instanced`, which this GPU draws 66 times a second, is handed over 60 times a second every way.** With this
+  change the hand-overs are more even: 99% within 29 to 31 ms of the one before instead of 39 to 40 ms. The page
+  still draws 66 to 71 frames for the 60, as change 7's section describes. Without the wait it draws the 60, and
+  its frames were the steadiest in three runs of four.
+- **`fillrate`, which this GPU draws just 60 times a second, lost its 60 in two runs of four with this change.**
+  Before this change it kept 60 in all four. With it, two runs came to 58 a second, with the slowest hundredth of
+  the page's frames at 30 and 45 a second. Every way in which a frame has finished only once the GPU has drawn it
+  fell short in those two rounds, swap chains too, so the PC took part. The way before this change, in which such
+  a frame had finished at once, did not. A scene that the GPU can just draw 60 times a second has nothing to
+  spare, and this change takes a little: about two frames in a hundred on the 200 Hz monitor.
+- **`postfx` and `pacing`** are handed over 60 times a second every way, the page's slowest frames included.
+
+### Tests
+
+The 41 page tests for WebGL and the 22 unit tests of the GPU process's WebGL code pass. All of the browser's page
+tests were run with the change: 20869 pass and 142 are skipped, as before it, and none fails. No test looks at what
+a monitor shows, so none of them covers what this change is about: that is in the rounds above.
+
+### What this leaves
+
+- **The default still loses a fifth of its frames where the GPU is the limit, and swap chains lose none.** What the
+  rounds point to is handing a page's WebGL canvas over as a swap chain is, in the GPU's queue behind its drawing,
+  while the rest of the page stays textures. That is not built. Making swap chains the default for everything is
+  the other way, and what that costs pages without WebGL (a copy of what changed, every frame) is not measured.
+- **This change costs frames in two places**: `postfx` on the 200 Hz monitor draws a tenth fewer (and shows as
+  many), and `fillrate` on the 60 Hz monitor lost its 60 in two runs of four. Swap chains, with the same wait, lose
+  nothing in `postfx`.
+- **`pacing` puts 130 to 195 pictures on the monitor of the 200 it hands over, every way.** Chrome does no better
+  (144 to 152). The window manager itself made 169 to 197 passes a second while the PC was in use. Frame ticks
+  still come from a timer and not from the monitor's refresh. Whether that is part of the loss is not known.
+- **Whether a picture was ever on the monitor half drawn before this change is not known.** Nothing here looks at
+  the picture.
+- **Several pages at once were not measured.** A frame of another page that is submitted while the queue waits for
+  a WebGL page's drawing now also has finished only once the queue is past it.
+- **The count on screen works on one monitor of this PC, and gave Chrome a range.** Windows' own trace of frames
+  shown (PresentMon reads it, with administrator rights) would count each browser's frames apart from the rest.
+
+These results were measured before the change was committed. Their conditions files name the commit before it,
+`94954edb64f`, as modified.

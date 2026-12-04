@@ -17,7 +17,7 @@ namespace WebView {
 
 static ByteString profile_path(StringView root, StringView identifier)
 {
-    return LexicalPath::join(root, "Ladybird"sv, "Profiles"sv, identifier).string();
+    return LexicalPath::join(root, BROWSER_DATA_DIRECTORY_NAME ""sv, "Profiles"sv, identifier).string();
 }
 
 static ErrorOr<void> create_profile_directories(ProfilePaths const& paths)

@@ -11,6 +11,7 @@
 #include <AK/Platform.h>
 #include <AK/StringBuilder.h>
 #include <AK/StringUtils.h>
+#include <LibCore/BrowserVersion.h>
 #include <LibCore/Environment.h>
 #include <LibCore/File.h>
 #include <LibCore/StandardPaths.h>
@@ -254,7 +255,7 @@ ByteString StandardPaths::config_directory()
 ByteString StandardPaths::user_data_directory()
 {
 #ifdef AK_OS_WINDOWS
-    return ByteString::formatted("{}/Ladybird"sv, getenv("LOCALAPPDATA"));
+    return ByteString::formatted("{}/{}"sv, getenv("LOCALAPPDATA"), BROWSER_DATA_DIRECTORY_NAME ""sv);
 #endif
     if (auto data_directory = get_environment_if_not_empty("XDG_DATA_HOME"sv); data_directory.has_value())
         return LexicalPath::canonicalized_path(*data_directory);

@@ -818,12 +818,12 @@ ErrorOr<void> Application::create_profile([[maybe_unused]] Optional<StringView> 
         .temporary = Core::StandardPaths::tempfile_directory(),
     };
 #if defined(AK_OS_WINDOWS)
-    // These StandardPaths values already contain "Ladybird" on Windows. Use their parents as the platform roots for profile layouts.
+    // These StandardPaths values already end in the data directory's name on Windows. Use their parents as the platform roots for profile layouts.
     profile_roots.data = LexicalPath { profile_roots.data }.parent().string();
     profile_roots.cache = LexicalPath { profile_roots.cache }.parent().string();
 #endif
 
-    m_instance_data_directory = LexicalPath::join(profile_roots.data, "Ladybird"sv).string();
+    m_instance_data_directory = LexicalPath::join(profile_roots.data, BROWSER_DATA_DIRECTORY_NAME ""sv).string();
 
 #if defined(AK_OS_ANDROID)
     m_profile = TRY(Profile::create_legacy(profile_roots));

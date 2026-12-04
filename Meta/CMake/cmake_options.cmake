@@ -63,6 +63,10 @@ endif()
 # The stage of development that releases are in, if any, such as Alpha or Beta.
 set(LADYBIRD_RELEASE_STAGE "Alpha")
 
+# A build that is shipped under another name shows that name, and keeps its profiles and state in a folder of its own.
+set(LADYBIRD_PRODUCT_NAME "" CACHE STRING "Name shown in window titles and about:version (default: Ladybird and the release stage)")
+set(LADYBIRD_DATA_DIRECTORY_NAME "Ladybird" CACHE STRING "Name of the folder that holds the default profiles and the browser's state")
+
 # Like other browsers, our Linux packages keep Ladybird in a directory of its own.
 set(LADYBIRD_PACKAGE_INSTALL_PREFIX "/opt/ladybird")
 

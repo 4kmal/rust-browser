@@ -58,6 +58,16 @@ folder of its own, next to any Chrome that is already open, and leaves that one 
 - **A scene must run below the monitor's refresh rate to show an improvement.** If a scene already reaches the
   refresh rate, raise its load with `n=` (see the comment at the top of each scene) until it does not.
 - **Run each label at least three times.** The summary shows the median of the runs.
+- **Measure a page that repaints something of its own too.** The scenes change nothing but their WebGL canvas, except
+  for a line of text twice a second. Many pages change more with every frame: a frame-rate meter such as stats.js
+  draws a small 2D canvas, others write a number into their text. Such a frame takes another way to the screen in
+  the browser built here (see change 10 in [the results](results/README.md)). `repaint=text` has a scene change a
+  line of the page's text every frame, `repaint=canvas` draw a small 2D canvas with a graph, and `repaint=hidden`
+  draw that canvas without showing it:
+
+  ```powershell
+  .\Fork\bench\run-suite.ps1 -Label repaint-text-200hz -Monitor DISPLAY2 -OnScreen -Loads 'repaint=text'
+  ```
 - **Look at "on screen fps" first, and run with `-OnScreen` to get it.** A scene reports the rate of its page's
   animation frames ("avg fps"). That can be far more than reaches the window, and what reaches the window can be more
   than reaches the monitor: see [Four frame rates](#four-frame-rates). With `-OnScreen` the summary has how often the

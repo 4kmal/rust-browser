@@ -1,0 +1,524 @@
+Shows a frame that is handed off just before a page's WebGL frame is given to the GPU only once the GPU has that
+WebGL frame, instead of before. Tried on 4 December 2026 and not kept: see "Change 10" in
+Fork/bench/results/README.md. Where the GPU is the limit, a page that repaints something of its own every frame drew
+about four frames in a hundred more with it, and each of its pictures reached the monitor about 13 ms later: the
+window manager composes in the millisecond that this takes away from it. Kept here so that the next attempt need not
+start from nothing.
+
+Applies to 3c7e574f404 ("Compositor: Hand off frames that wait only for WebGL drawing at once"), and has the part of
+change 10 that was kept in it as well (the queue is marked behind what a late hand-off gave it, and the next WebGL
+frame waits for that mark):
+
+    git apply Fork/notes/webgl-show-after-next-frame.patch
+
+LADYBIRD_WEBGL_FRAME_SHOWING=atonce shows such a frame before the WebGL frame is given to the GPU, which is what was
+kept. LADYBIRD_WEBGL_FRAME_SHOWING=unordered does not wait for the copies either, as before change 10.
+
+diff --git a/Libraries/LibGfx/Direct3DContext.cpp b/Libraries/LibGfx/Direct3DContext.cpp
+index c6564874f5e..5ff7e5dd6cc 100644
+--- a/Libraries/LibGfx/Direct3DContext.cpp
++++ b/Libraries/LibGfx/Direct3DContext.cpp
+@@ -56,6 +56,7 @@ struct Direct3DContext::Impl {
+     bool marks_are_unavailable { false };
+     // The mark behind the fence of another device that the queue was told last to wait for.
+     Optional<u64> mark_behind_last_fence_of_another_device;
++    Function<void()> before_later_work_is_held_back;
+ };
+ 
+ Direct3DContext::Direct3DContext(NonnullOwnPtr<Impl> impl)
+@@ -127,8 +128,15 @@ bool Direct3DContext::has_done_work_before(u64 mark) const
+     return m_impl->mark_fence && mark <= m_impl->last_mark && m_impl->mark_fence->GetCompletedValue() >= mark;
+ }
+ 
++void Direct3DContext::set_function_called_before_later_work_is_held_back(Function<void()> function)
++{
++    m_impl->before_later_work_is_held_back = move(function);
++}
++
+ bool Direct3DContext::start_later_work_after(ID3D12Fence& fence, u64 value)
+ {
++    if (m_impl->before_later_work_is_held_back)
++        m_impl->before_later_work_is_held_back();
+     if (FAILED(m_impl->queue->Wait(&fence, value)))
+         return false;
+     // NB: Where there are no marks, nothing can tell how long the queue is held back, and it counts as not held back.
+diff --git a/Libraries/LibGfx/Direct3DContext.h b/Libraries/LibGfx/Direct3DContext.h
+index 94b18bcc09e..03a9cd167be 100644
+--- a/Libraries/LibGfx/Direct3DContext.h
++++ b/Libraries/LibGfx/Direct3DContext.h
+@@ -9,6 +9,7 @@
+ #ifdef USE_DIRECTX
+ 
+ #    include <AK/Error.h>
++#    include <AK/Function.h>
+ #    include <AK/NonnullOwnPtr.h>
+ #    include <AK/NonnullRefPtr.h>
+ #    include <AK/Optional.h>
+@@ -41,6 +42,9 @@ public:
+     // Has the queue start nothing that it is given from now on before the fence, which another device signals, has
+     // reached the value. Answers whether the queue took that.
+     bool start_later_work_after(ID3D12Fence&, u64 value);
++    // Has the function called each time before the queue is told to wait for another device, for what is to go into
++    // the queue ahead of that wait.
++    void set_function_called_before_later_work_is_held_back(Function<void()>);
+     // Whether the queue is still held back by a fence of another device.
+     bool is_held_back_by_another_device() const;
+ 
+diff --git a/Services/Compositor/CompositorState.cpp b/Services/Compositor/CompositorState.cpp
+index 3cf51fcf828..b3ede4bf4ca 100644
+--- a/Services/Compositor/CompositorState.cpp
++++ b/Services/Compositor/CompositorState.cpp
+@@ -66,6 +66,15 @@ CompositorState::CompositorState(RefPtr<Gfx::SkiaBackendContext> skia_backend_co
+     : m_skia_backend_context(move(skia_backend_context))
+     , m_core(RustFFI::compositor_core_create(core_host(*this), raster_host(*this), scrollbars_always_shown, gpu_backend(m_skia_backend_context)))
+ {
++#ifdef USE_DIRECTX
++    // NB: What was put off until a client's WebGL frame was given to the GPU goes into the queue before the queue is
++    //     told to wait for that frame.
++    if (m_skia_backend_context) {
++        m_skia_backend_context->direct3d_context().set_function_called_before_later_work_is_held_back([this] {
++            show_frames_put_off();
++        });
++    }
++#endif
+ }
+ 
+ RustFFI::GpuBackend CompositorState::gpu_backend([[maybe_unused]] RefPtr<Gfx::SkiaBackendContext> const& skia_backend_context)
+@@ -123,6 +132,11 @@ CompositorState::~CompositorState()
+         m_gpu_completion_timer->on_timeout = {};
+         m_gpu_completion_timer->stop();
+     }
++#ifdef USE_DIRECTX
++    // NB: The GPU context can outlive this.
++    if (m_skia_backend_context)
++        m_skia_backend_context->direct3d_context().set_function_called_before_later_work_is_held_back({});
++#endif
+     RustFFI::compositor_core_destroy(m_core);
+ }
+ 
+@@ -1330,6 +1344,33 @@ static bool hands_off_frames_that_wait_only_for_drawing_shown_by_copy_at_once()
+     }();
+     return result;
+ }
++
++// How a frame that is handed off just before a client's WebGL frame is given to the GPU is shown.
++enum class ShowingFramesBeforeWebGLFrame : u8 {
++    // The copies that show the frame are given to the GPU and waited for, and the calls that show the frame are made
++    // once the GPU has the WebGL frame.
++    OnceTheGPUHasTheWebGLFrame,
++    // The frame is shown and its copies are waited for, and then the GPU is given the WebGL frame.
++    AtOnce,
++    // The frame is shown, and the GPU is given the WebGL frame along with the frame's copies.
++    AtOnceWithItsCopiesInNoOrderWithTheWebGLFrame,
++};
++
++// LADYBIRD_WEBGL_FRAME_SHOWING=atonce shows a frame that is handed off just before a client's WebGL frame is given to
++// the GPU before that frame is given to it. =unordered also gives the WebGL frame to the GPU without waiting for the
++// copies that show the frame, as before those were waited for. Both are there for comparing the ways with each other.
++static ShowingFramesBeforeWebGLFrame showing_frames_before_webgl_frame()
++{
++    static auto const result = [] {
++        auto value = Core::Environment::get("LADYBIRD_WEBGL_FRAME_SHOWING"sv);
++        if (value.has_value() && *value == "unordered"sv)
++            return ShowingFramesBeforeWebGLFrame::AtOnceWithItsCopiesInNoOrderWithTheWebGLFrame;
++        if (value.has_value() && *value == "atonce"sv)
++            return ShowingFramesBeforeWebGLFrame::AtOnce;
++        return ShowingFramesBeforeWebGLFrame::OnceTheGPUHasTheWebGLFrame;
++    }();
++    return result;
++}
+ #endif
+ 
+ u64 CompositorState::submit_frame(Gfx::PaintingSurface* surface)
+@@ -1437,7 +1478,12 @@ void CompositorState::gpu_work_finished(u64 token)
+     m_gpu_work_in_flight.remove(token);
+     if (m_gpu_work_in_flight.is_empty() && m_gpu_completion_timer)
+         m_gpu_completion_timer->stop();
+-    RustFFI::compositor_core_gpu_work_finished(m_core, token, now_nanoseconds());
++    [[maybe_unused]] auto was_handed_off_by_this = RustFFI::compositor_core_gpu_work_finished(m_core, token, now_nanoseconds());
++#ifdef USE_DIRECTX
++    // A frame that is handed off only now gives the queue the copies that the window server shows it by only now.
++    if (was_handed_off_by_this && m_skia_backend_context && showing_frames_before_webgl_frame() != ShowingFramesBeforeWebGLFrame::AtOnceWithItsCopiesInNoOrderWithTheWebGLFrame)
++        m_mark_after_frame_handed_off_once_finished = m_skia_backend_context->direct3d_context().mark_end_of_queued_work();
++#endif
+ }
+ 
+ void CompositorState::hand_off_once_gpu_work_is_scheduled(u64 token)
+@@ -1580,15 +1626,37 @@ void CompositorState::finish_frame_in_flight_before_webgl_frame()
+ #ifdef USE_DIRECTX
+     if (frame_ticks() != FrameTicks::BeforeLongWork)
+         return;
++    // A frame that paints something of the page along with showing the client's WebGL frame is handed off only once
++    // the GPU has finished it, which is here, more often than not. The calls that have the window server show a
++    // frame take this process about a millisecond, and the GPU has nothing to do meanwhile. So such a frame gives the
++    // GPU its copies here, and is shown once the GPU has the client's next WebGL frame as well.
++    if (showing_frames_before_webgl_frame() == ShowingFramesBeforeWebGLFrame::OnceTheGPUHasTheWebGLFrame)
++        RustFFI::compositor_core_put_off_showing_frames(m_core);
+     take_note_of_finished_gpu_work();
+     hand_off_frames_awaiting_a_turn();
+-    if (m_gpu_work_in_flight.is_empty() || !m_mark_after_frame_submitted_last.has_value() || !m_skia_backend_context)
++    if (!m_skia_backend_context)
+         return;
+-    if (m_skia_backend_context->direct3d_context().wait_for_work_before(*m_mark_after_frame_submitted_last, longest_wait_for_frame_in_flight_ms))
+-        take_note_of_finished_gpu_work();
++    auto& direct3d_context = m_skia_backend_context->direct3d_context();
++    if (!m_gpu_work_in_flight.is_empty() && m_mark_after_frame_submitted_last.has_value()) {
++        if (direct3d_context.wait_for_work_before(*m_mark_after_frame_submitted_last, longest_wait_for_frame_in_flight_ms))
++            take_note_of_finished_gpu_work();
++    }
++    // The GPU would run the client's next WebGL frame ahead of the copies of a frame handed off here, as it would
++    // run it ahead of the frame, and the frame would be shown a whole WebGL frame late. So they are waited for too.
++    // They are short.
++    if (auto mark = exchange(m_mark_after_frame_handed_off_once_finished, {}); mark.has_value())
++        direct3d_context.wait_for_work_before(*mark, longest_wait_for_frame_in_flight_ms);
+ #endif
+ }
+ 
++// Shows the frames that finish_frame_in_flight_before_webgl_frame() put off showing. The copies that show them are
++// presented by calls into the queue, so this is called before the queue is told to wait for the client's WebGL frame,
++// and once more when that frame is presented, for where the queue is not told to wait.
++void CompositorState::show_frames_put_off()
++{
++    RustFFI::compositor_core_show_frames_put_off(m_core);
++}
++
+ // A display tick, the hand-off of a frame, and the news that the GPU has finished one each wait for a turn of the
+ // event loop. The messages of a client that are waiting are all handled in one turn, so a client whose WebGL frames
+ // each take longer to execute than a tick lasts, and that is a frame or more ahead, keeps all three waiting: of the
+@@ -1848,6 +1916,7 @@ RustFFI::FfiRasterHost CompositorState::raster_host(CompositorState& state)
+         .hand_off_once_gpu_work_is_scheduled = [](void* host, u64 token) { state_of(host).hand_off_once_gpu_work_is_scheduled(token); },
+         .show_frames_before_long_work = [](void* host) { state_of(host).show_frames_before_long_work(); },
+         .finish_frame_in_flight_before_webgl_frame = [](void* host) { state_of(host).finish_frame_in_flight_before_webgl_frame(); },
++        .did_present_webgl_frame = [](void* host) { state_of(host).show_frames_put_off(); },
+         .window_server_gpu_device = [](void* host, RustFFI::FfiWindowServerGpuDevice* device) { return state_of(host).window_server_gpu_device(*device); },
+         .wrap_d3d12_resource_as_surface = [](void* host, void* resource, Gfx::IntSize size) { return state_of(host).wrap_d3d12_resource_as_surface(resource, size); },
+         .flush_surface_for_presentation = [](Gfx::PaintingSurface const* surface) { flush_surface_for_presentation(mutable_surface(surface)); },
+diff --git a/Services/Compositor/CompositorState.h b/Services/Compositor/CompositorState.h
+index bec3343a660..5b53c93777b 100644
+--- a/Services/Compositor/CompositorState.h
++++ b/Services/Compositor/CompositorState.h
+@@ -170,6 +170,7 @@ private:
+     void wait_for_frame_that_holds_the_next_one_back();
+     void show_frames_before_long_work();
+     void finish_frame_in_flight_before_webgl_frame();
++    void show_frames_put_off();
+     void release_store_later(Web::CompositorContextId, i32 bitmap_id);
+     void gpu_work_finished(u64 token);
+     void schedule_gpu_completion_check();
+@@ -244,6 +245,9 @@ private:
+     u64 m_count_of_frames_submitted { 0 };
+     // The end of the work that the GPU was given for the frame submitted last, where its queue can be marked.
+     Optional<u64> m_mark_after_frame_submitted_last;
++    // The end of the work that the GPU was given by the hand-off of the frame that was handed off last once the GPU
++    // had finished it, until a client's WebGL frame has waited for it.
++    Optional<u64> m_mark_after_frame_handed_off_once_finished;
+     // A frame that was submitted while the queue waited for the drawing of another device, which the frame may show.
+     struct FrameBehindDrawing {
+         u64 token { 0 };
+diff --git a/Services/Compositor/Rust/src/core/messages.rs b/Services/Compositor/Rust/src/core/messages.rs
+index 05c98961dbe..80d7494e525 100644
+--- a/Services/Compositor/Rust/src/core/messages.rs
++++ b/Services/Compositor/Rust/src/core/messages.rs
+@@ -464,15 +464,16 @@ impl compositor_web_content_server::Stub for MessagesFromWebContent<'_> {
+         // NB: Presenting gives the frame's drawing to the GPU, which runs it ahead of the frame that shows the WebGL
+         //     frame before it. That frame is finished and handed off first.
+         self.core.raster().finish_frame_in_flight_before_webgl_frame();
+-        self.core
+-            .webgl_contexts()
+-            .present(
+-                self.core.raster(),
+-                self.client_id,
+-                message.canvas_id,
+-                message.preserve_drawing_buffer,
+-            )
+-            .map_err(misbehavior)
++        let result = self.core.webgl_contexts().present(
++            self.core.raster(),
++            self.client_id,
++            message.canvas_id,
++            message.preserve_drawing_buffer,
++        );
++        // NB: A frame that was handed off just before is shown only once the GPU has the WebGL frame to draw, which
++        //     presenting sees to itself where it orders compositing behind that drawing.
++        self.core.raster().did_present_webgl_frame();
++        result.map_err(misbehavior)
+     }
+ 
+     fn webgl_clear_drawing_buffer(&mut self, message: WebglClearDrawingBuffer) -> Result<(), Misbehavior> {
+diff --git a/Services/Compositor/Rust/src/core/presenting.rs b/Services/Compositor/Rust/src/core/presenting.rs
+index 5ce5c1b3142..20e47d496eb 100644
+--- a/Services/Compositor/Rust/src/core/presenting.rs
++++ b/Services/Compositor/Rust/src/core/presenting.rs
+@@ -561,7 +561,23 @@ impl CompositorCore {
+         })
+     }
+ 
+-    pub fn gpu_work_finished(&self, token: u64, now: MonotonicTime) {
++    /// Has the window servers put off showing the frames that are delivered from now on, until
++    /// `show_frames_put_off`. Neither enters the core: a client's WebGL frame is being presented when the frames are
++    /// shown.
++    pub fn put_off_showing_frames(&self) {
++        self.remote_layers.borrow().put_off_showing_frames();
++    }
++
++    pub fn show_frames_put_off(&self) {
++        // NB: Drawing is flushed for more than presenting it, and wherever the remote layers are being changed, no
++        //     frame was put off.
++        if let Ok(remote_layers) = self.remote_layers.try_borrow() {
++            remote_layers.show_frames_put_off();
++        }
++    }
++
++    /// Returns whether the frame was delivered by this, and not handed off before the GPU had finished it.
++    pub fn gpu_work_finished(&self, token: u64, now: MonotonicTime) -> bool {
+         let _entered = self.enter();
+ 
+         let present = {
+@@ -569,12 +585,15 @@ impl CompositorCore {
+             let index = presents.iter().position(|present| present.token == token);
+             index.map(|index| presents.remove(index))
+         };
++        let mut was_delivered = false;
+         if let Some(mut present) = present
+             && let Some(delivery) = self.take_delivery(&mut present)
+         {
+             self.deliver_rendered_frame(delivery, now);
++            was_delivered = true;
+         }
+         self.finish_entry(now);
++        was_delivered
+     }
+ 
+     pub fn frame_ready_for_hand_off(&self, token: u64, now: MonotonicTime) {
+diff --git a/Services/Compositor/Rust/src/ffi.rs b/Services/Compositor/Rust/src/ffi.rs
+index fcb41ec8a9b..6cb43124279 100644
+--- a/Services/Compositor/Rust/src/ffi.rs
++++ b/Services/Compositor/Rust/src/ffi.rs
+@@ -187,8 +187,18 @@ pub extern "C" fn compositor_core_frame_is_free_to_be_painted(core: &CompositorC
+ }
+ 
+ #[unsafe(no_mangle)]
+-pub extern "C" fn compositor_core_gpu_work_finished(core: &CompositorCore, token: u64, now_nanoseconds: i64) {
+-    core.gpu_work_finished(token, time(now_nanoseconds));
++pub extern "C" fn compositor_core_gpu_work_finished(core: &CompositorCore, token: u64, now_nanoseconds: i64) -> bool {
++    core.gpu_work_finished(token, time(now_nanoseconds))
++}
++
++#[unsafe(no_mangle)]
++pub extern "C" fn compositor_core_put_off_showing_frames(core: &CompositorCore) {
++    core.put_off_showing_frames();
++}
++
++#[unsafe(no_mangle)]
++pub extern "C" fn compositor_core_show_frames_put_off(core: &CompositorCore) {
++    core.show_frames_put_off();
+ }
+ 
+ #[unsafe(no_mangle)]
+diff --git a/Services/Compositor/Rust/src/raster_host.rs b/Services/Compositor/Rust/src/raster_host.rs
+index d32a30a6d8b..99c768d6652 100644
+--- a/Services/Compositor/Rust/src/raster_host.rs
++++ b/Services/Compositor/Rust/src/raster_host.rs
+@@ -288,6 +288,9 @@ pub struct FfiRasterHost {
+     /// is given to the GPU, which would run that one first. It calls `compositor_core_gpu_work_finished` and
+     /// `compositor_core_frame_ready_for_hand_off`, so the core must not be entered.
+     pub finish_frame_in_flight_before_webgl_frame: unsafe extern "C" fn(*mut c_void),
++    /// Shows the frames whose showing `finish_frame_in_flight_before_webgl_frame` put off until the client's WebGL
++    /// frame was given to the GPU, if they are not shown yet. It calls `compositor_core_show_frames_put_off`.
++    pub did_present_webgl_frame: unsafe extern "C" fn(*mut c_void),
+     /// Writes the GPU that the main thread's Skia context paints with, where it paints with Direct3D 12, which the
+     /// window server of Windows shows the surfaces of that context on. Answers false otherwise.
+     pub window_server_gpu_device: unsafe extern "C" fn(*mut c_void, *mut FfiWindowServerGpuDevice) -> bool,
+@@ -764,6 +767,13 @@ impl RasterHost {
+         unsafe { (self.0.finish_frame_in_flight_before_webgl_frame)(self.host()) };
+     }
+ 
++    /// Shows what `finish_frame_in_flight_before_webgl_frame` put off showing, once the WebGL frame is presented.
++    /// The remote layers of the core must not be borrowed: this calls back into it.
++    pub fn did_present_webgl_frame(&self) {
++        // SAFETY: The host outlives this.
++        unsafe { (self.0.did_present_webgl_frame)(self.host()) };
++    }
++
+     pub fn log_presented_frame(&self, page_id: u64, damage_rect: IntRect) {
+         // SAFETY: The host outlives this.
+         unsafe { (self.0.log_presented_frame)(self.host(), page_id, damage_rect) };
+diff --git a/Services/Compositor/Rust/src/remote_layers.rs b/Services/Compositor/Rust/src/remote_layers.rs
+index d079c57aee9..bef7eb04bf7 100644
+--- a/Services/Compositor/Rust/src/remote_layers.rs
++++ b/Services/Compositor/Rust/src/remote_layers.rs
+@@ -255,6 +255,19 @@ impl RemoteLayers {
+         !self.window_servers_holding_changes.is_empty()
+     }
+ 
++    /// Has every window server put off showing the frames that its layers are given, until `show_frames_put_off`.
++    pub fn put_off_showing_frames(&self) {
++        for window_server in self.window_servers.values() {
++            window_server.put_off_showing_frames();
++        }
++    }
++
++    pub fn show_frames_put_off(&self) {
++        for window_server in self.window_servers.values() {
++            window_server.show_frames_put_off();
++        }
++    }
++
+     pub fn begin_synchronized_resize(&mut self, remote_layer_id: u64, token: u64) {
+         let Some(layer) = self.layers.get(&remote_layer_id) else {
+             return;
+@@ -367,6 +380,8 @@ mod tests {
+         next_host_handle_id: Cell<u64>,
+         holds: Cell<usize>,
+         releases: Cell<usize>,
++        times_frames_were_put_off: Cell<usize>,
++        times_frames_put_off_were_shown: Cell<usize>,
+         placed: RefCell<Vec<Option<IntSize>>>,
+     }
+ 
+@@ -402,6 +417,18 @@ mod tests {
+         fn release_changes_held_off_screen(&self) {
+             self.0.releases.set(self.0.releases.get() + 1);
+         }
++
++        fn put_off_showing_frames(&self) {
++            self.0
++                .times_frames_were_put_off
++                .set(self.0.times_frames_were_put_off.get() + 1);
++        }
++
++        fn show_frames_put_off(&self) {
++            self.0
++                .times_frames_put_off_were_shown
++                .set(self.0.times_frames_put_off_were_shown.get() + 1);
++        }
+     }
+ 
+     impl WindowServerLayer for RecordingLayer {
+@@ -454,6 +481,26 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn every_window_server_puts_off_showing_frames_and_shows_them() {
++        let first = Rc::new(Recording::default());
++        let second = Rc::new(Recording::default());
++        let mut layers = layers_with_one_layer(&first);
++        layers.register_presentation(PresentationId(2), Some(Rc::new(RecordingWindowServer(second.clone()))));
++
++        layers.put_off_showing_frames();
++        for recording in [&first, &second] {
++            assert_eq!(recording.times_frames_were_put_off.get(), 1);
++            assert_eq!(recording.times_frames_put_off_were_shown.get(), 0);
++        }
++
++        layers.show_frames_put_off();
++        for recording in [&first, &second] {
++            assert_eq!(recording.times_frames_were_put_off.get(), 1);
++            assert_eq!(recording.times_frames_put_off_were_shown.get(), 1);
++        }
++    }
++
+     #[test]
+     fn a_context_moves_between_layers() {
+         let recording = Rc::new(Recording::default());
+diff --git a/Services/Compositor/Rust/src/window_server/direct_composition/mod.rs b/Services/Compositor/Rust/src/window_server/direct_composition/mod.rs
+index 1326a27ad87..a58cd7ab907 100644
+--- a/Services/Compositor/Rust/src/window_server/direct_composition/mod.rs
++++ b/Services/Compositor/Rust/src/window_server/direct_composition/mod.rs
+@@ -64,6 +64,8 @@ pub(super) struct Shared {
+     composition_textures_filled_with_colors: RefCell<HashMap<Color, IDCompositionTexture>>,
+     layers: RefCell<Vec<Weak<RefCell<remote_layer::LayerState>>>>,
+     holds_changes_off_screen: Cell<bool>,
++    puts_off_showing_frames: Cell<bool>,
++    has_frames_put_off: Cell<bool>,
+ }
+ 
+ impl Shared {
+@@ -71,6 +73,15 @@ impl Shared {
+         self.holds_changes_off_screen.get()
+     }
+ 
++    /// Whether showing the frame that a layer was just given is put off, which is then noted.
++    pub(super) fn puts_off_showing_frame(&self) -> bool {
++        let puts_off = self.puts_off_showing_frames.get();
++        if puts_off {
++            self.has_frames_put_off.set(true);
++        }
++        puts_off
++    }
++
+     pub(super) fn commit(&self) {
+         if self.holds_changes_off_screen.get() {
+             return;
+@@ -218,6 +229,8 @@ impl DirectCompositionWindowServer {
+                 composition_textures_filled_with_colors: RefCell::new(HashMap::new()),
+                 layers: RefCell::new(Vec::new()),
+                 holds_changes_off_screen: Cell::new(false),
++                puts_off_showing_frames: Cell::new(false),
++                has_frames_put_off: Cell::new(false),
+             }),
+         }))
+     }
+@@ -265,6 +278,29 @@ impl WindowServer for DirectCompositionWindowServer {
+         }
+         self.shared.commit();
+     }
++
++    fn put_off_showing_frames(&self) {
++        self.shared.puts_off_showing_frames.set(true);
++    }
++
++    fn show_frames_put_off(&self) {
++        self.shared.puts_off_showing_frames.set(false);
++        if !self.shared.has_frames_put_off.take() {
++            return;
++        }
++        // NB: Changes that are held off screen as well are shown when those are released.
++        if self.shared.holds_changes_off_screen.get() {
++            return;
++        }
++        let layers: Vec<_> = self.shared.layers.borrow().iter().filter_map(Weak::upgrade).collect();
++        for layer in layers {
++            // NB: A layer that is being given a frame shows it itself, as nothing is put off any longer.
++            if let Ok(mut layer) = layer.try_borrow_mut() {
++                layer.show_changes();
++            }
++        }
++        self.shared.commit();
++    }
+ }
+ 
+ /// Whether the window server can show the surfaces shared with it as they are, which are then textures shared between
+diff --git a/Services/Compositor/Rust/src/window_server/direct_composition/remote_layer.rs b/Services/Compositor/Rust/src/window_server/direct_composition/remote_layer.rs
+index 7395f6e613b..f4832b63c38 100644
+--- a/Services/Compositor/Rust/src/window_server/direct_composition/remote_layer.rs
++++ b/Services/Compositor/Rust/src/window_server/direct_composition/remote_layer.rs
+@@ -358,6 +358,9 @@ impl LayerState {
+         if self.natives.shared.holds_changes_off_screen() {
+             return;
+         }
++        if self.natives.shared.puts_off_showing_frame() {
++            return;
++        }
+         self.show_changes();
+         self.natives.shared.commit();
+     }
+diff --git a/Services/Compositor/Rust/src/window_server/mod.rs b/Services/Compositor/Rust/src/window_server/mod.rs
+index 32975d9f3f4..569022d1472 100644
+--- a/Services/Compositor/Rust/src/window_server/mod.rs
++++ b/Services/Compositor/Rust/src/window_server/mod.rs
+@@ -44,6 +44,13 @@ pub trait WindowServer {
+     /// once when released.
+     fn hold_changes_on_screen(&self);
+     fn release_changes_held_off_screen(&self);
++    /// Puts off showing the frames that the remote layers of the window server are given from now on, until
++    /// `show_frames_put_off`: what a frame gives the GPU to do is given to it at once, and the calls that have the
++    /// window server show the frame are made later, all of them together. That is for a caller that has the GPU
++    /// waiting for it.
++    fn put_off_showing_frames(&self) {}
++    /// Shows the frames that were put off, and each frame from now on as it is given.
++    fn show_frames_put_off(&self) {}
+ }
+ 
+ /// A layer that this process commits frames into, and that the presentation shows in a view of its own by the layer's

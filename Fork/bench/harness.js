@@ -14,6 +14,9 @@
 //   suite=a,b,c&i=0  run these scenes one after another
 //   series=1         also report the time of every measured frame, in order, as "frameMs" (for looking at how
 //                    stalls are spaced; it makes the results file large)
+//   repaint=<what>   also repaint something of the page's own every frame, next to the scene's canvas: "text" a line
+//                    of the page's text, "canvas" a small 2D canvas with a graph, as a frame-rate meter draws one,
+//                    "hidden" that canvas without showing it (a meter draws the graphs it does not show too)
 //
 // Any parameter can be given for one scene only by adding the scene's name, as in "n.drawcalls=8000". That is how a
 // suite sets each scene's load.
@@ -68,6 +71,49 @@ export function createRenderer(options = {}) {
     renderer.info.autoReset = false;
     document.body.insertBefore(renderer.domElement, overlay);
     return renderer;
+}
+
+// What the page repaints of its own every frame, if anything: see "repaint" above. Pages with WebGL content often do,
+// and a frame that changes more than a WebGL canvas takes another way to the screen in a browser than one that
+// changes nothing else.
+function createRepainter() {
+    const what = stringParam('repaint', '');
+    const place = 'position: fixed; left: 8px; top: 200px';
+    let frames = 0;
+    if (what === 'text') {
+        const line = document.createElement('div');
+        line.style.cssText = `${place}; padding: 4px; background: #000; color: #fff; font: 16px monospace`;
+        document.body.appendChild(line);
+        return () => {
+            line.textContent = `frame ${++frames}`;
+        };
+    }
+    if (what === 'canvas' || what === 'hidden') {
+        const graph = document.createElement('canvas');
+        graph.width = 160;
+        graph.height = 96;
+        graph.style.cssText = `${place}; width: 80px; height: 48px; display: ${what === 'hidden' ? 'none' : 'block'}`;
+        document.body.appendChild(graph);
+        const context = graph.getContext('2d');
+        const header = 30;
+        context.fillStyle = '#002';
+        context.fillRect(0, 0, graph.width, graph.height);
+        return (frameMs) => {
+            // The graph moves a column to the left, and the new column is as high as the frame took long.
+            const columns = graph.width - 2;
+            const rows = graph.height - header;
+            context.drawImage(graph, 2, header, columns, rows, 0, header, columns, rows);
+            const height = Math.min(rows, Math.max(1, Math.round(frameMs)));
+            context.fillStyle = '#002';
+            context.fillRect(columns, header, 2, rows);
+            context.fillRect(0, 0, graph.width, header);
+            context.fillStyle = '#0ff';
+            context.fillRect(columns, graph.height - height, 2, height);
+            context.font = 'bold 18px monospace';
+            context.fillText(`frame ${++frames}`, 6, 22);
+        };
+    }
+    return null;
 }
 
 function percentile(sorted, fraction) {
@@ -178,7 +224,7 @@ function continueSuite() {
     const scenes = suite.split(',').filter((scene) => /^[a-z0-9_-]+$/.test(scene));
     const next = numberParam('i', 0) + 1;
     const carried = new URLSearchParams();
-    for (const name of ['label', 'seconds', 'warmup', 'w', 'h', 'fit']) {
+    for (const name of ['label', 'seconds', 'warmup', 'w', 'h', 'fit', 'repaint']) {
         if (query.has(name))
             carried.set(name, query.get(name));
     }
@@ -217,6 +263,7 @@ export async function run({ name, renderer, frame, details = {} }) {
     const scriptTimes = [];
     let drawCalls = 0;
     let triangles = 0;
+    const repaint = createRepainter();
 
     await new Promise((resolve) => {
         let start = -1;
@@ -238,6 +285,9 @@ export async function run({ name, renderer, frame, details = {} }) {
             const scriptMs = performance.now() - before;
             drawCalls = renderer.info.render.calls;
             triangles = renderer.info.render.triangles;
+            // NB: Not counted as the scene's script time, which says the same with and without it.
+            if (repaint)
+                repaint(now - previous);
 
             if (elapsed >= warmupMs && now > previous) {
                 deltas.push(now - previous);
@@ -280,6 +330,7 @@ export async function run({ name, renderer, frame, details = {} }) {
         webgl2: typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext,
         three: THREE.REVISION,
         hiddenDuringRun,
+        repaint: stringParam('repaint', 'nothing'),
         userAgent: navigator.userAgent,
         params: Object.fromEntries(query),
         details,

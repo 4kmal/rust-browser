@@ -1267,3 +1267,274 @@ monitor shows.
 
 These results were measured before the change was committed. Their conditions files name the commit before it,
 `8cd6637c403`, as modified.
+
+## Change 10: the copies that show a frame are made before the next WebGL frame, 4 December 2026
+
+Change 9 left out a page that repaints something of its own every frame, and no scene here was one. This change
+adds such pages to the benchmark, measures what they got, and takes up what it found.
+
+**It did less than was hoped.** The early hand-over of change 9 cannot be given to such a page. What its frames
+lost turned out to depend on whether something else uses the GPU as well. When a second WebGL page did, a page that
+repaints a line of its text every frame put every frame it handed over on the monitor with this change, 99% of the
+pictures within 27 to 30 ms of the one before, where it put up 58 to 60 of 62 before, 99% within 34 to 39 ms. It
+drew four frames in a hundred fewer for that. With the GPU to itself, such a page lost nothing before this change
+either, and the change costs it less than one frame in a hundred. No page draws more frames with it. A second half
+of the change, which did draw more, was measured and taken out again: it made every picture reach the monitor a
+frame later.
+
+### A page that repaints something of its own
+
+A frame-rate meter such as stats.js draws a small 2D canvas every frame. Other pages write a number into their text.
+The scenes here did neither: they change a line of text twice a second. `repaint=` now has a scene do it every
+frame (see [the benchmark's README](../README.md#getting-numbers-that-mean-something)): `text` changes a line of the
+page's text, `canvas` draws a small 2D canvas with a graph, and `hidden` draws that canvas without showing it, as a
+meter draws the graphs that it does not show.
+
+Before this change, on the 200 Hz monitor, one run each (labels `repaintprobe-*-200hz`, on the build of change 9):
+
+| repainted every frame | `instanced` on screen | handed over | 99% of pictures within | `fillrate` on screen | handed over | 99% of pictures within |
+|---|---:|---:|---:|---:|---:|---:|
+| nothing | 67-70 | 67 | 26 ms | 61-63 | 61 | 28 ms |
+| a line of text | 60-65 | 64 | 33 ms | 53-54 | 58 | 37 ms |
+| a 2D canvas | 60-62 | 64 | 32 ms | 54-55 | 58 | 36 ms |
+| a 2D canvas that is not shown | 59-62 | 64 | 33 ms | 53-54 | 58 | 37 ms |
+
+- **Such a page drew about one frame in twenty fewer**: 64 a second instead of 67, and 58 instead of 61. The repaint
+  itself is not what takes the time: the scene's script takes 0.1 ms a frame either way, and these scenes wait for
+  the GPU.
+- **Some of what it drew did not reach the monitor**, about 3 to 8 frames in a hundred.
+- **Its pictures were spaced unevenly**: 99% within 32 to 37 ms of the one before, instead of 26 to 28 ms.
+- **The three kinds came out alike**, the canvas that is not shown too. Its drawing is work for the queue that
+  paints pages, and by the rules of change 9 a frame behind such work is not one that waits for nothing but WebGL
+  drawing. That reading was not checked further.
+
+### Why such a frame cannot be handed over early
+
+The question that led here was whether the early hand-over of change 9 could be given to these frames too. It
+cannot. A frame that repaints a part of the page paints a tile, and a tile is a texture that Windows reads as it is,
+whenever it makes a picture. Handed over before the GPU has painted it, a tile could be shown half painted. A WebGL
+canvas is different only because it reaches Windows through a copy that waits in the GPU's queue behind the drawing.
+
+So these frames keep the later hand-over. What could be changed is what that hand-over cost.
+
+### What the later hand-over does
+
+The frame of such a page is handed over once the GPU has finished it. Where the GPU is the limit, that moment is
+nearly always inside the wait of change 7: the GPU process waits for the frame in flight just before it gives the GPU
+the page's next WebGL frame. So the order there was: the GPU finishes the frame; the GPU process hands it over (it
+has the canvas copied into its swap chain, presents the swap chain, and commits the change of the tiles); then it
+gives the GPU the next WebGL frame. Timers that were built in for this and taken out again showed two things
+(their runs were not kept):
+
+1. **The copy ran in no order with the next WebGL frame.** The copy goes into the queue of the device that paints
+   pages, and the WebGL frame is given to the device that draws WebGL a moment later. Nothing made the GPU do the
+   copy first. When it drew the WebGL frame first, the picture came a whole WebGL frame late, about 15 ms, next to
+   the one after it, and Windows showed one of the two. Change 9 had put the same two in order for the frames that
+   it hands over early. The frames handed over late had no such order.
+2. **The GPU has nothing of the browser's to do while the frame is handed over.** The hand-over took the GPU
+   process 1.25 to 1.4 ms a frame: 0.05 ms to have the copy drawn, 0.27 ms to give that to the GPU, 0.33 ms to
+   present the swap chain, 0.42 ms to commit, and 0.2 ms for the rest. All of it lay between the moment the GPU had
+   finished and the moment it was given the next WebGL frame. A frame takes this GPU about 15 ms in these scenes,
+   so that is the frame in twenty. A page that repaints nothing has its frames handed over early, which takes
+   0.9 ms as well, and that is done while the GPU draws.
+
+The first is what this change puts right. The second looked like time to win back, and is not: see
+[below](#tried-and-not-kept-showing-the-frame-once-the-gpu-has-the-next-webgl-frame).
+
+### The change
+
+- **The queue is marked behind what a later hand-over gave it, and the next WebGL frame waits for that mark.** That
+  puts the copy ahead of the WebGL frame, as change 9 did for its frames. The copies take 0.1 to 0.5 ms.
+- **Nothing else changes.** The frame is shown where it was, before the GPU is given the next WebGL frame.
+- `LADYBIRD_WEBGL_FRAME_COPIES=unordered` leaves the wait out, as before.
+
+### What reaches the monitor
+
+What the frames of such a page lost before this change was not the same from one hour to the next. In the runs
+above, and in the first three rounds of the next section, `instanced` ran at 61 to 64 frames a second with a line of
+text repainted, and lost frames. From the fourth of those rounds on it ran at 67 to 72, with the same code, and lost
+none. Something else on the PC had used the GPU until then. What it was is not known, so one batch here has the GPU
+shared on purpose.
+
+**With the GPU shared** (labels `shared-text-*-200hz`). A second copy of the browser showed `postfx` on the 60 Hz
+monitor for as long as the rounds ran. Three rounds of one run each on the 200 Hz monitor, the order of the two ways
+turned round from one round to the next, a line of text repainted every frame. With the second page on its
+monitor, the window manager made 153 to 179 passes a second:
+
+| the GPU shared, 200 Hz | on screen, a second | handed over | 99% of pictures within | page's 1% low |
+|---|---:|---:|---:|---:|
+| `instanced`, **copies waited for** | 61-63, 60-61, 59-60 | 61, 60, 59 | 27, 28, 28 ms | 46, 44, 41 |
+| `instanced`, the behaviour before | 59-60, 59-61, 57-60 | 63, 63, 61 | 35, 34, 35 ms | 47, 47, 45 |
+| `fillrate`, **copies waited for** | 55, 54, 54 | 55, 54, 54 | 29, 29, 30 ms | 43, 41, 24 |
+| `fillrate`, the behaviour before | 53-58, 53-59, 53-54 | 56, 57, 56 | 35, 37, 39 ms | 42, 45, 42 |
+
+- **Every frame handed over reaches the monitor**: 60 to 61 pictures a second of 60 frames in `instanced` on
+  average, where the behaviour before put up 58 to 60 of 62.
+- **Pictures follow one another more evenly**: 99% of them within 27 to 30 ms of the one before, instead of 34 to
+  39 ms, in each of the three rounds.
+- **The page draws about four frames in a hundred fewer**: 59.9 a second instead of 62.3, and 54.1 instead of 56.3.
+  Those were frames that mostly did not reach the monitor: the pictures on it are as many as before in `fillrate`,
+  and one or two a second more in `instanced`.
+
+The first three rounds of the next section say the same for the time when the GPU was shared with something
+unknown: what was kept (`showing-textgpu-atonce`) put up 62-67, 62-64 and 67-70 pictures a second of 62, 62 and 68
+frames in `instanced`, 99% within 27, 23 and 24 ms, and the behaviour before (`showing-text-unordered`) 59-64, 58-61
+and 60-69 of 64, 62 and 61, within 32, 33 and 32 ms.
+
+**With the GPU to itself** (labels `copies-*-200hz`). Four rounds of one run each for a line of text and for a page
+that repaints nothing, three for the two kinds of 2D canvas, the order turned round from one round to the next. One
+run of 29 had another window in front and was set aside and repeated. The window manager made 194 to 200 passes a
+second before 27 of the 28 runs, and 168 before the other. The PC was at 31 to 86% CPU.
+
+| the GPU to itself, 200 Hz | on screen, a second | handed over | 99% of pictures within |
+|---|---:|---:|---:|
+| `instanced`, text, **copies waited for** | 71-76, 71-76, 71-83, 72-79 | 71, 72, 72, 72 | 22, 20, 22, 21 ms |
+| `instanced`, text, the behaviour before | 72-76, 71-76, 71-75, 72-80 | 72, 72, 72, 72 | 20, 20, 20, 24 ms |
+| `fillrate`, text, **copies waited for** | 63, 63-64, 64-67, 64-67 | 63, 63, 64, 64 | 25, 25, 25, 25 ms |
+| `fillrate`, text, the behaviour before | 64-67, 64, 65-71, 64-65 | 64, 64, 65, 65 | 25, 21, 26, 22 ms |
+| `instanced`, 2D canvas, **copies waited for** | 72-76, 72-79, 71-80 | 72, 72, 72 | 20, 22, 21 ms |
+| `instanced`, 2D canvas, the behaviour before | 70-75, 72-78, 72-79 | 71, 72, 72 | 23, 21, 21 ms |
+| `instanced`, canvas not shown, **copies waited for** | 71-77, 72-75, 72-75 | 72, 72, 73 | 23, 21, 21 ms |
+| `instanced`, canvas not shown, the behaviour before | 72-78, 73, 73-74 | 72, 73, 73 | 23, 20, 20 ms |
+| `instanced`, nothing repainted, **copies waited for** | 76-81, 77, 77, 75 | 77, 77, 77, 75 | 21, 19, 18, 21 ms |
+| `instanced`, nothing repainted, the behaviour before | 75-82, 75-79, 75-79, 76-79 | 76, 75, 76, 76 | 22, 24, 21, 19 ms |
+
+- **Nothing is lost either way.** Every frame handed over reaches the monitor, as evenly with the wait as without.
+  `fillrate` with a 2D canvas, and without anything repainted, says the same.
+- **The wait costs less than one frame in a hundred**: 71.6 frames a second against 71.9 with a line of text in
+  `instanced`, and 63.7 against 64.3 in `fillrate`.
+- **A page that repaints something still draws fewer frames than one that does not**: 72 a second against 76 to 77
+  in `instanced`, and 64 against 68 in `fillrate`. That is the millisecond of the hand-over, which this change
+  leaves where it was.
+
+The scenes that the GPU does not limit, with a line of text repainted (the four rounds above and, for `postfx` and
+`pacing`, five more, labels `pace-text-*-200hz`), the means:
+
+| on screen / handed over | `postfx` (9 runs) | `pacing` (9 runs) | `drawcalls` (4 runs) | `uploads` (4 runs) |
+|---|---:|---:|---:|---:|
+| **copies waited for** | 177 / 194 | 174 / 200 | 98 / 102 | 73 / 73 |
+| the behaviour before | 174 / 194 | 178 / 200 | 94 / 99 | 72 / 72 |
+
+- **No difference shows.** The runs of one way differ from each other by far more than the two ways do: `pacing`
+  put up 162 to 194 pictures a second with the wait and 149 to 197 without.
+- The first four rounds alone had `pacing` at 172 against 188, which is why five more were made: those had 176
+  against 170.
+
+A page that repaints nothing came out the same in `postfx` (186 pictures a second against 192), `pacing` (195
+against 196) and `drawcalls` (150 against 145). `uploads` was lower with the wait in those four rounds, 98 pictures
+a second against 104, so five more were made (labels `uploads-plain-*-200hz`): those had 86 against 79. The scene
+waits for its own script, which took 8 to 16 ms a frame from one run to the next, and nothing sets the two ways
+apart.
+
+### The 60 Hz monitor
+
+Three rounds of one run each with a line of text repainted, the GPU to itself (labels `copies-text-*-60hz`). The
+count on screen is of no use on this monitor, as before.
+
+| 60 Hz, a line of text repainted | `instanced` handed over / page's fps | `fillrate` | `postfx` |
+|---|---:|---:|---:|
+| **copies waited for** | 60, 60, 60 / 73, 75, 74 | 60, 60, 60 / 65, 66, 66 | 60, 60, 60 / 60, 60, 60 |
+| the behaviour before | 60, 60, 60 / 73, 75, 75 | 60, 60, 60 / 65, 65, 66 | 60, 60, 60 / 60, 60, 60 |
+
+Both ways hand over 60 frames a second in every run, 99% of them within 26 to 30 ms of the one before in the two
+scenes that the GPU limits and within 18 ms in `postfx`. Nothing sets the two apart. The GPU was not shared for
+these.
+
+### The check that frames are shown whole
+
+`check-sync.ps1 -Captures 100 -From screen -Monitor DISPLAY2` passes with 512, 192 and 32 steps and `dom=1`, which
+has the page change a line of its text every frame, so that every frame takes the later hand-over, and with 512
+steps without it: 77 to 100 different frames in 100 pictures of the monitor, and none unfinished or mixed.
+
+A pass says no more than it did for change 9: the run that is meant to fail passes too. This change gives the GPU
+nothing sooner than before. It only has the next WebGL frame wait longer.
+
+### Tests
+
+The 41 page tests for WebGL and the 92 unit tests of the GPU process's core pass. All of the browser's page tests
+were run with the change: 20869 pass and 142 are skipped, as before it, and none fails. No test looks at what a
+monitor shows.
+
+### What this leaves
+
+- **A page that repaints something of its own every frame still draws about one frame in twenty fewer** than one
+  that does not, where the GPU is the limit. That is the millisecond in which its frame is handed over, and the
+  window manager composes in it. To get it back, the hand-over would have to be made while the GPU draws, which a
+  tile does not allow. Whether swap chains for everything (`LADYBIRD_COMPOSITION_TEXTURES=off`) serve such a page
+  better was not measured.
+- **Nothing in the benchmark measures how long a frame takes to reach the monitor.** The half of this change that
+  was taken out passed every count here and was a frame late with every picture. It was found by leaving a present
+  out now and then, which the benchmark cannot do.
+- **With the GPU shared, the page draws four frames in a hundred fewer** than without the wait.
+- **What shared the GPU in the earlier runs is not known**, and the batch with the GPU shared has one kind of
+  sharing: a second page of this browser. Another program's use of the GPU was not measured.
+- **The sync check no longer fails when it should**, as before.
+- As before: `drawcalls` puts about four in a hundred fewer of its frames on the monitor since change 9, `pacing`
+  puts 175 to 195 pictures on the monitor of the 200 handed over, and Chrome was not measured with a repaint.
+
+These results were measured before the change was committed. Their conditions files name the commit before it,
+`3c7e574f404`, as modified. The runs of `showing-*`, `plaincheck-*`, `cand-*` and `late-*` are of builds that had
+the half in them that was taken out.
+
+### Tried and not kept: showing the frame once the GPU has the next WebGL frame
+
+The millisecond of the second point above can be taken off the GPU's idle time: give the GPU the copies at once,
+and put the calls that show the frame (the presents and the commit) off until the GPU has been given the next WebGL
+frame. That was built, behind a switch, and measured in five rounds against the behaviour before this change (labels
+`showing-*-200hz`: `later` is this, `unordered` is the behaviour before, and `textgpu-atonce` is what this change
+kept; the switch was named `LADYBIRD_WEBGL_FRAME_SHOWING` then). Ten runs that had another window in front were set
+aside, in the files named `-disturbed`, and repeated. The patch is in
+[`notes/webgl-show-after-next-frame.patch`](../../notes/webgl-show-after-next-frame.patch).
+
+**It drew more frames.** With a line of text repainted every frame, the page drew 66, 65, 65, 70 and 73 frames a
+second in `instanced` where the behaviour before drew 64, 62, 61, 67 and 71, and 60, 58, 58, 64 and 66 in `fillrate`
+against 57, 56, 56, 61 and 64: about four in a hundred more, in every round, and every one of them reached the
+monitor.
+
+**Every picture came about 13 ms later.** Nothing in the benchmark measures how long a frame takes to reach the
+monitor, so this did not show in those rounds. It showed in a run in which every twentieth present was left out
+(built in for this and taken out again; one run each, 26 presents left out in each, and the runs were not kept). The gap
+that the missing picture leaves on the monitor tells when it would have come:
+
+| `instanced` with a line of text repainted, 200 Hz | the picture would have come, after the GPU finished the frame | the frame's text came |
+|---|---:|---:|
+| shown before the GPU is given the next WebGL frame (kept) | 8 ms (4 to 33) | 8 ms (4 to 15) |
+| shown once the GPU has the next WebGL frame | 21 ms (17 to 28) | 22 ms (12 to 26) |
+
+The median, with the least and the most in brackets. The calls themselves were made only 1 to 2 ms later. The
+window manager composes a picture on the GPU, and it gets to do that in the millisecond in which the browser has
+nothing for the GPU. Given the next WebGL frame first, this GPU draws that frame before it composes: the picture
+waits for a whole WebGL frame.
+
+**In a page that repaints nothing, it lost pictures.** Such a page has its frames handed over early, except for the
+two a second in which the scenes change their line of text. Each of those was shown once the GPU had the next WebGL
+frame, so its picture was due a frame late, at the moment of the picture after it, and Windows showed one of the two.
+An event log (built in and taken out again, its runs not kept) had no picture within 16 ms of the GPU finishing
+the frame for 15 of the 16 such frames of one run, and had one 4 to 15 ms after it for each of the 18 of a run that
+showed them before.
+In the rounds (`showing-plain-*`, and `plaincheck-*`, which has all three ways):
+
+| a page that repaints nothing, 200 Hz | `instanced` on screen of handed over | 99% of pictures within | `fillrate` on screen of handed over | 99% of pictures within |
+|---|---:|---:|---:|---:|
+| shown once the GPU has the next WebGL frame | 65-66 of 67, 65-69 of 67, 71 of 73, 73 of 75, 74 of 76, 72-73 of 75 | 30, 30, 27, 27, 26, 26 ms | 58-61 of 60, 58-63 of 60, 64-71 of 66, 66-67 of 68, 65 of 67, 65-69 of 67 | 35, 35, 31, 30, 31, 31 ms |
+| shown before, copies waited for (kept) | 75-79 of 76, 75 of 75 | 23, 23 ms | 67-68 of 67, 67-75 of 67 | 23, 25 ms |
+| the behaviour before | 75-79 of 76, 66-67 of 67, 67-70 of 67, 73-74 of 73, 75-76 of 76, 74-78 of 76, 75-78 of 76 | 22, 24, 23, 20, 21, 25, 22 ms | 67-71 of 68, 60 of 60, 60 of 60, 65-72 of 66, 67-76 of 68, 67-68 of 67, 67 of 67 | 22, 26, 24, 26, 22, 23, 23 ms |
+
+Four frames in a hundred do not make up for a frame's delay on every picture, so this was not kept.
+
+### Tried on the way, and dropped
+
+One or two runs each, on builds between change 9 and this one. The switches named in their conditions files were
+taken out again.
+
+- **A higher GPU priority for the copies, in place of waiting for them** (labels `cand-text-*-200hz`). The queue
+  that paints pages was made with `D3D12_COMMAND_QUEUE_PRIORITY_HIGH`, or the device that draws WebGL was given a
+  lower GPU thread priority, or both. None of it changed what reached the monitor: 60-62, 60-70 and 58-64 pictures
+  a second of 65 frames in `instanced`, against 59-62 of 64 without, and 64-66 of 65 with the wait. With priority in
+  place of the wait before a WebGL frame as well (`LADYBIRD_WEBGL_FRAME_TICKS=drawingfirst`), the slowest hundredth
+  of the page's frames ran at 30 to 32 a second instead of 50.
+- **Presenting at once and committing later** (label `late-text-commitlater-200hz`). The monitor's picture then
+  changed between 64 and 94 times a second for 65 frames handed over, and between 55 and 74 for 59. Windows told of
+  more pictures than there were frames, so parts of a frame went up at different times. The same runs have the
+  other ways: `late-text-nowait` is the behaviour before, `late-text-inline` is what was kept, and
+  `late-text-later` is the showing put off.

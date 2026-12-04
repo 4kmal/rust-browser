@@ -32,7 +32,7 @@ pub fn run(shared: Arc<Shared>, check_now: Event) {
         warning!("the compiled-in keys do not parse ({error}); no release will be accepted");
         Vec::new()
     });
-    let cloud = CloudFeed::configured().unwrap_or_else(|error| {
+    let cloud = CloudFeed::configured(&shared.layout).unwrap_or_else(|error| {
         warning!("the cloud feed is set up wrongly ({error}); only the local feed is read");
         None
     });

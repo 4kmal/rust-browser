@@ -5,6 +5,8 @@
 //! NB: This crate keeps no process-wide state. Both binaries link it, and the tree's lint for Rust crates that other
 //!     crates depend on (Meta/Linters/check_rust_process_wide_state.py) asks for exactly that.
 
+#[cfg(windows)]
+pub mod cloud;
 pub mod feed;
 pub mod files;
 pub mod hex;

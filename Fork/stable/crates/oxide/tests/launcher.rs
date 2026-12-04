@@ -706,12 +706,9 @@ fn installs_an_update_from_the_cloud_feed() {
     let cloud = LocalFeed::new(install.folder.join("cloud"));
     let b = install.publish_into(&cloud, json!({ "runs": [{ "aliveMs": 100 }] }), None);
     let server = FeedServer::start(cloud.folder().to_path_buf(), TOKEN, Some(1000));
+    oxide_core::cloud::save(&install.layout, &server.url(), TOKEN).unwrap();
 
-    let child = install
-        .command(&[])
-        .env("OXIDE_TEST_CLOUD_FEED", format!("{} {TOKEN}", server.url()))
-        .spawn()
-        .unwrap();
+    let child = install.command(&[]).spawn().unwrap();
     assert_eq!(install.finish(child, Duration::from_secs(60)), 0, "{}", install.log());
     assert_eq!(install.runs(&b).len(), 1, "{}", install.log());
     assert_eq!(install.current(), b);

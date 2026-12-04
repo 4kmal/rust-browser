@@ -7,7 +7,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use oxide_core::feed::LocalFeed;
 use oxide_core::layout::Layout;
 use oxide_core::manifest::{MANIFEST_FILE_NAME, PACKAGE_FILE_NAME, SIGNATURE_FILE_NAME};
-use oxide_core::{Context, Error, Result, fail, files, win};
+use oxide_core::{Context, Error, Result, fail, files};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::fs;
@@ -16,8 +16,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const WRANGLER: &str = "wrangler@4.151.3";
-pub const URL_CREDENTIAL: &str = "Oxide/Updates/feed-url";
-pub const TOKEN_CREDENTIAL: &str = "Oxide/Updates/feed-token";
 
 /// Runs wrangler with these arguments, giving `input` on its standard input.
 fn wrangler(arguments: &[&str], input: Option<&str>) -> Result<String> {
@@ -165,9 +163,16 @@ fn tokens_file() -> Result<PathBuf> {
 
 /// Issues a token for a PC (or revokes one), and gives the Worker the new list of token hashes. The list of hashes is
 /// kept in `%USERPROFILE%\.oxide\publish\feed-tokens.txt`, as the Worker's secrets cannot be read back. A token itself
-/// is never stored on this side: it is printed once, or, with `store_locally`, put straight into this PC's Credential
-/// Manager with the feed's address.
-pub fn feed_token(label: &str, revoke: bool, store_locally: bool, feed_url: Option<&str>, config: &Path) -> Result<()> {
+/// is never stored on this side: it is printed once, or, with `store_locally`, put straight into this PC's install
+/// (`stable\cloud-feed.json`, encrypted with DPAPI) with the feed's address, before the Worker learns of it.
+pub fn feed_token(
+    layout: &Layout,
+    label: &str,
+    revoke: bool,
+    store_locally: bool,
+    feed_url: Option<&str>,
+    config: &Path,
+) -> Result<()> {
     if label.is_empty()
         || label.len() > 64
         || !label
@@ -202,6 +207,12 @@ pub fn feed_token(label: &str, revoke: bool, store_locally: bool, feed_url: Opti
         entries.push((label.to_owned(), files::sha256_bytes(new_token.as_bytes())));
         token = Some(new_token);
     }
+    // Kept before the Worker learns of it, so that a token the Worker accepts is never lost.
+    match (&token, store_locally) {
+        (Some(token), true) => oxide_core::cloud::save(layout, feed_url.expect("checked above"), token)?,
+        (None, true) => oxide_core::cloud::remove(layout)?,
+        _ => {}
+    }
     let list = entries
         .iter()
         .map(|(label, hash)| format!("{label}={hash}"))
@@ -211,25 +222,11 @@ pub fn feed_token(label: &str, revoke: bool, store_locally: bool, feed_url: Opti
     wrangler(&["secret", "put", "FEED_TOKENS", "--config", &config_text], Some(&list))?;
     files::write_atomic(&path, format!("{}\n", list.replace(',', "\n")).as_bytes())?;
 
+    let stored = oxide_core::cloud::settings_file(layout).display().to_string();
     match (token, store_locally) {
-        (Some(token), true) => {
-            win::write_credential(URL_CREDENTIAL, "oxide", feed_url.expect("checked above"))?;
-            win::write_credential(TOKEN_CREDENTIAL, "oxide", &token)?;
-            println!(
-                "{}",
-                json!({ "label": label, "stored": "this PC's Credential Manager", "pcs": entries.len() })
-            );
-        }
-        (Some(token), false) => {
-            println!("{}", json!({ "label": label, "token": token, "pcs": entries.len() }));
-        }
-        (None, _) => {
-            if store_locally {
-                let _ = win::delete_credential(TOKEN_CREDENTIAL);
-                let _ = win::delete_credential(URL_CREDENTIAL);
-            }
-            println!("{}", json!({ "label": label, "revoked": true, "pcs": entries.len() }));
-        }
+        (Some(_), true) => println!("{}", json!({ "label": label, "stored": stored, "pcs": entries.len() })),
+        (Some(token), false) => println!("{}", json!({ "label": label, "token": token, "pcs": entries.len() })),
+        (None, _) => println!("{}", json!({ "label": label, "revoked": true, "pcs": entries.len() })),
     }
     Ok(())
 }

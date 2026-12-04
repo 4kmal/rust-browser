@@ -1,6 +1,6 @@
 //! The cloud feed: the same files as the local feed, served by the Worker in Fork/stable/worker from a private R2
-//! bucket to PCs that hold a token. The launcher reads it only when Credential Manager holds its address and token,
-//! which `oxide-release feed-token --store-locally` puts there.
+//! bucket to PCs that hold a token. The launcher reads it only when the install has its address and token
+//! (`stable\cloud-feed.json`, the token encrypted with DPAPI), which `oxide-release feed-token --store-locally` writes.
 
 use crate::log::info;
 use oxide_core::http::Client;
@@ -11,9 +11,6 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
-
-pub const URL_CREDENTIAL: &str = "Oxide/Updates/feed-url";
-pub const TOKEN_CREDENTIAL: &str = "Oxide/Updates/feed-token";
 
 pub struct CloudFeed {
     base: String,
@@ -29,22 +26,12 @@ struct LatestPointer {
 }
 
 impl CloudFeed {
-    /// The cloud feed this PC is set up for, if any. A debug build, as the tests run, can be pointed at a test feed
-    /// with `OXIDE_TEST_CLOUD_FEED=<url> <token>` instead.
-    pub fn configured() -> Result<Option<Self>> {
-        #[cfg(debug_assertions)]
-        if let Ok(value) = std::env::var("OXIDE_TEST_CLOUD_FEED")
-            && let Some((url, token)) = value.split_once(' ')
-        {
-            return Self::new(url, token).map(Some);
+    /// The cloud feed this install is set up for, if any.
+    pub fn configured(layout: &Layout) -> Result<Option<Self>> {
+        match oxide_core::cloud::load(layout)? {
+            Some(settings) => Self::new(&settings.url, &settings.token).map(Some),
+            None => Ok(None),
         }
-        let (Some(url), Some(token)) = (
-            oxide_core::win::read_credential(URL_CREDENTIAL)?,
-            oxide_core::win::read_credential(TOKEN_CREDENTIAL)?,
-        ) else {
-            return Ok(None);
-        };
-        Self::new(&url, &token).map(Some)
     }
 
     fn new(url: &str, token: &str) -> Result<Self> {

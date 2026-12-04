@@ -1,15 +1,11 @@
-//! Windows services that both programs use: DPAPI for the signing key, shortcuts with the app's taskbar identity,
-//! Credential Manager for the cloud feed's token, and dialogs.
+//! Windows services that both programs use: DPAPI for the signing key and the cloud feed's token, shortcuts with the
+//! app's taskbar identity, and dialogs.
 
 use crate::{Context, Result, fail};
 use std::ffi::{OsStr, OsString};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{HLOCAL, LocalFree, PROPERTYKEY};
-use windows::Win32::Security::Credentials::{
-    CRED_FLAGS, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW,
-    CredWriteW,
-};
 use windows::Win32::Security::Cryptography::{
     CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
 };
@@ -157,45 +153,6 @@ pub fn message_box(title: &str, text: &str, is_error: bool) {
     unsafe {
         MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), style);
     }
-}
-
-/// Reads a generic credential's secret (a UTF-16 string, as `cmdkey` stores it), or `None` when there is none.
-pub fn read_credential(target: &str) -> Result<Option<String>> {
-    unsafe {
-        let mut credential: *mut CREDENTIALW = std::ptr::null_mut();
-        if CredReadW(&HSTRING::from(target), CRED_TYPE_GENERIC, None, &mut credential).is_err() {
-            return Ok(None);
-        }
-        let blob = std::slice::from_raw_parts((*credential).CredentialBlob, (*credential).CredentialBlobSize as usize);
-        let units: Vec<u16> = blob
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-            .collect();
-        CredFree(credential as *const _);
-        let secret = String::from_utf16(&units).map_err(|_| crate::Error::new("the stored credential is not text"))?;
-        Ok(Some(secret.trim_end_matches('\0').to_owned()))
-    }
-}
-
-pub fn write_credential(target: &str, user: &str, secret: &str) -> Result<()> {
-    let target = wide(target);
-    let user = wide(user);
-    let blob: Vec<u8> = secret.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let credential = CREDENTIALW {
-        Flags: CRED_FLAGS(0),
-        Type: CRED_TYPE_GENERIC,
-        TargetName: PWSTR(target.as_ptr().cast_mut()),
-        CredentialBlobSize: blob.len() as u32,
-        CredentialBlob: blob.as_ptr().cast_mut(),
-        Persist: CRED_PERSIST_LOCAL_MACHINE,
-        UserName: PWSTR(user.as_ptr().cast_mut()),
-        ..Default::default()
-    };
-    unsafe { CredWriteW(&credential, 0).context("storing a credential") }
-}
-
-pub fn delete_credential(target: &str) -> Result<()> {
-    unsafe { CredDeleteW(&HSTRING::from(target), CRED_TYPE_GENERIC, None).context("deleting a credential") }
 }
 
 /// Lets `pcwstr` borrow a wide string for a call.

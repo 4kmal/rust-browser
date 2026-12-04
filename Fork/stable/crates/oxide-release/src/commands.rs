@@ -114,6 +114,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
             &options.path("--wrangler-config")?,
         ),
         "feed-token" => crate::cloud::feed_token(
+            &options.layout()?,
             options.required("--label")?,
             options.switch("--revoke"),
             options.switch("--store-locally"),

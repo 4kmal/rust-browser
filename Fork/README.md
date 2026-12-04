@@ -109,6 +109,7 @@ $env:LADYBIRD_WEBGL_SYNC = 'finish'; .\Fork\run.ps1 https://threejs.org/examples
 | `run.ps1` | Starts the built browser with a separate profile. |
 | `stable/` | Oxide, the stable app: its launcher, release tool, cloud feed Worker and `ship.ps1`; see [stable/README.md](stable/README.md). |
 | `ci/windows-environment.ps1` | Prepares a GitHub Windows runner for `fork-ci.yml`. |
+| `ci/setup/` | Ladybird's CI setup action without its macOS steps, whose third-party action the fork's Actions settings do not allow. Compare it with `.github/actions/setup` after a rebase. |
 | `bench/` | WebGL benchmark scenes and the tools that record their results; see [bench/README.md](bench/README.md). |
 | `notes/webgpu-trial.md` | What a trial of WebGPU through Dawn showed, what it would cost, and a recommendation. |
 | `trials/webgpu-dawn/` | The trial itself: builds Dawn with the browser's package manager and draws into the browser's kind of shared texture (`.\Fork\trials\webgpu-dawn\build.ps1`). |

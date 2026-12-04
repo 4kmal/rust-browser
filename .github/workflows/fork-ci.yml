@@ -58,7 +58,7 @@ jobs:
       - name: Build environment
         shell: pwsh
         run: ./Fork/ci/windows-environment.ps1
-      - uses: ./.github/actions/setup
+      - uses: ./Fork/ci/setup
         id: setup
         with: { os: Windows, arch: x86_64, toolchain: ClangCL, build_preset: Release }
       - uses: ./.github/actions/cache-restore
@@ -109,7 +109,7 @@ jobs:
       - name: Build environment
         shell: pwsh
         run: ./Fork/ci/windows-environment.ps1
-      - uses: ./.github/actions/setup
+      - uses: ./Fork/ci/setup
         id: setup
         with: { os: Windows, arch: x86_64, toolchain: ClangCL, build_preset: Release }
       - uses: ./.github/actions/cache-restore
@@ -192,7 +192,7 @@ jobs:
         run: |
           mkdir -p /mnt/build && ln -s /mnt/build Build
           df -h / /mnt; nproc; clang --version | head -1
-      - uses: ./.github/actions/setup
+      - uses: ./Fork/ci/setup
         id: setup
         with: { os: Linux, arch: x86_64, toolchain: Clang, build_preset: Release }
       - uses: ./.github/actions/cache-restore
@@ -243,7 +243,7 @@ jobs:
       - name: Build on the second disk
         shell: bash
         run: mkdir -p /mnt/build && ln -s /mnt/build Build
-      - uses: ./.github/actions/setup
+      - uses: ./Fork/ci/setup
         id: setup
         with: { os: Linux, arch: x86_64, toolchain: Clang, build_preset: Release }
       - uses: ./.github/actions/cache-restore

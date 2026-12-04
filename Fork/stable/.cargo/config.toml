@@ -1,0 +1,3 @@
+# Build output goes beside the browser's, in the folder the repository ignores (relative to Fork\stable).
+[build]
+target-dir = "../../Build/stable-tools"

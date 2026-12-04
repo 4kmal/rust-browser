@@ -1,0 +1,4 @@
+# The public Ed25519 keys whose signatures the stable app accepts, one per line: the key in base64, then a comment.
+# The launcher has them compiled in and refuses every release that none of them signed. The private key never leaves
+# the publishing PC (%USERPROFILE%\.oxide\update-signing, protected with DPAPI); see Fork\stable\README.md.
+yAckbmgX0WDOEJGUM8uk6acDfOGiE4eyHhdRbaKMP+Q=  the publishing PC's key, made 2026-12-04T15:14:58Z

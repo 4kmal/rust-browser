@@ -1,0 +1,33 @@
+[package]
+name = "oxide"
+version = "0.1.0"
+description = "Oxide.exe: starts the stable browser, keeps it up to date and restarts it on a new build"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+autobins = false
+build = "build.rs"
+
+[[bin]]
+name = "Oxide"
+path = "src/main.rs"
+
+# A stand-in for ladybird.exe in the launcher's tests; it is never packaged.
+[[bin]]
+name = "oxide-fake-browser"
+path = "src/fake_browser.rs"
+test = false
+doc = false
+
+[dependencies]
+oxide-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
+[dev-dependencies]
+ed25519-dalek.workspace = true
+zip.workspace = true

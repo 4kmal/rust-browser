@@ -15,15 +15,19 @@ param(
     [Parameter(Mandatory = $true)] [string] $Crate,
     # Only tests whose name contains this run.
     [string] $Filter = '',
-    [int] $Jobs = 10
+    [int] $Jobs = 10,
+    # The build folder, if not Build\release (CI builds into Build).
+    [string] $BuildDir = '',
+    # Whether to load the Visual Studio environment (CI has its own).
+    [switch] $NoEnvironment
 )
 
 $ErrorActionPreference = 'Stop'
 if ($Crate -notmatch '^[a-z0-9_]+$') { throw 'A crate name has only small letters, digits and underscores.' }
 
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-. (Join-Path $root 'Fork\env.ps1')
-$buildDir = Join-Path $root 'Build\release'
+if (-not $NoEnvironment) { . (Join-Path $root 'Fork\env.ps1') }
+$buildDir = if ($BuildDir) { (Resolve-Path $BuildDir).Path } else { Join-Path $root 'Build\release' }
 
 # What the build itself would run for the crate's tests.
 $commands = & ninja -C $buildDir -t commands "$Crate-test"

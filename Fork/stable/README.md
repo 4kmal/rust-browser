@@ -1,0 +1,168 @@
+# Oxide, the stable app
+
+Oxide is this fork's browser installed as an app of its own, for daily use, beside the dev builds that are rebuilt all
+the time. Dev builds run from `Build\release`; Oxide runs from `%LOCALAPPDATA%\Oxide` and changes only when you choose
+**Restart to update**.
+
+| | Oxide (stable) | Dev builds |
+|---|---|---|
+| Runs from | `%LOCALAPPDATA%\Oxide\stable\app\versions\<release>\` | `Build\release\bin\` |
+| Started by | the Start menu or Desktop shortcut "Oxide" | `Fork\run.ps1` |
+| Profile | `%LOCALAPPDATA%\Oxide\profile` | `C:\lb-profile` (`run.ps1`), or `%LOCALAPPDATA%\Oxide\Profiles\developer` |
+| Window icon | Oxide's | Ladybird's |
+| Updates itself | yes, from the local feed and (once set up) the cloud feed | never |
+
+An installed Ladybird is a third, separate browser: neither of these reads or changes `%LOCALAPPDATA%\Ladybird`.
+
+## The loop
+
+1. Change and test the browser as usual, in `Build\release`.
+2. Commit, then **ship to stable**: `.\Fork\stable\ship.ps1`.
+3. Within seconds, every Oxide window shows a card: **Restart to update**, **What's new**, **Later**.
+4. **Restart to update** quits the browser and starts the new build, with your windows and tabs (not private ones).
+5. Not happy with it? **Help → Roll Back to Build …** goes back, and that build is never offered again.
+
+## Ship to stable
+
+```powershell
+.\Fork\stable\ship.ps1                         # the usual case
+.\Fork\stable\ship.ps1 -Notes 'Faster WebGL'   # notes of your own
+.\Fork\stable\ship.ps1 -Force                  # ship uncommitted changes too (the release says so)
+.\Fork\stable\ship.ps1 -Full                   # also run the whole page-test suite (about 15 minutes)
+.\Fork\stable\ship.ps1 -SkipR2                 # this PC only
+```
+
+| Step | What happens |
+|---|---|
+| 1. The tree | It must be committed, unless `-Force`; the release then says it has uncommitted changes. |
+| 2. Dev browser | None may run from `Build\release\bin`, whose files the build replaces. |
+| 3. Notes | Unless `-Notes`, the subjects of the commits since the commit the last release was built from. |
+| 4. Build | `Fork\build.ps1`, then the launcher and `oxide-release` (`cargo build --release` in `Fork\stable`). |
+| 5. Checks | The launcher's tests, the 41 WebGL page tests and the compositor's Rust tests; `-Full` adds every page test. |
+| 6. Pack | `oxide-release pack`, then the packed copy is started on its own (another folder, a bare `PATH`) on a local page and on one over HTTPS. |
+| 7. Publish | `oxide-release publish-local` signs the release and writes it to `%LOCALAPPDATA%\Oxide\feed`; then the cloud feed, if set up. |
+
+It prints one line at the end: the release id, the commit and where it went. A ship takes about four minutes after a
+small change. Its log and test results stay in `Build\stable-ship\<time>\`.
+
+What stops a ship: uncommitted changes (commit, or `-Force`), a dev browser that runs (close it), a failed build or
+test (fix it), a packed copy that does not load a page (usually a library or Qt plugin the package lacks; see
+`crates\oxide-core\src\package.rs`), or a missing signing key (see "Keys").
+
+## What you see in Oxide
+
+- **The card**, in every window, once a newer release is installed beside the running one: "A new Oxide build is ready
+  to install" (or "Oxide 0.2.0 is ready…" when the version changed), the commit, branch and date, and up to three notes.
+  - **Restart to update** quits as the menu's Quit does: a page may ask to stay, and running downloads ask first. If
+    anything says no, nothing restarts and the card comes back.
+  - **What's new** lists every note.
+  - **Later** hides that release's card; a newer release, or **Check for Oxide Updates**, shows one again.
+- **After a restart**, one card says what happened: restarted on a new build, rolled back, or rolled back by itself.
+- **Help menu**: **Check for Oxide Updates**, **What's New in This Build**, **Roll Back to Build …**.
+
+## Rolling back
+
+- **Help → Roll Back to Build …** returns to the build that ran before the current one. The build you left goes into
+  `stable\skipped.json` and is never offered again; the next ship is.
+- **Start menu → "Oxide (previous build)"** does the same before anything starts, for a build that will not start.
+- **By itself**: a new build that shows no window within a minute, or ends before it shows one, is rolled back and
+  skipped. A build that started once is never rolled back for crashing later.
+- **Offline**, with Oxide closed: `Build\stable-tools\release\oxide-release.exe roll-back`.
+
+## How it works
+
+`Oxide.exe` is a launcher. It starts `versions\<current>\bin\ladybird.exe --profile-path <profile> <your arguments>`
+and stays its parent; the browser's side is `UI/Qt/StableChannel.cpp`, which does nothing unless the launcher started it.
+
+| Direction | How |
+|---|---|
+| Launcher to browser | `OXIDE_STABLE_DIR` and three other variables; `stable\status.json` (state, current, previous and ready releases, notice) |
+| Browser to launcher | the exit code: 0 quit, 90 restart, 91 restart to update, 92 roll back; `stable\prefs.json` (Later, notices seen); `stable\browser.json` (up, with its first window); an event for "check now" |
+
+- **Releases sit side by side.** A new release is unpacked into a folder of its own while the old one runs; nothing
+  that runs is ever replaced. Pruning keeps the current, previous and ready releases.
+- **One launcher per install.** A second start (a link from another app) hands its arguments to the first, which passes
+  them to the browser once its window is up; a second launch never starts a browser of its own.
+- **Consoles stay hidden.** `ladybird.exe` and its helpers are console programs; started with `CREATE_NO_WINDOW`, they
+  share one hidden console.
+- **Helpers are tracked.** The browser runs in a job object; helpers that outlive it by five seconds are ended before
+  the next build starts. The job never ends anything when the launcher itself ends.
+- **The taskbar** groups Oxide's windows under the AppUserModelID `Oxide.Browser`, which the shortcuts carry too, so a
+  pinned Oxide starts the launcher, not one release's program.
+- **The launcher updates itself** at a cold start, from the launcher its current release came with; the one before is
+  kept as `Oxide.previous.exe`.
+- **Crash reports stay on this PC.** The launcher points `LADYBIRD_REPORTS_ENDPOINT` at nothing: Oxide is a modified
+  build, and its reports are not Ladybird's to triage. "Report a bug" in the menu still opens Ladybird's tracker.
+- **Logs**: `stable\logs\oxide.log` (the launcher) and `stable\logs\browser.log` (the browser's output).
+
+### Where things live
+
+| What | Where |
+|---|---|
+| Launcher | `%LOCALAPPDATA%\Oxide\stable\app\Oxide.exe` |
+| Releases | `%LOCALAPPDATA%\Oxide\stable\app\versions\<id>\` (`bin\`, `share\`, `launcher\`, `licenses\`, `release.json`) |
+| Records | `%LOCALAPPDATA%\Oxide\stable\current.json`, `previous.json`, `skipped.json`, `status.json`, `prefs.json` |
+| Local feed | `%LOCALAPPDATA%\Oxide\feed\` (`releases\<id>\`, `releases.json`, `latest.json`) |
+| Profile | `%LOCALAPPDATA%\Oxide\profile\` |
+| Signing key | `%USERPROFILE%\.oxide\update-signing\ed25519.key.dpapi` |
+| Cloud feed settings | `%USERPROFILE%\.oxide\publish\` |
+
+## Releases and trust
+
+A release is `oxide.zip` and `manifest.json`, which records the release id (`YYYYMMDD-HHMMSS-<commit>`, in UTC), the
+version from `VERSION`, the commit and branch, whether it had uncommitted changes, the notes, and the package's size and
+SHA-256. `manifest.sig` is an Ed25519 signature over the manifest's exact bytes.
+
+The launcher accepts a release only when a key compiled into it (`keys\trusted.pub`) signed the manifest, and only
+installs a package whose size and SHA-256 match it. Entries of the zip that could reach outside their folder are
+refused. Whatever fails is never offered, and the error shows in the status.
+
+### Keys
+
+The private key lives only on the publishing PC: `%USERPROFILE%\.oxide\update-signing\ed25519.key.dpapi`, encrypted
+with DPAPI for the Windows user who made it, so it is useless as a copied file. **Keep a backup of that folder**, made
+by the same Windows user: without the key, installed copies accept no further releases and must be reinstalled.
+
+To replace a lost key: `oxide-release keygen --trusted Fork\stable\keys\trusted.pub` (after moving the old folder
+aside), commit `trusted.pub`, ship once, and reinstall Oxide, since the installed launcher only trusts the keys it was
+built with.
+
+## Install
+
+On the publishing PC, after a first ship, with Oxide closed:
+
+```powershell
+Build\stable-tools\release\oxide-release.exe install
+```
+
+It installs the newest release of the local feed, puts the launcher in place, and creates the shortcuts "Oxide"
+(Start menu and Desktop) and "Oxide (previous build)" (Start menu). `--no-shortcuts` and `--no-launch` leave those
+out; `--root <folder>` installs elsewhere, as the tests do. Uninstall: close Oxide, delete `%LOCALAPPDATA%\Oxide` and
+the three shortcuts.
+
+## Certificates
+
+`certs\cacert.pem` is Mozilla's list of root certificates as curl publishes it (https://curl.se/ca/cacert.pem), checked
+against the SHA-256 published beside it. The browser's network process trusts it (`bin\cacert.pem`). `ship.ps1` warns
+once it is more than 60 days old; to refresh it, download both files, check the hash, replace the file and commit.
+
+## Tests
+
+```powershell
+cargo test --manifest-path Fork\stable\Cargo.toml          # the library, and the launcher run against a stand-in browser
+.\Fork\stable\tests\real-browser.ps1                       # the real browser in a temporary install, on DISPLAY2
+```
+
+`real-browser.ps1` packs `Build\release`, installs it into a temporary folder, and checks: the browser is the
+launcher's child and runs from its release's folder; no console opens; the AppUserModelID; a second launch is handed
+over; a newer release is installed beside the running one and the card shows; **Restart to update** (pressed through
+UI Automation) restarts on it with the tabs back and says so; closing the window ends everything. It reads window
+metadata only, never what is on screen.
+
+## Limits
+
+- **This PC only, for now.** The build is tuned for this PC's processor and relies on the Visual C++ runtime installed
+  here; another PC needs a portable build and the runtime.
+- **Security fixes come with rebases.** Oxide has Ladybird's fixes only up to the commit the fork is based on.
+- **A dev browser blocks a ship**, because both use `Build\release`.
+- **Private tabs do not come back** after a restart, as with Ladybird's own restart.

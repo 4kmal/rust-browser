@@ -1,0 +1,22 @@
+[package]
+name = "oxide-release"
+version = "0.1.0"
+description = "Packs, signs, publishes and installs Oxide releases on the publishing PC"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "oxide-release"
+path = "src/main.rs"
+
+[dependencies]
+oxide-core.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

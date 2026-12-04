@@ -1,0 +1,44 @@
+# The stable app (Oxide) beside the dev builds: its launcher and updater, and the tool that packs, signs and publishes
+# its releases. A workspace of its own, apart from the browser's (Cargo.toml at the root of the tree): it is built by
+# Fork\stable\ship.ps1 and by Fork CI, never by CMake, and its tests run without a build of the browser.
+[workspace]
+members = ["crates/oxide-core", "crates/oxide", "crates/oxide-release"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+license = "BSD-2-Clause"
+publish = false
+rust-version = "1.98"
+
+[workspace.dependencies]
+oxide-core = { path = "crates/oxide-core" }
+base64 = "0.22.1"
+ed25519-dalek = "3.0.0"
+getrandom = "0.3.4"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.149"
+sha2 = "0.11.1"
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinHttp",
+    "Win32_Security",
+    "Win32_Security_Credentials",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+# A launcher that panics ends without taking the browser with it; there is nothing to unwind for.
+panic = "abort"
+lto = "thin"
+debug = "line-tables-only"

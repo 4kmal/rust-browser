@@ -1,0 +1,6 @@
+{
+    "name": "oxide-updates",
+    "private": true,
+    "type": "module",
+    "description": "Oxide's cloud feed Worker; deployed with wrangler, tested with node --test worker.test.mjs"
+}

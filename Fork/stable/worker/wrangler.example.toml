@@ -1,0 +1,18 @@
+# The cloud feed's Worker. The real configuration lives outside the repository, at
+# %USERPROFILE%\.oxide\publish\wrangler.toml, made from this one with the account id filled in and `main` pointing
+# at this folder's worker.js. See Fork/stable/README.md, "The cloud feed".
+name = "oxide-updates"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+account_id = "<your Cloudflare account id>"
+workers_dev = true
+
+# Nothing about who asked for what is kept.
+[observability]
+enabled = false
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "oxide-updates"
+
+# The secret FEED_TOKENS (`label=<sha256 of the token>`, comma-separated) is set with oxide-release feed-token.

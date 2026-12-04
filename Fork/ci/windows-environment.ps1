@@ -11,6 +11,21 @@
 $ErrorActionPreference = 'Stop'
 $workspace = $env:GITHUB_WORKSPACE
 
+# The runner's Visual Studio has a C++ library that refuses Clang older than 22 (STL1000), and the runner has LLVM 20;
+# this PC builds with 22.1.8.
+$llvmVersion = '22.1.8'
+$clang = 'C:\Program Files\LLVM\bin\clang-cl.exe'
+$installed = if (Test-Path $clang) { (& $clang --version | Select-Object -First 1) } else { '' }
+if ($installed -notmatch "clang version $([regex]::Escape($llvmVersion))") {
+    Write-Host "Installing LLVM $llvmVersion (the runner has: $installed)"
+    choco upgrade -y llvm --version=$llvmVersion --no-progress --allow-downgrade
+    if ($LASTEXITCODE -ne 0 -or -not ((& $clang --version | Select-Object -First 1) -match $llvmVersion)) {
+        $installer = Join-Path $env:RUNNER_TEMP "LLVM-$llvmVersion-win64.exe"
+        Invoke-WebRequest -Uri "https://github.com/llvm/llvm-project/releases/download/llvmorg-$llvmVersion/LLVM-$llvmVersion-win64.exe" -OutFile $installer
+        Start-Process -FilePath $installer -ArgumentList '/S' -Wait
+    }
+}
+
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (-not $vs) { throw 'No Visual Studio with the C++ x64 tools on this runner' }

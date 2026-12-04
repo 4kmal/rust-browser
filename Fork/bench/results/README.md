@@ -20,6 +20,12 @@ about 45 pictures a second in the two scenes that the GPU limits, not the 78 and
 [Change 8](#change-8-a-frame-waits-for-the-webgl-drawing-it-shows-4-december-2026) has the count, the reason, and
 what was done.
 
+**A fourth thing, found later on 4 December, applies to change 8:** its section gets the reason wrong. A WebGL canvas
+is not a texture that Windows reads as it is, and no frame reached Windows before its picture was drawn. Its numbers
+stand. The section has a correction at its top, and
+[Change 9](#change-9-a-frame-that-waits-only-for-webgl-drawing-is-handed-over-at-once-4-december-2026) has how a
+canvas does reach Windows.
+
 ## Baseline, 1 December 2026
 
 Upstream `6f8a31e5187` with no change to the browser's code (fork commit `3a9fb8ba1fa`), three runs each.
@@ -808,6 +814,19 @@ pages? Answering it needed a count of what reaches the monitor, and that count s
 fewer pictures on the monitor than it handed over, the fence of change 1 had let frames be handed over before the GPU
 had drawn them, and swap chains do put more pictures on the monitor where the GPU is the limit.
 
+> **Corrected on 4 December, with change 9.** The numbers in this section stand. Its account of the cause does not,
+> in two places. First, a WebGL canvas is not one of the textures that Windows shows as they are (point 1 under "Why
+> frames were handed over in pairs"): each canvas has a swap chain of its own, and its newest buffer is copied into
+> that when a frame is handed over. Second, no frame "reached Windows before its picture was drawn" (point 2 there,
+> the paragraph after the list, and "handed over before the GPU had drawn them" above): the copy and the swap
+> chain's hand-over go into the queue that the fence holds back, so Windows had the picture only once it was drawn,
+> before this change too. What made the pairs is what the second point under "The change" says: the page's next
+> WebGL frame got to the GPU ahead of the copy that shows this one. Finishing a frame late made the wait of change 7
+> apply to it, and the wait is what helped: the rows "without the wait" gain nothing. Finishing it late also moved
+> its hand-over to the later moment, and that is where the fifth of the frames went that this section leaves lost.
+> [Change 9](#change-9-a-frame-that-waits-only-for-webgl-drawing-is-handed-over-at-once-4-december-2026) hands such
+> frames over early again and keeps the wait. That is the first point under "What this leaves", built.
+
 ### Counting pictures on the monitor
 
 `on-screen.py` asks Windows each time its window manager has made a new picture for one monitor, and `collect.py`
@@ -1051,3 +1070,200 @@ a monitor shows, so none of them covers what this change is about: that is in th
 
 These results were measured before the change was committed. Their conditions files name the commit before it,
 `94954edb64f`, as modified.
+
+## Change 9: a frame that waits only for WebGL drawing is handed over at once, 4 December 2026
+
+Change 8 left the default losing a fifth of its frames between the hand-over and the monitor where the GPU is the
+limit, and pointed at handing a WebGL canvas over the way a swap chain is. Reading the code for that showed that a
+canvas already goes to Windows through a swap chain, and that only the moment of its hand-over was late. With this
+change the moment is the early one for a frame that changes nothing but WebGL canvases, and every such frame reaches
+the monitor: 68 pictures a second of 68 frames in `instanced` and 62 of 62 in `fillrate`, where the hand-over of
+change 8 put up 50 to 54 of 70 and 45 to 47 of 63.
+
+### How a WebGL canvas reaches Windows
+
+Change 8's section has this wrong (see the correction at its top). What the code does:
+
+1. On Direct3D, the buffers that a page's WebGL canvas draws into are made to be copied into a swap chain
+   (`OpenGLContext::allocate_d3d_color_buffer`). A canvas that is a layer of its own has a swap chain of its own.
+   When a frame is handed over, the canvas's newest buffer is copied into that swap chain and the swap chain is
+   presented (`update_placed_content` and `show_changes` in `window_server/direct_composition/remote_layer.rs`). The
+   buffer is not a texture that Windows reads as it is.
+   [Change 2](#change-2-tried-and-not-kept-showing-webgl-buffers-without-a-copy-1-december-2026) tried that and was
+   not kept.
+2. The copy and the present are calls into the queue of the device that paints pages, and the fence of change 1
+   holds that queue until the page's WebGL frame is drawn. So whenever the hand-over is made, Windows gets the
+   picture only after the GPU has drawn it.
+3. Where Windows can show the browser's textures as they are, the GPU process hands every frame over only once the
+   GPU has finished it: the page's own tiles are such textures, and Windows reads them whenever it makes a picture.
+   Change 8 made a frame that shows WebGL drawing finish when that drawing is done, and so moved the hand-over of
+   the canvas to that later moment along with it. By 2, a canvas does not need that.
+
+The later moment is the one that loses frames. Change 8 measured that for swap chains (`paths2-swapchains-late`), and
+its "Why swap chains handed over early reach the monitor one for one" says why.
+
+### The change
+
+- **The GPU process notes which frames wait for nothing but a page's WebGL drawing.** A frame is one if it is
+  submitted while the queue is held back by such drawing, gives the queue no work of its own, and nothing given to
+  the queue before it is unfinished. All that such a frame shows new is WebGL canvases.
+- **Such a frame is handed over as soon as it is submitted.** Its copies and presents go into the queue behind the
+  drawing that they show.
+- **It has finished once those copies are made.** The queue is marked again behind them. The wait before a page's
+  next WebGL frame is given to the GPU (changes 7 and 8) so takes in the copy, and that frame cannot get to the GPU
+  ahead of it. That order is what ended the pairs of change 8.
+- **The buffers that such a frame shows stay taken until the GPU has finished the frame.** With the early hand-over
+  they would otherwise be free as soon as the next frame is handed over, which can be before the copy from them is
+  made, and the page could be given one to draw into.
+- **Every other frame is handed over as before**, once the GPU has finished it. A frame of a page that repaints
+  something of its own along with its canvas is one of those.
+- `LADYBIRD_WEBGL_FRAME_HAND_OFF=finished` brings the hand-over of change 8 back.
+
+With `LADYBIRD_COMPOSITION_TEXTURES=off`, a frame behind WebGL drawing now likewise has finished only once its copy
+into the window's swap chain is made.
+
+### What reaches the monitor
+
+Two batches on the 200 Hz monitor, both on the build with this change, the hand-over of change 8 through the switch.
+
+- **First batch** (labels `handoff-*-200hz`): the new hand-over, the previous one, swap chains for everything
+  (`LADYBIRD_COMPOSITION_TEXTURES=off`) and Chrome, in that order, four rounds of one run each. The PC was in use:
+  63 to 90% CPU before the runs, and the window manager made 155 to 196 passes a second. **Two of the four runs of
+  the new hand-over were measured with another window covering the browser's**: the monitor's picture did not change
+  while their scenes ran, so they have no count, and `run-suite.ps1` noted another window in front for those two and
+  one more. What a page draws while nobody can see it says little, so this batch alone did not settle anything.
+- **Second batch** (labels `handoff2-*-200hz`): the new and the previous hand-over, five rounds of one run each, the
+  order turned round from one round to the next. A run with another window in front, or without the count, was to
+  be set aside and repeated. None was. The PC was quieter: 38 to 76% CPU before the runs, and 194 to 200 passes a
+  second in nine runs of ten (172 in the other).
+
+Where Windows told of several pictures at once, the count is a range, as in change 8.
+
+| `instanced`, 200 Hz | on screen, a second | handed over | 99% of pictures within | page's 1% low |
+|---|---:|---:|---:|---:|
+| **the new hand-over**, second batch (`handoff2-early`) | 67, 68-72, 68-71, 68, 67-68 | 67, 69, 69, 68, 69 | 24, 22, 23, 24, 26 ms | 55, 58, 57, 54, 58 |
+| the previous hand-over, second batch (`handoff2-late`) | 49, 49-50, 49-57, 53-60, 50-52 | 70, 71, 70, 69, 70 | 33, 34, 33, 33, 34 ms | 59, 59, 59, 57, 56 |
+| **the new hand-over**, first batch (`handoff-early`) | none, 67-75, none, 68 | 68, 67, 69, 68 | 23, 23 ms | 55, 57, 57, 55 |
+| the previous hand-over, first batch (`handoff-late`) | 52-53, 54-57, 61-62, 60-63 | 70, 69, 68, 67 | 33, 34, 34, 36 ms | 60, 56, 54, 50 |
+| swap chains, first batch (`handoff-swapchains`) | 68, 68-71, 68-69, 68 | 68, 69, 69, 68 | 22, 22, 26, 20 ms | 50, 58, 48, 57 |
+| Chrome, first batch (`handoff-chrome`), which drew 73, 72, 73, 72 | 56-92, 56-89, 57-89, 57-94 | | 31, 32, 38, 32 ms | 34, 34, 36, 35 |
+
+| `fillrate`, 200 Hz | on screen, a second | handed over | 99% of pictures within | page's 1% low |
+|---|---:|---:|---:|---:|
+| **the new hand-over**, second batch | 61-63, 62, 61-62, 61, 62 | 61, 62, 62, 62, 62 | 28, 23, 24, 28, 24 ms | 52, 53, 53, 53, 51 |
+| the previous hand-over, second batch | 43-50, 45-46, 47-52, 45, 44 | 63, 63, 63, 63, 63 | 39, 37, 37, 36, 37 ms | 50, 55, 52, 54, 51 |
+| **the new hand-over**, first batch | none, 61, none, 62 | 62, 61, 64, 62 | 23, 24 ms | 52, 42, 51, 51 |
+| the previous hand-over, first batch | 46-47, 49, 53-55, 53 | 64, 63, 62, 62 | 37, 36, 37, 38 ms | 53, 54, 51, 50 |
+| swap chains, first batch | 62-64, 62-66, 62-64, 62-67 | 62, 62, 62, 62 | 24, 23, 27, 28 ms | 52, 54, 52, 53 |
+| Chrome, first batch, which drew 66, 66, 66, 66 | 56-63, 47-63, 55-64, 51-67 | | 38, 44, 42, 45 ms | 30, 32, 30, 30 |
+
+- **Every frame that is handed over reaches the monitor.** In the second batch that is on average 68 to 69 pictures
+  a second of 68 frames in `instanced`, and 61 to 62 of 62 in `fillrate`. The previous hand-over put up 50 to 54 of
+  70, and 45 to 47 of 63. That is 26 to 38% more pictures on the monitor, and more in each of the five rounds. The
+  two runs of the first batch that have a count say the same.
+- **Pictures follow one another more evenly**: 99% of them within 22 to 28 ms of the one before, instead of 33 to
+  39 ms.
+- **It is level with swap chains for everything**, which put up 68 to 69 of 68, and 62 to 65 of 62, in the first
+  batch.
+- **The page draws about two frames in a hundred fewer**: 68.3 a second instead of 70.0, and 61.7 instead of 63.0,
+  fewer in each of the five rounds. The wait before its next WebGL frame now takes in the copy.
+- **Chrome's count is a range again**, too wide to place it: between 56 and all of the 72 to 73 frames it drew in
+  `instanced`, and between 47 and all of the 66 in `fillrate`.
+
+The log of frames handed over ("shown 99% ms" in the summary) has, for the new hand-over, the moments at which frames
+were painted, as that is when they are now handed over: 99% within 28 to 32 ms of the one before, against 16 to 18 ms
+for the previous hand-over, whose moments are those at which the GPU had finished. On the monitor it is the other
+way round, as the tables show, so those are the times given there.
+
+### The other scenes
+
+The second batch, five runs each, the mean of the five:
+
+| on screen / handed over / page's fps | `postfx` | `pacing` | `drawcalls` | `uploads` |
+|---|---:|---:|---:|---:|
+| **the new hand-over** | 176 / 200 / 205 | 175 / 200 / 200 | 127 / 135 / 136 | 92 / 92 / 92 |
+| the previous hand-over | 177 / 198 / 198 | 175 / 200 / 200 | 133 / 136 / 137 | 90 / 90 / 90 |
+
+- **`postfx` and `pacing` show no difference on the monitor.** `postfx` is handed over 196 to 200 times a second in
+  every run of both batches with the new hand-over. With the previous one it is 198 to 199 in the second batch and
+  187 to 190 in the first.
+- **The tenth of `postfx`'s frames that change 8 cost is not seen here, with either hand-over.** Change 8's rounds
+  had 157 to 170 frames handed over a second for what is "the previous hand-over" here. Its code differs from
+  change 8's in one call (finished work is collected before a frame is submitted behind WebGL drawing), and the PC
+  was not as busy. Which of the two it was is not known.
+- **`drawcalls` loses about four in a hundred of its frames on the way to the monitor that it did not lose before.**
+  The new hand-over put up 91 to 98% of what it handed over (94% on average), the previous one 97 to 100% (98%). The
+  share was the lower one in each of the five rounds: by less than a point in one, and by six to nine points in
+  two. In pictures that is 127 a second against 133, with runs of 119 to 137 and 126 to 137, so the counts alone
+  would not show it. Why was not looked into. This page hands a frame over every 7 ms, and its script, not the GPU,
+  sets that pace.
+- **`uploads` shows no difference**: 92 against 90.
+- **`pacing` still puts 175 pictures on the monitor of the 200 handed over**, either way.
+
+In the first batch `drawcalls` and `uploads` came out lower with the new hand-over (107 and 70 frames handed over a
+second against 111 and 77). Three of those four runs had another window in front, which is why the second batch was
+made. The two runs of the first batch that have a count put up 147 and 159 pictures a second in `postfx` (the
+previous hand-over: 127 to 155), 144 and 138 in `pacing` (107 to 166), 113 and 103 in `drawcalls` (87 to 120), and
+76 and 70 in `uploads` (62 to 83).
+
+### The 60 Hz monitor
+
+Three ways, four rounds of one run each (labels `handoff-*-60hz`, the first batch). No run had another window in
+front. The count on screen is of no use on this monitor: it came to 79 pictures a second in `postfx`. What reaches
+this monitor was not counted.
+
+| `instanced`, 60 Hz | handed over | page's fps | 99% of hand-overs within | page's 1% low |
+|---|---:|---:|---:|---:|
+| **the new hand-over** | 60, 60, 60, 60 | 69, 69, 70, 71 | 29, 29, 29, 40 ms | 57, 55, 56, 58 |
+| the previous hand-over | 60, 60, 60, 60 | 70, 72, 72, 72 | 28, 28, 29, 28 ms | 52, 58, 58, 55 |
+| swap chains | 60, 60, 60, 60 | 71, 72, 72, 72 | 27, 27, 27, 27 ms | 57, 58, 58, 58 |
+
+| `fillrate`, 60 Hz | handed over | page's fps | 99% of hand-overs within | page's 1% low |
+|---|---:|---:|---:|---:|
+| **the new hand-over** | 60, 60, 60, 60 | 60, 62, 62, 63 | 18, 32, 32, 32 ms | 60, 52, 53, 54 |
+| the previous hand-over | 60, 60, 60, 60 | 60, 65, 60, 60 | 18, 31, 18, 18 ms | 60, 55, 60, 60 |
+| swap chains | 60, 60, 60, 60 | 60, 64, 60, 60 | 17, 30, 17, 17 ms | 60, 55, 60, 60 |
+
+- **Every way hands over 60 frames a second in every run**, in `postfx` too. Change 8 had `fillrate` at 58 a second
+  in two runs of four. No run of any way fell below 60 here.
+- **`fillrate`, which this GPU draws just over 60 times a second, kept to the monitor's steps in one run of four
+  with the new hand-over, and in three of four with the others.** In the other runs the page drew 62 to 65 frames
+  for the 60, the slowest hundredth of its frames ran at 52 to 55 a second, and 1% of the hand-overs came two
+  refreshes after the one before.
+
+### The check that frames are shown whole
+
+`check-sync.ps1 -Captures 100 -From screen -Monitor DISPLAY2` passes with 512, 192 and 32 steps, and with 512 steps
+and `dom=1`: 77 to 99 different frames in 100 pictures of the monitor, and none unfinished.
+
+**A pass says less than it did.** The run that is meant to fail, with `LADYBIRD_WEBGL_SYNC=none`, passes on this build
+too, with either hand-over (see [the benchmark's README](../README.md#checking-that-frames-are-shown-whole)). So that
+no frame is shown before it is drawn rests on reading the code and not on a test: the fence holds the queue, the copy
+and the present are in that queue in order, a frame is handed over early only if it has nothing else for the queue,
+and the buffers stay taken until the copy is made.
+
+### Tests
+
+The 41 page tests for WebGL and the 92 unit tests of the GPU process's core pass. All of the browser's page tests
+were run with the change: 20869 pass and 142 are skipped, as before it, and none fails. No test looks at what a
+monitor shows.
+
+### What this leaves
+
+- **A page that repaints something of its own every frame keeps the later hand-over**, and with it the loss of
+  change 8: a frame counter in the page's text, or a 2D canvas over the WebGL one. The scenes here change their text
+  twice a second. No scene that does it every frame was measured (`dom=1` of the sync check is one, and only says
+  that such frames are whole).
+- **`drawcalls` puts about four in a hundred fewer of its frames on the monitor**, for a reason not looked into.
+- **`fillrate` on the 60 Hz monitor kept to the monitor's steps less often.**
+- **The page draws two frames in a hundred fewer where the GPU is the limit.**
+- **`pacing` puts 175 pictures on the monitor of the 200 handed over.** Frame ticks still come from a timer and not
+  from the monitor's refresh.
+- **Several pages at once were not measured**, nor a canvas that is not a layer of its own, whose frames keep the
+  later hand-over.
+- **The sync check no longer fails when it should.** Until it does, nothing here tests that a frame is whole when
+  it is shown.
+- **Chrome's count is still a range**, and the count works on one monitor of this PC.
+
+These results were measured before the change was committed. Their conditions files name the commit before it,
+`8cd6637c403`, as modified.

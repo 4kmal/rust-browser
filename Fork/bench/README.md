@@ -93,9 +93,15 @@ nothing but whole frames. To see it fail, run it with nothing ordering the two G
 .\Fork\bench\check-sync.ps1 -Environment 'LADYBIRD_WEBGL_SYNC=none'
 ```
 
-That is the easy case: the GPU finishes each frame long before it is shown. The hard case is a GPU that needs longer
-than one refresh of the monitor for a frame, looked at as it leaves the monitor's output and not as the window
-manager redraws the window on request:
+That run failed when the check was written, with change 1. On the build of 4 December it passes on this PC, with 32
+steps from the window and with 512 from the screen, so a pass of the check says less than it did: nothing at hand
+shows that it would still catch a frame that is shown too soon. The likely reason is that the GPU process now
+gives the GPU what shows a frame before it gives it the page's next frame, and the GPU keeps to that order by itself.
+Which change did that was not looked for.
+
+The check without the variable is the easy case: the GPU finishes each frame long before it is shown. The hard case
+is a GPU that needs longer than one refresh of the monitor for a frame, looked at as it leaves the monitor's output
+and not as the window manager redraws the window on request:
 
 ```powershell
 .\Fork\bench\check-sync.ps1 -Captures 100 -Steps 512 -From screen -Monitor DISPLAY1
@@ -210,8 +216,11 @@ time a scene was measured. Five things to know when reading it:
   twice; none of the browsers measured here does.
 - Asking Windows for this costs the window manager a little GPU time per picture, the same for every browser.
 
-A result without the count means that the tool wrote no log for the run. `run-suite.ps1` says when the tool stopped by
-itself, and keeps what it printed in `results\logs\stats\<label>\screen-errors.log`.
+A result without the count means one of two things. Either the tool wrote no log for the run: `run-suite.ps1` says
+when the tool stopped by itself, and keeps what it printed in `results\logs\stats\<label>\screen-errors.log`. Or the
+monitor's picture did not change while the scene was measured, because another window covered the browser's:
+`run-suite.ps1` then says that another window was in front. The page drew all the same, so such a run has every other
+number, of a page that nobody could see. Leave it out and run it again.
 
 The third is "shown fps" in the summary. It comes from a log that upstream's browser writes when started with
 `--stats-log-dir=<folder>`: one line for every frame its GPU process shows. `run-suite.ps1` turns the log on (in

@@ -10,7 +10,7 @@ the time. Dev builds run from `Build\release`; Oxide runs from `%LOCALAPPDATA%\O
 | Started by | the Start menu or Desktop shortcut "Oxide" | `Fork\run.ps1` |
 | Profile | `%LOCALAPPDATA%\Oxide\profile` | `C:\lb-profile` (`run.ps1`), or `%LOCALAPPDATA%\Oxide\Profiles\developer` |
 | Window icon | Oxide's | Ladybird's |
-| Updates itself | yes, from the local feed and (once set up) the cloud feed | never |
+| Updates itself | yes, from the local feed and the cloud feed | never |
 
 An installed Ladybird is a third, separate browser: neither of these reads or changes `%LOCALAPPDATA%\Ladybird`.
 
@@ -40,7 +40,7 @@ An installed Ladybird is a third, separate browser: neither of these reads or ch
 | 4. Build | `Fork\build.ps1`, then the launcher and `oxide-release` (`cargo build --release` in `Fork\stable`). |
 | 5. Checks | The launcher's tests, the 41 WebGL page tests and the compositor's Rust tests; `-Full` adds every page test. |
 | 6. Pack | `oxide-release pack`, then the packed copy is started on its own (another folder, a bare `PATH`) on a local page and on one over HTTPS. |
-| 7. Publish | `oxide-release publish-local` signs the release and writes it to `%LOCALAPPDATA%\Oxide\feed`; then the cloud feed, if set up. |
+| 7. Publish | `oxide-release publish-local` signs the release and writes it to `%LOCALAPPDATA%\Oxide\feed`; then `publish-r2` uploads it to the cloud feed, when `%USERPROFILE%\.oxide\publish\wrangler.toml` exists. |
 
 It prints one line at the end: the release id, the commit and where it went. A ship takes about four minutes after a
 small change. Its log and test results stay in `Build\stable-ship\<time>\`.
@@ -105,7 +105,8 @@ and stays its parent; the browser's side is `UI/Qt/StableChannel.cpp`, which doe
 | Local feed | `%LOCALAPPDATA%\Oxide\feed\` (`releases\<id>\`, `releases.json`, `latest.json`) |
 | Profile | `%LOCALAPPDATA%\Oxide\profile\` |
 | Signing key | `%USERPROFILE%\.oxide\update-signing\ed25519.key.dpapi` |
-| Cloud feed settings | `%USERPROFILE%\.oxide\publish\` |
+| This install's cloud feed | `%LOCALAPPDATA%\Oxide\stable\cloud-feed.json` (the token encrypted with DPAPI) |
+| Publishing to the cloud feed | `%USERPROFILE%\.oxide\publish\` (`wrangler.toml`, `feed-tokens.txt`, `feed-url.txt`) |
 
 ## Releases and trust
 
@@ -126,6 +127,36 @@ by the same Windows user: without the key, installed copies accept no further re
 To replace a lost key: `oxide-release keygen --trusted Fork\stable\keys\trusted.pub` (after moving the old folder
 aside), commit `trusted.pub`, ship once, and reinstall Oxide, since the installed launcher only trusts the keys it was
 built with.
+
+## The cloud feed
+
+Every ship also goes to a private Cloudflare R2 bucket, served read-only by a Worker (`worker/worker.js`) to PCs that
+hold a token. An install reads it every fifteen minutes, and on **Check for Oxide Updates**, when it has the feed's
+address and a token in `stable\cloud-feed.json` (the token encrypted with DPAPI for the Windows user). On the
+publishing PC the local feed has every release first, so the cloud matters for other PCs; it also keeps every release
+off this PC's disk.
+
+| Piece | Where |
+|---|---|
+| Worker | `worker/worker.js` (GET and HEAD only; 401 before the path is looked at without a known token; ETags, ranges) |
+| Its configuration | `%USERPROFILE%\.oxide\publish\wrangler.toml`, made from `worker/wrangler.example.toml`; never in the repository |
+| Bucket | private; `releases\<id>\…`, `releases.json`, `latest.json`, as the local feed |
+| Token hashes | the Worker's secret `FEED_TOKENS`, and `%USERPROFILE%\.oxide\publish\feed-tokens.txt` (hashes only) |
+
+```powershell
+$config = "$env:USERPROFILE\.oxide\publish\wrangler.toml"
+npx --yes wrangler@4.151.3 deploy --config $config                                   # deploy the Worker
+Build\stable-tools\release\oxide-release.exe publish-r2 --wrangler-config $config      # upload the newest release (ship.ps1 does this)
+Build\stable-tools\release\oxide-release.exe feed-token --label this-pc --store-locally --feed-url <the Worker's address> --wrangler-config $config
+Build\stable-tools\release\oxide-release.exe feed-token --label other-pc --wrangler-config $config   # prints a token once, for another PC
+Build\stable-tools\release\oxide-release.exe feed-token --label other-pc --revoke --wrangler-config $config
+node --test Fork\stable\worker\worker.test.mjs                                          # the Worker's tests
+```
+
+The uploads and the token list go through `wrangler`, logged in to the Cloudflare account (`npx wrangler login`); the
+Worker itself never writes. Uploads follow the local feed's order (a release's files, then `releases.json`, then
+`latest.json`), and releases the local feed has pruned are deleted from the bucket too. A release from the cloud is
+checked exactly as one from the local feed, so even a feed that was tampered with cannot install anything unsigned.
 
 ## Install
 

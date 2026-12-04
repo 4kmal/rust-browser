@@ -34,6 +34,32 @@ rebuild what changed.
 ```
 
 `run.ps1` gives the build a profile folder of its own (`C:\lb-profile`), so it does not touch an installed Ladybird.
+The build is called Oxide, and a run without `--profile-path` keeps its profile in `%LOCALAPPDATA%\Oxide`, never in an
+installed Ladybird's folder.
+
+## Oxide, the stable app
+
+Oxide is this fork's browser installed as an app of its own (`%LOCALAPPDATA%\Oxide`, Start menu "Oxide"), for daily
+use beside the dev builds. It updates itself from signed releases: `.\Fork\stable\ship.ps1` builds, tests, packs,
+signs and publishes one, and Oxide then offers **Restart to update**. See [stable/README.md](stable/README.md).
+
+## CI
+
+`.github/workflows/fork-ci.yml` runs on every push to `windows-perf`, on GitHub's free standard runners (Ladybird's
+own workflows in that folder only run in Ladybird's repository, on paid runners, and are switched off here):
+
+| Job | What it does |
+|---|---|
+| Oxide's launcher and cloud feed | Formatting and tests of `stable/` (Rust and the Worker), on Windows. Minutes. |
+| Windows, third-party libraries | Configures the Release build on `windows-2025`, which builds the libraries into vcpkg's binary cache. |
+| Windows, build and test | Builds everything and runs `ctest`. |
+| Linux, third-party libraries; build and test | The same on `ubuntu-24.04`, in Ladybird's CI image (Ubuntu 26.04, Qt 6.10). |
+
+Built from scratch, the libraries take longer than one job may run (six hours), so the library jobs save what they
+finished even when they are cut off, and the next run goes on from there. The repository variable `FORK_CI_MODE` sets
+how far a run goes: `probe` (tools and caches), `deps` (the libraries) or `full` (the default). The runners have no
+graphics processor, so test failures do not fail a run until the tests that need one are known. CI never signs or
+publishes anything.
 
 ## Changes to the browser
 
@@ -53,6 +79,9 @@ are in [bench/results/README.md](bench/results/README.md).
 | Before the GPU process gives the GPU a page's next WebGL frame, it waits for the copies that show a frame it has just handed over. A page that repaints something of its own every frame (its text, or a 2D canvas such as a frame-rate meter) keeps the later hand-over of the row above: a part of the page that is repainted is a texture that Windows reads as it is. The copies of such a frame ran in no order with the next WebGL frame. When something else uses the GPU as well, every frame handed over now reaches the monitor, and the pictures follow one another more evenly (99% within 27 to 30 ms instead of 34 to 39 ms), for four frames in a hundred fewer drawn. With the GPU to itself nothing was lost before either, and the wait costs under one frame in a hundred. No page draws more frames for this. | `Services/Compositor/CompositorState.cpp`, `Services/Compositor/Rust/src/core/presenting.rs` | `LADYBIRD_WEBGL_FRAME_COPIES=unordered` leaves the wait out. |
 | Two switches for comparing the two ways the GPU process has of handing frames to Windows: textures that Windows shows as they are (the default where Windows can), and swap chains that frames are copied into. Swap chains put every frame on the monitor where the GPU is the limit. The default did not until the row above, and is level with them since. | `Services/Compositor/Rust/src/window_server/direct_composition/` | `LADYBIRD_COMPOSITION_TEXTURES=off` has frames copied into swap chains. `LADYBIRD_COMPOSITION_HAND_OFF=finished` has those handed over only once the GPU has finished the frame, as textures are. |
 | The log of frames shown (`--stats-log-dir=<folder>`) works on Windows. It stopped the browser at startup. | `Libraries/LibCore/StatsLog.cpp` | |
+| Closing the last window ends the browser with 0. It crashed on its way out (an access violation): an event still queued held the Hub's UI connection, whose destructor then used the application after it was gone. | `Services/Hub/ConnectionFromUI.cpp` | |
+| A second start with the profile of a browser that runs (a link from another app) hands its URLs over and ends with 0. It failed an assertion after handing them over, as it connected a UI to a Hub that had already stopped. | `UI/Qt/Application.cpp` | |
+| A build can be given another name and data folder (`LADYBIRD_PRODUCT_NAME`, `LADYBIRD_DATA_DIRECTORY_NAME`); this fork builds as Oxide. The browser's side of the stable app (update notices, restarts through its launcher, taskbar identity) does nothing unless Oxide's launcher started it. | `Libraries/LibCore/`, `Libraries/LibWebView/`, `UI/Qt/StableChannel.cpp` | |
 
 Frames handed to Windows are not yet pictures on the monitor. The fourth to sixth rows count the first. The second
 was first counted for the seventh, with `bench/on-screen.py`.
@@ -78,6 +107,8 @@ $env:LADYBIRD_WEBGL_SYNC = 'finish'; .\Fork\run.ps1 https://threejs.org/examples
 | `env.ps1` | Loads the build environment into the current PowerShell session. |
 | `build.ps1` | Configures and builds into `Build\release`. |
 | `run.ps1` | Starts the built browser with a separate profile. |
+| `stable/` | Oxide, the stable app: its launcher, release tool, cloud feed Worker and `ship.ps1`; see [stable/README.md](stable/README.md). |
+| `ci/windows-environment.ps1` | Prepares a GitHub Windows runner for `fork-ci.yml`. |
 | `bench/` | WebGL benchmark scenes and the tools that record their results; see [bench/README.md](bench/README.md). |
 | `notes/webgpu-trial.md` | What a trial of WebGPU through Dawn showed, what it would cost, and a recommendation. |
 | `trials/webgpu-dawn/` | The trial itself: builds Dawn with the browser's package manager and draws into the browser's kind of shared texture (`.\Fork\trials\webgpu-dawn\build.ps1`). |

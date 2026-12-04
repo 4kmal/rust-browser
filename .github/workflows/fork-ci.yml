@@ -1,0 +1,304 @@
+# The fork's own checks, on GitHub's free standard runners. Ladybird's workflows in this folder only run in Ladybird's
+# repository, on paid runners; this one builds and tests the fork on windows-2025 and ubuntu-24.04, and never signs or
+# publishes anything. See Fork/README.md, "CI".
+#
+# Built from scratch, the third-party libraries take longer than one job may run on these runners. The `deps` jobs
+# only configure, which builds them into vcpkg's binary cache, and save that cache even when they are cut off, so that
+# the next run goes on from where they stopped. The repository variable FORK_CI_MODE says how far a run goes: `probe`
+# (the tools and the caches only), `deps` (the libraries), or `full` (everything; the default).
+name: Fork CI
+
+on:
+  push:
+    branches: [windows-perf]
+    paths-ignore: ['**.md', 'Fork/notes/**', 'Fork/bench/**']
+  workflow_dispatch:
+
+concurrency:
+  group: fork-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  MODE: ${{ vars.FORK_CI_MODE || 'full' }}
+
+jobs:
+  stable-app:
+    name: Oxide's launcher and cloud feed
+    if: github.repository != 'LadybirdBrowser/ladybird'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Rust toolchain
+        shell: pwsh
+        run: rustup toolchain install; cargo --version
+      - name: Formatting
+        shell: pwsh
+        run: cargo fmt --all --check --manifest-path Fork/stable/Cargo.toml
+      - name: Launcher, release tool and library tests
+        shell: pwsh
+        run: cargo test --locked --manifest-path Fork/stable/Cargo.toml
+      - name: Worker tests
+        shell: pwsh
+        run: node --test Fork/stable/worker/worker.test.mjs
+
+  windows-deps:
+    name: Windows, third-party libraries
+    if: github.repository != 'LadybirdBrowser/ladybird'
+    runs-on: windows-2025
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Tools the shared actions expect
+        shell: pwsh
+        run: choco install -y ccache pkgconfiglite --no-progress
+      - name: Build environment
+        shell: pwsh
+        run: ./Fork/ci/windows-environment.ps1
+      - uses: ./.github/actions/setup
+        id: setup
+        with: { os: Windows, arch: x86_64, toolchain: ClangCL, build_preset: Release }
+      - uses: ./.github/actions/cache-restore
+        id: cache
+        with:
+          os: Windows
+          arch: x86_64
+          toolchain: ClangCL
+          cache_key_extra: Release
+          ccache_path: ${{ steps.setup.outputs.ccache_path }}
+          sccache_path: ${{ steps.setup.outputs.sccache_path }}
+          vcpkg_cache_path: ${{ steps.setup.outputs.vcpkg_cache_path }}
+      - name: Configure, which builds the third-party libraries
+        id: configure
+        if: env.MODE != 'probe'
+        timeout-minutes: 325
+        working-directory: 'B:\'
+        shell: pwsh
+        run: |
+          $env:LADYBIRD_SOURCE_DIR = 'B:\'; $env:VCPKG_ROOT = 'B:\Build\vcpkg-release'
+          cmake --preset Release -B Build -DLADYBIRD_BASELINE_CPU_TARGET=ON -DLADYBIRD_ENABLE_UPDATE_CHECK=OFF `
+            -DLADYBIRD_PRODUCT_NAME=Oxide -DLADYBIRD_DATA_DIRECTORY_NAME=Oxide `
+            -DVCPKG_TARGET_TRIPLET=x64-windows -DVCPKG_HOST_TRIPLET=x64-windows
+      - name: Save the libraries, also when cut off
+        if: always() && env.MODE != 'probe' && steps.cache.outputs.vcpkg_cache_primary_key != ''
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ steps.setup.outputs.vcpkg_cache_path }}
+          key: ${{ steps.cache.outputs.vcpkg_cache_primary_key }}${{ steps.configure.outcome != 'success' && format('-partial-{0}-{1}', github.run_id, github.run_attempt) || '' }}
+      - name: Check that a cache saves on this branch
+        if: env.MODE == 'probe'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: Fork/ci
+          key: fork-ci-probe-windows-${{ github.run_id }}-${{ github.run_attempt }}
+
+  windows-build:
+    name: Windows, build and test
+    needs: windows-deps
+    if: github.repository != 'LadybirdBrowser/ladybird' && (vars.FORK_CI_MODE || 'full') == 'full'
+    runs-on: windows-2025
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Tools the shared actions expect
+        shell: pwsh
+        run: choco install -y ccache pkgconfiglite --no-progress
+      - name: Build environment
+        shell: pwsh
+        run: ./Fork/ci/windows-environment.ps1
+      - uses: ./.github/actions/setup
+        id: setup
+        with: { os: Windows, arch: x86_64, toolchain: ClangCL, build_preset: Release }
+      - uses: ./.github/actions/cache-restore
+        id: cache
+        with:
+          os: Windows
+          arch: x86_64
+          toolchain: ClangCL
+          cache_key_extra: Release
+          ccache_path: ${{ steps.setup.outputs.ccache_path }}
+          sccache_path: ${{ steps.setup.outputs.sccache_path }}
+          vcpkg_cache_path: ${{ steps.setup.outputs.vcpkg_cache_path }}
+      - name: Configure
+        working-directory: 'B:\'
+        shell: pwsh
+        run: |
+          $env:LADYBIRD_SOURCE_DIR = 'B:\'; $env:VCPKG_ROOT = 'B:\Build\vcpkg-release'
+          cmake --preset Release -B Build -DLADYBIRD_BASELINE_CPU_TARGET=ON -DLADYBIRD_ENABLE_UPDATE_CHECK=OFF `
+            -DLADYBIRD_PRODUCT_NAME=Oxide -DLADYBIRD_DATA_DIRECTORY_NAME=Oxide `
+            -DVCPKG_TARGET_TRIPLET=x64-windows -DVCPKG_HOST_TRIPLET=x64-windows
+      - name: Build
+        id: build
+        timeout-minutes: 300
+        working-directory: 'B:\'
+        shell: pwsh
+        run: |
+          $env:LADYBIRD_SOURCE_DIR = 'B:\'; $env:VCPKG_ROOT = 'B:\Build\vcpkg-release'
+          cmake --build Build
+      - name: Keep only the compiler cache this build used
+        if: always()
+        shell: pwsh
+        run: ccache --evict-older-than=1d; ccache -s; sccache --stop-server; exit 0
+      - name: Save the compiler caches
+        if: always() && steps.cache.outputs.ccache_primary_key != ''
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ steps.setup.outputs.ccache_path }}
+          key: ${{ steps.cache.outputs.ccache_primary_key }}
+      - name: Save the Rust compiler cache
+        if: always() && steps.cache.outputs.sccache_primary_key != ''
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ steps.setup.outputs.sccache_path }}
+          key: ${{ steps.cache.outputs.sccache_primary_key }}
+      - name: Tests
+        if: steps.build.outcome == 'success'
+        timeout-minutes: 90
+        # The runner has no graphics processor; which tests need one is still to be found, so failures do not fail
+        # the run yet (Fork/README.md, "CI").
+        continue-on-error: true
+        working-directory: 'B:\'
+        shell: pwsh
+        run: |
+          $env:LADYBIRD_SOURCE_DIR = 'B:\'
+          ctest --test-dir Build --output-on-failure --timeout 1800 -E 'LibWebAccessibilityBridge|AccessibilityBridgeMac'
+      - name: Keep the test results
+        if: always() && steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: windows-test-results
+          path: Build/Tests/LibWeb/test-web/test-dumps/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  linux-deps:
+    name: Linux, third-party libraries
+    if: github.repository != 'LadybirdBrowser/ladybird'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    # Ladybird's CI image: Ubuntu 26.04 with Qt 6.10, GCC 16 and LLVM 22. The runner's second disk, /mnt, has the room
+    # the build needs.
+    container:
+      image: ghcr.io/ladybirdbrowser/ladybird-ci:2026.11.21
+      options: --ulimit core=1
+      volumes: ['/mnt:/mnt']
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Build on the second disk
+        shell: bash
+        run: |
+          mkdir -p /mnt/build && ln -s /mnt/build Build
+          df -h / /mnt; nproc; clang --version | head -1
+      - uses: ./.github/actions/setup
+        id: setup
+        with: { os: Linux, arch: x86_64, toolchain: Clang, build_preset: Release }
+      - uses: ./.github/actions/cache-restore
+        id: cache
+        with:
+          os: Linux
+          arch: x86_64
+          toolchain: Clang
+          cache_key_extra: Release
+          ccache_path: ${{ steps.setup.outputs.ccache_path }}
+          sccache_path: ${{ steps.setup.outputs.sccache_path }}
+          vcpkg_cache_path: ${{ steps.setup.outputs.vcpkg_cache_path }}
+      - name: Configure, which builds the third-party libraries
+        id: configure
+        if: env.MODE != 'probe'
+        timeout-minutes: 325
+        shell: bash
+        env: { CC: clang, CXX: clang++ }
+        run: |
+          cmake --preset Release -B Build -DLADYBIRD_BASELINE_CPU_TARGET=ON -DLADYBIRD_ENABLE_UPDATE_CHECK=OFF \
+            -DLADYBIRD_PRODUCT_NAME=Oxide -DLADYBIRD_DATA_DIRECTORY_NAME=Oxide \
+            -DPython3_EXECUTABLE=${{ env.pythonLocation }}/bin/python
+      - name: Save the libraries, also when cut off
+        if: always() && env.MODE != 'probe' && steps.cache.outputs.vcpkg_cache_primary_key != ''
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ steps.setup.outputs.vcpkg_cache_path }}
+          key: ${{ steps.cache.outputs.vcpkg_cache_primary_key }}${{ steps.configure.outcome != 'success' && format('-partial-{0}-{1}', github.run_id, github.run_attempt) || '' }}
+      - name: Check that a cache saves on this branch
+        if: env.MODE == 'probe'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: Fork/ci
+          key: fork-ci-probe-linux-${{ github.run_id }}-${{ github.run_attempt }}
+
+  linux-build:
+    name: Linux, build and test
+    needs: linux-deps
+    if: github.repository != 'LadybirdBrowser/ladybird' && (vars.FORK_CI_MODE || 'full') == 'full'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    container:
+      image: ghcr.io/ladybirdbrowser/ladybird-ci:2026.11.21
+      options: --ulimit core=1
+      volumes: ['/mnt:/mnt']
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Build on the second disk
+        shell: bash
+        run: mkdir -p /mnt/build && ln -s /mnt/build Build
+      - uses: ./.github/actions/setup
+        id: setup
+        with: { os: Linux, arch: x86_64, toolchain: Clang, build_preset: Release }
+      - uses: ./.github/actions/cache-restore
+        id: cache
+        with:
+          os: Linux
+          arch: x86_64
+          toolchain: Clang
+          cache_key_extra: Release
+          ccache_path: ${{ steps.setup.outputs.ccache_path }}
+          sccache_path: ${{ steps.setup.outputs.sccache_path }}
+          vcpkg_cache_path: ${{ steps.setup.outputs.vcpkg_cache_path }}
+      - name: Configure
+        shell: bash
+        env: { CC: clang, CXX: clang++ }
+        run: |
+          cmake --preset Release -B Build -DLADYBIRD_BASELINE_CPU_TARGET=ON -DLADYBIRD_ENABLE_UPDATE_CHECK=OFF \
+            -DLADYBIRD_PRODUCT_NAME=Oxide -DLADYBIRD_DATA_DIRECTORY_NAME=Oxide \
+            -DPython3_EXECUTABLE=${{ env.pythonLocation }}/bin/python
+      - name: Build
+        id: build
+        timeout-minutes: 300
+        shell: bash
+        run: cmake --build Build
+      - name: Keep only the compiler cache this build used
+        if: always()
+        shell: bash
+        env: { CCACHE_DIR: '${{ steps.setup.outputs.ccache_path }}' }
+        run: ccache --evict-older-than=1d; ccache -s; sccache --stop-server || true
+      - name: Save the compiler caches
+        if: always() && steps.cache.outputs.ccache_primary_key != ''
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ steps.setup.outputs.ccache_path }}
+          key: ${{ steps.cache.outputs.ccache_primary_key }}
+      - name: Save the Rust compiler cache
+        if: always() && steps.cache.outputs.sccache_primary_key != ''
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ steps.setup.outputs.sccache_path }}
+          key: ${{ steps.cache.outputs.sccache_primary_key }}
+      - name: Start PulseAudio
+        shell: bash
+        run: pulseaudio --system -D --exit-idle-time=-1 --disallow-module-loading || true
+      - name: Tests
+        if: steps.build.outcome == 'success'
+        timeout-minutes: 90
+        continue-on-error: true
+        shell: bash
+        run: ctest --test-dir Build --output-on-failure --timeout 1800 -E 'LibWebAccessibilityBridge|AccessibilityBridgeMac'
+      - name: Keep the test results
+        if: always() && steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: linux-test-results
+          path: Build/Tests/LibWeb/test-web/test-dumps/
+          retention-days: 7
+          if-no-files-found: ignore

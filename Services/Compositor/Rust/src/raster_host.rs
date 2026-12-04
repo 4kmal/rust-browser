@@ -273,6 +273,10 @@ pub struct FfiRasterHost {
     /// Submits the GPU work drawn into the surface, or into the surfaces the window server shows where it is null,
     /// answering a token that `compositor_core_gpu_work_finished` hands back once it is done, on a later turn.
     pub submit_frame: unsafe extern "C" fn(*mut c_void, u64, *const PaintingSurface) -> u64,
+    /// Whether the frame of the token, which was submitted last, gave the GPU no work of its own, and waits for nothing
+    /// but drawing that a window server shows by a copy it takes in the order of the GPU's work, as that of a client's
+    /// WebGL frame on Windows.
+    pub frame_waits_only_for_drawing_shown_by_copy: unsafe extern "C" fn(*mut c_void, u64) -> bool,
     /// Calls `compositor_core_frame_ready_for_hand_off` with the token on a later turn, once the work is scheduled.
     pub hand_off_once_gpu_work_is_scheduled: unsafe extern "C" fn(*mut c_void, u64),
     /// Takes note of the GPU work that has finished, fires the display ticks that were asked for and whose time has
@@ -731,6 +735,14 @@ impl RasterHost {
         let surface = surface.map_or(std::ptr::null(), Rc::as_ptr);
         // SAFETY: The host outlives this, and the surface is live.
         unsafe { (self.0.submit_frame)(self.host(), context_id.0, surface) }
+    }
+
+    /// Whether the frame submitted last, of the token, hands a window server nothing new but what it shows by a copy
+    /// that it takes in the order of the GPU's work. Such a frame can be handed off once its work is scheduled, even to
+    /// a window server that reads what it shows as it is in no order with that work.
+    pub fn frame_waits_only_for_drawing_shown_by_copy(&self, token: u64) -> bool {
+        // SAFETY: The host outlives this.
+        unsafe { (self.0.frame_waits_only_for_drawing_shown_by_copy)(self.host(), token) }
     }
 
     pub fn hand_off_once_gpu_work_is_scheduled(&self, token: u64) {

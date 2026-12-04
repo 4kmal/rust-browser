@@ -15,7 +15,8 @@ use crate::presenting::{ContextPresenting, NestedContexts, PresentingEnvironment
 use crate::raster_host::{FrameHandOff, RasterHost};
 use crate::remote_layers::{RemoteLayer, ResizeNotice};
 use crate::surfaces::painting_surface::PaintingSurface;
-use crate::window_server::{Frame, FrameSublayer};
+use crate::surfaces::presentable_surface::PresentableSurfaceLease;
+use crate::window_server::{Frame, FrameSublayer, PlacedContent, SublayerContent};
 use libcompositing_rust::display_list::commands::CompositorContextId;
 use libcompositing_rust::display_list::replay::{CompositedContexts, NoCompositedContexts, ResolvedCompositedContext};
 use libcompositing_rust::ipc_types::{
@@ -37,6 +38,11 @@ pub(crate) struct PendingAsyncPresent {
     was_cancelled: bool,
     was_delivered: bool,
     delivery: Delivery,
+    /// Whether the frame is handed off before the GPU has finished it for having nothing new but what the window
+    /// server shows by copies. Those are made on the GPU once the frame is handed off, so what they are made of stays
+    /// as it is until the GPU has finished the frame, even where a later frame has taken its place by then.
+    keeps_copied_content_until_gpu_work_is_finished: bool,
+    copied_content_kept_until_gpu_work_is_finished: Vec<PresentableSurfaceLease>,
 }
 
 // What delivering a frame needs of its pending present.
@@ -464,10 +470,18 @@ impl CompositorCore {
             .raster
             .submit_frame(context_id, prepared_frame.rendered_surface.as_ref());
         let shows_in_remote_layer = presenting.store_publication() == StorePublication::ShownInRemoteLayer;
+        // A window server that reads what it shows in no order with the GPU work is handed a frame once that work is
+        // scheduled too where the frame has nothing new for it to read so.
+        let hand_off = self.frame_hand_off(context_id);
+        let has_nothing_new_but_what_is_shown_by_copies = hand_off == FrameHandOff::OnceGpuWorkIsFinished
+            && shows_in_remote_layer
+            && self.raster.frame_waits_only_for_drawing_shown_by_copy(token);
         self.async_presents.borrow_mut().push(PendingAsyncPresent {
             token,
             was_cancelled: false,
             was_delivered: false,
+            keeps_copied_content_until_gpu_work_is_finished: has_nothing_new_but_what_is_shown_by_copies,
+            copied_content_kept_until_gpu_work_is_finished: Vec::new(),
             delivery: Delivery {
                 context_id,
                 viewport_rect: pending_frame.viewport_rect,
@@ -488,7 +502,7 @@ impl CompositorCore {
         let hands_off_early = presenting.presents_to_client
             && self.gpu.has_gpu
             && !presenting.presents_from_cpu_memory
-            && self.frame_hand_off(context_id) == FrameHandOff::OnceGpuWorkIsScheduled;
+            && (hand_off == FrameHandOff::OnceGpuWorkIsScheduled || has_nothing_new_but_what_is_shown_by_copies);
         drop(presenting);
         if hands_off_early {
             self.raster.hand_off_once_gpu_work_is_scheduled(token);
@@ -505,6 +519,20 @@ impl CompositorCore {
         }
         if present.was_cancelled || std::mem::replace(&mut present.was_delivered, true) {
             return None;
+        }
+        if present.keeps_copied_content_until_gpu_work_is_finished {
+            present.copied_content_kept_until_gpu_work_is_finished = present
+                .delivery
+                .sublayers
+                .iter()
+                .filter_map(|sublayer| match &sublayer.content {
+                    SublayerContent::Placed {
+                        content: PlacedContent::Surface(surface),
+                        ..
+                    } => Some(surface.clone()),
+                    _ => None,
+                })
+                .collect();
         }
         Some(Delivery {
             sublayers: std::mem::take(&mut present.delivery.sublayers),

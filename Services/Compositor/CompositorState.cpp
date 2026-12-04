@@ -1318,6 +1318,18 @@ static bool frames_wait_for_drawing_of_another_device()
     }();
     return result;
 }
+
+// LADYBIRD_WEBGL_FRAME_HAND_OFF=finished has a frame that waits for nothing but a client's WebGL drawing handed off
+// only once the GPU has finished that drawing, as before such frames were handed off as soon as they were submitted.
+// It is there for comparing the two.
+static bool hands_off_frames_that_wait_only_for_drawing_shown_by_copy_at_once()
+{
+    static bool const result = [] {
+        auto value = Core::Environment::get("LADYBIRD_WEBGL_FRAME_HAND_OFF"sv);
+        return !value.has_value() || *value != "finished"sv;
+    }();
+    return result;
+}
 #endif
 
 u64 CompositorState::submit_frame(Gfx::PaintingSurface* surface)
@@ -1325,12 +1337,16 @@ u64 CompositorState::submit_frame(Gfx::PaintingSurface* surface)
     auto token = m_next_gpu_work_token++;
     m_gpu_work_in_flight.set(token);
 #ifdef USE_DIRECTX
-    // A client's WebGL frame is drawn by another device, which the queue is told to wait for. A frame that shows that
-    // drawing as it is can give the queue no work of its own, and would have finished with the drawing still to be
-    // done: the window server, which reads what it is handed in no order with the drawing, would be handed it too
-    // soon. So a frame submitted while the queue is held back has finished once the queue is past the frame.
-    if (frames_wait_for_drawing_of_another_device() && m_skia_backend_context && m_skia_backend_context->direct3d_context().is_held_back_by_another_device())
-        m_frames_behind_drawing.append({ .token = token, .mark = {}, .has_finished_its_own_work = false });
+    // A client's WebGL frame is drawn by another device, which the queue is told to wait for. A frame that shows
+    // nothing new but that drawing gives the queue no work of its own, and would have finished with the drawing still
+    // to be done: nothing would then keep the client's next WebGL frame from being given to the GPU ahead of what
+    // shows this one. So a frame submitted while the queue is held back has finished once the queue is past the frame.
+    if (frames_wait_for_drawing_of_another_device() && m_skia_backend_context && m_skia_backend_context->direct3d_context().is_held_back_by_another_device()) {
+        // NB: The flush of a frame that gives the queue no work tells so by finishing before it returns, unless work
+        //     given before is in flight for all that Skia knows, which this has it look at again.
+        m_skia_backend_context->check_async_work_completion();
+        m_frames_behind_drawing.append({ .token = token, .mark = {}, .has_finished_its_own_work = false, .waits_for_that_drawing_alone = false });
+    }
 #endif
     auto& event_loop = Core::EventLoop::current();
     auto did_finish = [self = NonnullRefPtr { *this }, &event_loop, token] {
@@ -1356,7 +1372,9 @@ u64 CompositorState::submit_frame(Gfx::PaintingSurface* surface)
     if (m_skia_backend_context)
         m_mark_after_frame_submitted_last = m_skia_backend_context->direct3d_context().mark_end_of_queued_work();
     if (!m_frames_behind_drawing.is_empty() && m_frames_behind_drawing.last().token == token) {
-        m_frames_behind_drawing.last().mark = m_mark_after_frame_submitted_last;
+        auto& frame = m_frames_behind_drawing.last();
+        frame.mark = m_mark_after_frame_submitted_last;
+        frame.waits_for_that_drawing_alone = frame.has_finished_its_own_work && frame.mark.has_value();
         // NB: A queue that takes no mark tells nothing of the drawing, and the frame has finished as its own work has.
         if (!m_mark_after_frame_submitted_last.has_value())
             finish_frames_behind_drawing_that_is_done();
@@ -1364,6 +1382,24 @@ u64 CompositorState::submit_frame(Gfx::PaintingSurface* surface)
 #endif
     schedule_gpu_completion_check();
     return token;
+}
+
+// The drawing of another device that a frame waits for is a client's WebGL frame, which the window server shows by a
+// copy into a swap chain: allocate_d3d_color_buffer() of OpenGLContext makes the buffers so. That copy is made on
+// the queue, behind the drawing, and the window server takes a swap chain's pictures in the queue's order. A frame
+// that waits for nothing else hands the window server nothing that it would read too soon, however soon it is handed
+// off: what the frame shows besides was painted by frames before it, and the GPU has finished those.
+bool CompositorState::frame_waits_only_for_drawing_shown_by_copy([[maybe_unused]] u64 token) const
+{
+#ifdef USE_DIRECTX
+    if (!hands_off_frames_that_wait_only_for_drawing_shown_by_copy_at_once())
+        return false;
+    for (auto const& frame : m_frames_behind_drawing) {
+        if (frame.token == token)
+            return frame.waits_for_that_drawing_alone;
+    }
+#endif
+    return false;
 }
 
 void CompositorState::frame_finished(u64 token, Core::EventLoop& event_loop)
@@ -1437,6 +1473,27 @@ void CompositorState::hand_off_frame(u64 token)
     m_frames_awaiting_hand_off.remove_first_matching([&](auto waiting) { return waiting == token; });
     // NB: A frame that was handed off before its turn came is not handed off again: the core hands each off once.
     RustFFI::compositor_core_frame_ready_for_hand_off(m_core, token, now_nanoseconds());
+    did_hand_off_frame(token);
+}
+
+// Handing a frame off gives the queue the copies that the window server shows the frame by. Those are the frame's work
+// as much as what it was submitted with: a frame that waits for a client's WebGL drawing has finished once they are
+// made, and the client's next WebGL frame is given to the GPU after them.
+void CompositorState::did_hand_off_frame([[maybe_unused]] u64 token)
+{
+#ifdef USE_DIRECTX
+    if (!m_skia_backend_context)
+        return;
+    for (auto& frame : m_frames_behind_drawing) {
+        if (frame.token != token)
+            continue;
+        if (auto mark = m_skia_backend_context->direct3d_context().mark_end_of_queued_work(); mark.has_value()) {
+            frame.mark = mark;
+            m_mark_after_frame_submitted_last = mark;
+        }
+        return;
+    }
+#endif
 }
 
 enum class FrameTicks : u8 {
@@ -1565,8 +1622,10 @@ void CompositorState::show_frames_before_long_work()
 void CompositorState::hand_off_frames_awaiting_a_turn()
 {
     auto tokens = move(m_frames_awaiting_hand_off);
-    for (auto token : tokens)
+    for (auto token : tokens) {
         RustFFI::compositor_core_frame_ready_for_hand_off(m_core, token, now_nanoseconds());
+        did_hand_off_frame(token);
+    }
 }
 
 void CompositorState::release_store_later(Web::CompositorContextId context_id, i32 bitmap_id)
@@ -1785,6 +1844,7 @@ RustFFI::FfiRasterHost CompositorState::raster_host(CompositorState& state)
         },
         .live_content = [](void* host, u64 context_id, ReadonlySpan<u64> canvas_ids, void* receiver, void (*receive)(void*, RustFFI::FfiLiveContent const*)) { state_of(host).report_live_content(Context { context_id }, canvas_ids, receiver, receive); },
         .submit_frame = [](void* host, u64, Gfx::PaintingSurface const* surface) { return state_of(host).submit_frame(const_cast<Gfx::PaintingSurface*>(surface)); },
+        .frame_waits_only_for_drawing_shown_by_copy = [](void* host, u64 token) { return state_of(host).frame_waits_only_for_drawing_shown_by_copy(token); },
         .hand_off_once_gpu_work_is_scheduled = [](void* host, u64 token) { state_of(host).hand_off_once_gpu_work_is_scheduled(token); },
         .show_frames_before_long_work = [](void* host) { state_of(host).show_frames_before_long_work(); },
         .finish_frame_in_flight_before_webgl_frame = [](void* host) { state_of(host).finish_frame_in_flight_before_webgl_frame(); },

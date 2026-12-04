@@ -161,8 +161,10 @@ private:
     u64 submit_frame(Gfx::PaintingSurface*);
     void frame_finished(u64 token, Core::EventLoop&);
     void finish_frames_behind_drawing_that_is_done();
+    bool frame_waits_only_for_drawing_shown_by_copy(u64 token) const;
     void hand_off_once_gpu_work_is_scheduled(u64 token);
     void hand_off_frame(u64 token);
+    void did_hand_off_frame(u64 token);
     void take_note_of_finished_gpu_work();
     void hand_off_frames_awaiting_a_turn();
     void wait_for_frame_that_holds_the_next_one_back();
@@ -248,6 +250,9 @@ private:
         // The end of the work that the queue was given for the frame, where the queue can be marked.
         Optional<u64> mark;
         bool has_finished_its_own_work { false };
+        // Whether the frame gave the queue no work when it was submitted, with none given before it in flight, so
+        // that it waits for nothing but that drawing.
+        bool waits_for_that_drawing_alone { false };
     };
     Vector<FrameBehindDrawing> m_frames_behind_drawing;
     RefPtr<Core::Timer> m_gpu_completion_timer;

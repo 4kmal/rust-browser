@@ -179,19 +179,15 @@ jobs:
     if: github.repository != 'LadybirdBrowser/ladybird'
     runs-on: ubuntu-24.04
     timeout-minutes: 355
-    # Ladybird's CI image: Ubuntu 26.04 with Qt 6.10, GCC 16 and LLVM 22. The runner's second disk, /mnt, has the room
-    # the build needs.
+    # Ladybird's CI image: Ubuntu 26.04 with Qt 6.10, GCC 16 and LLVM 22. The runner has about 80 GB free.
     container:
       image: ghcr.io/ladybirdbrowser/ladybird-ci:2026.11.21
       options: --ulimit core=1
-      volumes: ['/mnt:/mnt']
     steps:
       - uses: actions/checkout@v7.0.1
-      - name: Build on the second disk
+      - name: Runner
         shell: bash
-        run: |
-          mkdir -p /mnt/build && ln -s /mnt/build Build
-          df -h / /mnt; nproc; clang --version | head -1
+        run: df -h /; nproc; clang --version | head -1
       - uses: ./Fork/ci/setup
         id: setup
         with: { os: Linux, arch: x86_64, toolchain: Clang, build_preset: Release }
@@ -237,12 +233,8 @@ jobs:
     container:
       image: ghcr.io/ladybirdbrowser/ladybird-ci:2026.11.21
       options: --ulimit core=1
-      volumes: ['/mnt:/mnt']
     steps:
       - uses: actions/checkout@v7.0.1
-      - name: Build on the second disk
-        shell: bash
-        run: mkdir -p /mnt/build && ln -s /mnt/build Build
       - uses: ./Fork/ci/setup
         id: setup
         with: { os: Linux, arch: x86_64, toolchain: Clang, build_preset: Release }

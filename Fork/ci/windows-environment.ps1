@@ -2,8 +2,9 @@
 #
 # - the Visual Studio x64 build environment, for vcpkg's ports and the build;
 # - LLVM's clang-cl ahead of any other on the PATH;
-# - Build\ on drive C:, which has room for the third-party libraries' build trees, by a folder link;
 # - drive B: for the workspace, because Qt fails to build under long paths (the workspace is D:\a\<repo>\<repo>).
+#
+# The workspace's drive, D:, has the room the build needs (about 220 GB free on windows-2025; C: has under 30 GB).
 #
 # Variables it sets go to $GITHUB_ENV and folders to $GITHUB_PATH, as the steps after it need them.
 
@@ -30,11 +31,6 @@ if (Test-Path (Join-Path $llvm 'clang-cl.exe')) {
     Write-Host (& (Join-Path $llvm 'clang-cl.exe') --version | Select-Object -First 1)
 }
 
-$build = Join-Path $workspace 'Build'
-if (-not (Test-Path $build)) {
-    New-Item -ItemType Directory -Force 'C:\b' | Out-Null
-    New-Item -ItemType Junction -Path $build -Target 'C:\b' | Out-Null
-}
 subst B: $workspace
 if ($LASTEXITCODE -ne 0) { throw 'subst B: failed' }
 

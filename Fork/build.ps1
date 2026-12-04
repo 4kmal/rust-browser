@@ -7,8 +7,9 @@
 #   .\Fork\build.ps1 -Jobs 10             limit parallel compile jobs (default: one per logical processor)
 #
 # The steps mirror upstream's Windows CI job and the unofficial Windows builds
-# (https://github.com/ElRobaMichis/ladybird-browser-windows), with two differences: the build is tuned for this
-# machine's CPU (no LADYBIRD_BASELINE_CPU_TARGET), and it is never packaged.
+# (https://github.com/ElRobaMichis/ladybird-browser-windows), with three differences: the build is tuned for this
+# machine's CPU (no LADYBIRD_BASELINE_CPU_TARGET), it is called Oxide and keeps its default profiles in
+# %LOCALAPPDATA%\Oxide (never in an installed Ladybird's folder), and it is packaged only by Fork\stable\ship.ps1.
 #
 # The "Release" preset is CMake's RelWithDebInfo: optimized, with debug symbols for profiling.
 
@@ -55,7 +56,9 @@ if ($Reconfigure -or -not (Test-Path (Join-Path $buildDir 'build.ninja'))) {
     $tripletArgs = @('-DVCPKG_TARGET_TRIPLET=x64-windows', '-DVCPKG_HOST_TRIPLET=x64-windows')
 
     Write-Host '== Configuring (the first run builds every third-party library; this takes a long time)'
-    & cmake --preset Release -B Build/release -DLADYBIRD_ENABLE_UPDATE_CHECK=OFF @tripletArgs @CMakeArgs
+    # Ladybird's update check is left out: it reads Ladybird's own release list and counts installations there.
+    $nameArgs = @('-DLADYBIRD_PRODUCT_NAME=Oxide', '-DLADYBIRD_DATA_DIRECTORY_NAME=Oxide')
+    & cmake --preset Release -B Build/release -DLADYBIRD_ENABLE_UPDATE_CHECK=OFF @nameArgs @tripletArgs @CMakeArgs
     if ($LASTEXITCODE -ne 0) {
         Write-Host "CMake configure failed ($LASTEXITCODE). Last lines of the vcpkg log, if any:"
         $log = Join-Path $buildDir 'vcpkg-manifest-install.log'

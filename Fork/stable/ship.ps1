@@ -141,7 +141,7 @@ try {
             $process = Start-Process -FilePath (Join-Path $smoke 'bin\ladybird.exe') -ArgumentList '--headless=text', '--profile-path', (Join-Path $work 'smoke-profile'), $url -WorkingDirectory $work -RedirectStandardOutput $output -RedirectStandardError "$output.err" -PassThru -WindowStyle Hidden
             if (-not $process.WaitForExit(90000)) { Stop-Process -Id $process.Id -Force; throw "The packed copy did not finish loading $url within 90 s." }
             $text = Get-Content $output -Raw
-            $expected = if ($url -like 'https://*') { 'Example Domain' } else { 'Oxide test page /smoke' }
+            $expected = if ($url -like 'https://*') { 'documentation examples' } else { 'Oxide test page /smoke' }
             if (-not $text -or -not $text.Contains($expected)) { throw "The packed copy did not show $url (exit code $($process.ExitCode)); see $output and $output.err" }
             Write-Host "   loaded $url"
         }

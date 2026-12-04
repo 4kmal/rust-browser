@@ -31,6 +31,7 @@
 #include <UI/Qt/Popover.h>
 #include <UI/Qt/RemoteDownloads.h>
 #include <UI/Qt/SessionStore.h>
+#include <UI/Qt/StableChannel.h>
 #include <UI/Qt/StringUtils.h>
 #include <UI/Qt/SystemAppearance.h>
 #if defined(AK_OS_MACOS)
@@ -329,6 +330,8 @@ void ExitFullscreenButton::animate_show()
 // Private windows have a dark icon of their own, so they are easy to tell apart in the taskbar.
 static QIcon const& app_icon(WebView::IsPrivate is_private)
 {
+    if (auto const* stable_app_icon = StableChannel::window_icon(is_private == WebView::IsPrivate::Yes))
+        return *stable_app_icon;
     static QIcon icon;
     static QIcon private_icon;
     auto& cached_icon = is_private == WebView::IsPrivate::Yes ? private_icon : icon;

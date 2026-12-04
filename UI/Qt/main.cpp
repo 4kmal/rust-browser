@@ -15,6 +15,7 @@
 #include <UI/Qt/BrowserWindow.h>
 #include <UI/Qt/ChromeStyle.h>
 #include <UI/Qt/HubConnection.h>
+#include <UI/Qt/StableChannel.h>
 #include <UI/Qt/SystemAppearance.h>
 #if defined(LADYBIRD_QT_HAVE_POSITIONING)
 #    include <UI/Qt/GeolocationProviderQt.h>
@@ -40,6 +41,10 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
 #endif
 
     AK::set_rich_debug_enabled(true);
+
+    // A packaged Oxide build that was started without its launcher starts the launcher instead.
+    if (auto exit_status = Ladybird::StableChannel::early_init(); exit_status.has_value())
+        return *exit_status;
 
 #ifdef LADYBIRD_HUB_IN_OWN_PROCESS
     // Headless mode has no use for a UI, so the Hub takes over this process.
@@ -138,6 +143,7 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
             window.setWindowTitle(BROWSER_PRODUCT_NAME);
             app->offer_to_restore_unexpectedly_closed_tabs(window);
         }
+        Ladybird::StableChannel::start();
     }
 
     // NB: Messages to the Hub arrive in order, so this comes after whatever these windows have asked to show.
@@ -147,7 +153,11 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     auto exit_status = TRY(app->execute());
     auto restart = app->take_restart_command();
     app = nullptr;
-    if (restart.has_value())
+    if (restart.has_value()) {
+        // Oxide's launcher starts the browser again itself, on the build it chooses.
+        if (auto launcher_exit_status = Ladybird::StableChannel::exit_status_for_restart(); launcher_exit_status.has_value())
+            return *launcher_exit_status;
         TRY(restart->run());
+    }
     return exit_status;
 }

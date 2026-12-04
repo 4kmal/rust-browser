@@ -87,6 +87,8 @@ if (NOT APPLE AND NOT WIN32 AND NOT ANDROID)
         AccessibilityInterface.cpp
     )
 endif()
+# The browser's side of the Oxide stable app's launcher (Fork/stable); it does nothing unless that launcher started it.
+target_sources(ladybird_impl PRIVATE StableChannel.cpp)
 
 target_link_libraries(ladybird_impl PUBLIC Qt::Core Qt::Gui Qt::Widgets)
 target_link_libraries(ladybird_impl PRIVATE LibDatabase LibFileSystem LibUnicode)

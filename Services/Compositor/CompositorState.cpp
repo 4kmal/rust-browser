@@ -1330,6 +1330,17 @@ static bool hands_off_frames_that_wait_only_for_drawing_shown_by_copy_at_once()
     }();
     return result;
 }
+
+// LADYBIRD_WEBGL_FRAME_COPIES=unordered gives a client's WebGL frame to the GPU without waiting for the copies that
+// show a frame which was handed off just before, once the GPU had finished it. It is there for comparing the two.
+static bool orders_copies_of_frames_handed_off_once_finished_before_webgl_frame()
+{
+    static bool const result = [] {
+        auto value = Core::Environment::get("LADYBIRD_WEBGL_FRAME_COPIES"sv);
+        return !value.has_value() || *value != "unordered"sv;
+    }();
+    return result;
+}
 #endif
 
 u64 CompositorState::submit_frame(Gfx::PaintingSurface* surface)
@@ -1437,7 +1448,12 @@ void CompositorState::gpu_work_finished(u64 token)
     m_gpu_work_in_flight.remove(token);
     if (m_gpu_work_in_flight.is_empty() && m_gpu_completion_timer)
         m_gpu_completion_timer->stop();
-    RustFFI::compositor_core_gpu_work_finished(m_core, token, now_nanoseconds());
+    [[maybe_unused]] auto was_handed_off_by_this = RustFFI::compositor_core_gpu_work_finished(m_core, token, now_nanoseconds());
+#ifdef USE_DIRECTX
+    // A frame that is handed off only now gives the queue the copies that the window server shows it by only now.
+    if (was_handed_off_by_this && m_skia_backend_context && orders_copies_of_frames_handed_off_once_finished_before_webgl_frame())
+        m_mark_after_frame_handed_off_once_finished = m_skia_backend_context->direct3d_context().mark_end_of_queued_work();
+#endif
 }
 
 void CompositorState::hand_off_once_gpu_work_is_scheduled(u64 token)
@@ -1582,10 +1598,22 @@ void CompositorState::finish_frame_in_flight_before_webgl_frame()
         return;
     take_note_of_finished_gpu_work();
     hand_off_frames_awaiting_a_turn();
-    if (m_gpu_work_in_flight.is_empty() || !m_mark_after_frame_submitted_last.has_value() || !m_skia_backend_context)
+    if (!m_skia_backend_context)
         return;
-    if (m_skia_backend_context->direct3d_context().wait_for_work_before(*m_mark_after_frame_submitted_last, longest_wait_for_frame_in_flight_ms))
-        take_note_of_finished_gpu_work();
+    auto& direct3d_context = m_skia_backend_context->direct3d_context();
+    if (!m_gpu_work_in_flight.is_empty() && m_mark_after_frame_submitted_last.has_value()) {
+        if (direct3d_context.wait_for_work_before(*m_mark_after_frame_submitted_last, longest_wait_for_frame_in_flight_ms))
+            take_note_of_finished_gpu_work();
+    }
+    // A frame that paints something of the page along with showing the client's WebGL frame is handed off only once
+    // the GPU has finished it, which is here, more often than not. The GPU would run the client's next WebGL frame
+    // ahead of the copies that the hand-off gave it, as it would run it ahead of the frame, and the frame would be
+    // shown a whole WebGL frame late. So the copies are waited for too. They are short.
+    // NB: The frame is shown before the GPU is given the WebGL frame, although the calls that show it take this
+    //     process a millisecond in which the GPU has nothing of ours to do. The window manager composes in that
+    //     millisecond. Shown after it, a frame reached the screen a whole WebGL frame later.
+    if (auto mark = exchange(m_mark_after_frame_handed_off_once_finished, {}); mark.has_value())
+        direct3d_context.wait_for_work_before(*mark, longest_wait_for_frame_in_flight_ms);
 #endif
 }
 

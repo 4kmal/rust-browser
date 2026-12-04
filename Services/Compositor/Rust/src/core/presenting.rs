@@ -561,7 +561,8 @@ impl CompositorCore {
         })
     }
 
-    pub fn gpu_work_finished(&self, token: u64, now: MonotonicTime) {
+    /// Returns whether the frame was delivered by this, and not handed off before the GPU had finished it.
+    pub fn gpu_work_finished(&self, token: u64, now: MonotonicTime) -> bool {
         let _entered = self.enter();
 
         let present = {
@@ -569,12 +570,15 @@ impl CompositorCore {
             let index = presents.iter().position(|present| present.token == token);
             index.map(|index| presents.remove(index))
         };
+        let mut was_delivered = false;
         if let Some(mut present) = present
             && let Some(delivery) = self.take_delivery(&mut present)
         {
             self.deliver_rendered_frame(delivery, now);
+            was_delivered = true;
         }
         self.finish_entry(now);
+        was_delivered
     }
 
     pub fn frame_ready_for_hand_off(&self, token: u64, now: MonotonicTime) {

@@ -187,8 +187,8 @@ pub extern "C" fn compositor_core_frame_is_free_to_be_painted(core: &CompositorC
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn compositor_core_gpu_work_finished(core: &CompositorCore, token: u64, now_nanoseconds: i64) {
-    core.gpu_work_finished(token, time(now_nanoseconds));
+pub extern "C" fn compositor_core_gpu_work_finished(core: &CompositorCore, token: u64, now_nanoseconds: i64) -> bool {
+    core.gpu_work_finished(token, time(now_nanoseconds))
 }
 
 #[unsafe(no_mangle)]

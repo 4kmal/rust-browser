@@ -244,6 +244,9 @@ private:
     u64 m_count_of_frames_submitted { 0 };
     // The end of the work that the GPU was given for the frame submitted last, where its queue can be marked.
     Optional<u64> m_mark_after_frame_submitted_last;
+    // The end of the work that the GPU was given by the hand-off of the frame that was handed off last once the GPU
+    // had finished it, until a client's WebGL frame has waited for it.
+    Optional<u64> m_mark_after_frame_handed_off_once_finished;
     // A frame that was submitted while the queue waited for the drawing of another device, which the frame may show.
     struct FrameBehindDrawing {
         u64 token { 0 };

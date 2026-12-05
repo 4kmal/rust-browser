@@ -12,9 +12,26 @@
 //! profile\                                the stable profile, apart from the dev builds' profiles
 //! ```
 
-use crate::hex;
+use crate::{Context, Result, fail, hex};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
+
+/// Where an existing folder really is, when Windows redirects it into an MSIX package's storage
+/// (`%LOCALAPPDATA%\Packages\<package>\LocalCache\…`).
+pub fn redirection_of(path: &Path) -> Option<PathBuf> {
+    let target = std::fs::canonicalize(path).ok()?;
+    let text = target.to_string_lossy();
+    let text = text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned();
+    let lower = text.to_lowercase();
+    let nominal = std::path::absolute(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .to_lowercase();
+    let redirected = lower.contains(r"\appdata\local\packages\")
+        && lower.contains(r"\localcache\")
+        && !nominal.contains(r"\appdata\local\packages\");
+    redirected.then(|| PathBuf::from(text))
+}
 
 pub const LAUNCHER_FILE_NAME: &str = "Oxide.exe";
 pub const BROWSER_FILE_NAME: &str = "ladybird.exe";
@@ -34,17 +51,32 @@ impl Layout {
     ///
     /// NB: Not a folder of its own directly in `%LOCALAPPDATA%`: "ship to stable" and installs run from the Claude
     ///     desktop app, an MSIX package, and Windows redirects such a folder into that package's storage when a process
-    ///     of the package makes it. The Oxide that the user starts would never see it. Folders that exist already, such
+    ///     the app started makes it. The Oxide that the user starts would never see it. Folders that exist already, such
     ///     as `Programs`, are written in place.
     pub fn default_root() -> Option<PathBuf> {
         std::env::var_os("LOCALAPPDATA")
             .map(|local_app_data| PathBuf::from(local_app_data).join("Programs").join("Oxide"))
     }
 
-    /// The folder that has to exist before a process inside an MSIX package makes the default root, or the root would
-    /// be redirected into the package's storage (see `default_root`).
-    pub fn default_root_parent() -> Option<PathBuf> {
-        Self::default_root().and_then(|root| root.parent().map(Path::to_path_buf))
+    /// Makes the root, and refuses one that Windows redirected into the storage of an MSIX package (see `default_root`),
+    /// which only the processes of that package would find. The processes that the Claude desktop app starts do not
+    /// belong to its package themselves, so only where the folder really is tells.
+    pub fn ensure_in_place(&self) -> Result<()> {
+        let existed = self.root.exists();
+        std::fs::create_dir_all(&self.root).context(format!("making {}", self.root.display()))?;
+        if let Some(target) = redirection_of(&self.root) {
+            if !existed {
+                let _ = std::fs::remove_dir(&self.root);
+            }
+            fail!(
+                "Windows redirects {} to {}, the storage of an MSIX package, where nothing outside that package finds \
+                 it; use a folder that exists already, such as %LOCALAPPDATA%\\Programs (Fork/stable/README.md, \
+                 \"Where things live\")",
+                self.root.display(),
+                target.display()
+            );
+        }
+        Ok(())
     }
 
     /// The layout a launcher at `<root>\stable\app\Oxide.exe` belongs to.
@@ -186,6 +218,12 @@ mod tests {
             )
         );
         assert!(Layout::of_launcher(Path::new(r"C:\elsewhere\Oxide.exe")).is_none());
+    }
+
+    #[test]
+    fn a_folder_in_place_is_not_redirected() {
+        assert!(redirection_of(&std::env::temp_dir()).is_none());
+        assert!(redirection_of(Path::new(r"C:\does\not\exist\anywhere")).is_none());
     }
 
     #[test]

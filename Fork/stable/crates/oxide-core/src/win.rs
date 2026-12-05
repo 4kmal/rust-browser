@@ -180,16 +180,6 @@ pub fn start_detached(program: &Path, arguments: &[OsString], working_directory:
     Ok(child.id())
 }
 
-/// Whether this process runs as part of an MSIX package, as everything that the Claude desktop app starts does. Windows
-/// then redirects a folder that the process makes directly in `%LOCALAPPDATA%` or `%APPDATA%` into the package's own
-/// storage, where nothing outside the package sees it, and AF_UNIX sockets anywhere in those folders do not work for it.
-pub fn inside_package() -> bool {
-    use windows::Win32::Foundation::APPMODEL_ERROR_NO_PACKAGE;
-    use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
-    let mut length = 0u32;
-    unsafe { GetCurrentPackageFullName(&mut length, None) != APPMODEL_ERROR_NO_PACKAGE }
-}
-
 /// Whether a launcher runs for the install whose mutex has this name.
 pub fn mutex_exists(name: &str) -> bool {
     use windows::Win32::Foundation::CloseHandle;

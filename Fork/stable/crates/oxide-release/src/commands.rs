@@ -77,23 +77,19 @@ impl Options {
     }
 
     fn layout(&self) -> Result<Layout> {
-        if let Some(root) = self.value("--root") {
-            return Ok(Layout::new(root));
+        match self.value("--root") {
+            Some(root) => Ok(Layout::new(root)),
+            None => Layout::default_root()
+                .map(Layout::new)
+                .ok_or_else(|| Error::new("LOCALAPPDATA is not set")),
         }
-        let root = Layout::default_root().ok_or_else(|| Error::new("LOCALAPPDATA is not set"))?;
-        // NB: Made from inside an MSIX package, such as the Claude desktop app, the root would end up in the package's
-        //     storage, where the Oxide that the user starts never finds it (see Layout::default_root).
-        if !root.exists()
-            && oxide_core::win::inside_package()
-            && !Layout::default_root_parent().is_some_and(|parent| parent.is_dir())
-        {
-            fail!(
-                "{} does not exist, and this process runs inside an MSIX package, which Windows would redirect the \
-                 install into; create that folder from outside the package (a normal terminal) first",
-                Layout::default_root_parent().unwrap_or_default().display()
-            );
-        }
-        Ok(Layout::new(root))
+    }
+
+    /// The layout of a command that writes to the root, which has to be where the rest of Windows finds it.
+    fn layout_to_write(&self) -> Result<Layout> {
+        let layout = self.layout()?;
+        layout.ensure_in_place()?;
+        Ok(layout)
     }
 
     fn key_folder(&self) -> Result<PathBuf> {
@@ -125,7 +121,11 @@ pub fn run(arguments: &[String]) -> Result<()> {
             &options.path("--wrangler-config")?,
         ),
         "feed-token" => crate::cloud::feed_token(
-            &options.layout()?,
+            &if options.switch("--store-locally") {
+                options.layout_to_write()?
+            } else {
+                options.layout()?
+            },
             options.required("--label")?,
             options.switch("--revoke"),
             options.switch("--store-locally"),
@@ -260,7 +260,7 @@ fn publish_local(options: &Options) -> Result<()> {
         None => "0.1.0".to_owned(),
     };
     let key = load_signing_key(&options.key_folder()?)?;
-    let layout = options.layout()?;
+    let layout = options.layout_to_write()?;
 
     let (size, sha256) = files::sha256_file(&package)?;
     let published = time::now();
@@ -316,7 +316,7 @@ fn refuse_while_running(layout: &Layout) -> Result<()> {
 }
 
 fn install_release(options: &Options) -> Result<()> {
-    let layout = options.layout()?;
+    let layout = options.layout_to_write()?;
     refuse_while_running(&layout)?;
     let feed = LocalFeed::new(layout.feed());
     let id = match options.value("--id") {

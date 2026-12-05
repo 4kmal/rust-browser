@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<script src="../include.js"></script>
+<script>
+    // The waves that an oscillator has by name, and two of a page's own, rendered offline and held against what
+    // Chromium 156 renders for the same page. Each is normalized to peak at 1 before the partials above half the
+    // sample rate are left out, has no constant part and repeats at its frequency. A square of 2 Hz, whose partials
+    // run into the thousands, is flat between its edges.
+    const tolerance = 0.02;
+
+    async function render(options, seconds, sampleRate = 48000) {
+        const context = new OfflineAudioContext(1, Math.round(seconds * sampleRate), sampleRate);
+        const oscillator = new OscillatorNode(context, options);
+        oscillator.connect(context.destination);
+        oscillator.start();
+        return (await context.startRendering()).getChannelData(0);
+    }
+
+    function describe(samples) {
+        let peak = 0;
+        let sum = 0;
+        let squares = 0;
+        let periods = 0;
+        for (let i = 0; i < samples.length; ++i) {
+            peak = Math.max(peak, Math.abs(samples[i]));
+            sum += samples[i];
+            squares += samples[i] * samples[i];
+            if (i > 0 && samples[i - 1] < 0 && samples[i] >= 0)
+                ++periods;
+        }
+        return { peak, mean: sum / samples.length, rms: Math.sqrt(squares / samples.length), periods };
+    }
+
+    function report(name, samples, expected) {
+        const found = describe(samples);
+        const differences = [];
+        for (const key of ["peak", "mean", "rms"]) {
+            if (Math.abs(found[key] - expected[key]) > tolerance)
+                differences.push(`${key} ${found[key].toFixed(3)}, not ${expected[key]}`);
+        }
+        if (found.periods !== expected.periods)
+            differences.push(`${found.periods} periods, not ${expected.periods}`);
+        println(`${name}: ${differences.length === 0 ? "as expected" : differences.join("; ")}`);
+    }
+
+    function reportValues(name, values, expected) {
+        const differences = values.some((value, index) => Math.abs(value - expected[index]) > tolerance);
+        println(`${name}: ${differences ? values.map((value) => value.toFixed(3)).join(", ") + ", not " + expected.join(", ") : "as expected"}`);
+    }
+
+    promiseTest(async () => {
+        report("sine of 440 Hz", await render({ type: "sine", frequency: 440 }, 1), { peak: 1, mean: 0, rms: 0.7071, periods: 439 });
+        report("square of 440 Hz", await render({ type: "square", frequency: 440 }, 1), { peak: 0.991, mean: 0, rms: 0.844, periods: 439 });
+        report("sawtooth of 440 Hz", await render({ type: "sawtooth", frequency: 440 }, 1), { peak: 0.9715, mean: 0, rms: 0.4863, periods: 439 });
+        report("triangle of 440 Hz", await render({ type: "triangle", frequency: 440 }, 1), { peak: 0.9907, mean: 0, rms: 0.5775, periods: 439 });
+        report("sawtooth of 5000 Hz", await render({ type: "sawtooth", frequency: 5000 }, 1), { peak: 0.8094, mean: 0, rms: 0.452, periods: 4999 });
+        report("square of 440 Hz at 96000", await render({ type: "square", frequency: 440 }, 1, 96000), { peak: 0.9892, mean: 0, rms: 0.8461, periods: 439 });
+        report("square of 440 Hz at 22050", await render({ type: "square", frequency: 440 }, 1, 22050), { peak: 0.9986, mean: 0, rms: 0.8393, periods: 439 });
+
+        const slow = await render({ type: "square", frequency: 2 }, 1);
+        reportValues(
+            "square of 2 Hz through one period",
+            [0.1, 0.25, 0.4, 0.6, 0.75, 0.9].map((fraction) => slow[Math.round(fraction * 24000)]),
+            [0.848, 0.848, 0.848, -0.848, -0.848, -0.848]
+        );
+
+        const triangle = await render({ type: "triangle", frequency: 100 }, 0.02);
+        reportValues(
+            "triangle of 100 Hz through one period",
+            [60, 120, 180, 240, 360, 420].map((index) => triangle[index]),
+            [0.5, 0.998, 0.5, 0, -0.998, -0.5]
+        );
+
+        const context = new OfflineAudioContext(1, 48000, 48000);
+        const wave = context.createPeriodicWave(new Float32Array([0, 0, 0]), new Float32Array([0, 3, 1]));
+        report("a page's wave of 440 Hz", await render({ type: "custom", periodicWave: wave, frequency: 440 }, 1), { peak: 1, mean: 0, rms: 0.6416, periods: 439 });
+        const asGiven = context.createPeriodicWave(new Float32Array([0, 0.25]), new Float32Array([0, 0]), { disableNormalization: true });
+        report("a page's wave that is not normalized", await render({ type: "custom", periodicWave: asGiven, frequency: 440 }, 1), { peak: 0.25, mean: 0, rms: 0.1768, periods: 440 });
+    });
+</script>

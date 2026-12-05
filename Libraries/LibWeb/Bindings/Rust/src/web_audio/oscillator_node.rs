@@ -16,6 +16,9 @@ use libjs_rust::api::Trace;
 use libweb_rust::web_audio::control_message::ControlMessage;
 use libweb_rust::web_audio::rendering::node_message::{NodeMessage, SetOscillatorWaveform};
 use libweb_rust::web_audio::rendering::render_nodes::create_oscillator_render_node;
+use libweb_rust::web_audio::rendering::wave_tables::{
+    WaveTables, oscillators_add_up_partials, table_size_for_sample_rate,
+};
 
 use super::audio_node::{
     AnyAudioNode, AudioNodeDefaultOptions, AudioNodeOptions, ChannelCountMode, ChannelInterpretation,
@@ -80,8 +83,23 @@ pub(crate) struct OscillatorOptions {
 }
 
 impl OscillatorNode {
+    /// The wave as tables for the render thread to read. They are made here, where making them holds no sound up,
+    /// and those of a wave that has a name are shared by every oscillator.
+    fn wave_tables(&self) -> Option<Arc<WaveTables>> {
+        if oscillators_add_up_partials() {
+            return None;
+        }
+        let sample_rate = self.node.parent().context_value().sample_rate_value();
+        let table_size = table_size_for_sample_rate(f64::from(sample_rate));
+        match self.r#type.get() {
+            OscillatorType::Custom => self.periodic_wave.get().map(|wave| wave.wave_tables(table_size)),
+            r#type => WaveTables::of_type(r#type, table_size),
+        }
+    }
+
     fn queue_waveform_update(&self) {
         let periodic_wave = self.periodic_wave.get().map(|wave| wave.render_data());
+        let wave_tables = self.wave_tables();
         self.node
             .parent()
             .context_value()
@@ -90,6 +108,7 @@ impl OscillatorNode {
                     node_id: self.node.parent().node_id(),
                     r#type: self.r#type.get(),
                     periodic_wave,
+                    wave_tables,
                 },
             )));
     }

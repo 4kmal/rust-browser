@@ -17,6 +17,7 @@ use std::sync::Arc;
 use ak::Utf16String;
 use libjs_rust::api::{ErrorKind, ErrorType, Trace, Vm};
 use libweb_rust::web_audio::rendering::audio_data::PeriodicWaveData;
+use libweb_rust::web_audio::rendering::wave_tables::WaveTables;
 
 use super::base_audio_context::AnyBaseAudioContext;
 use crate::bindings::interface::{Ref, Wrappable, allocate};
@@ -36,6 +37,8 @@ struct State {
     real: Vec<f32>,
     imag: Vec<f32>,
     normalize: bool,
+    /// The wave as tables of samples, made when an oscillator first plays it, and shared by all that do.
+    wave_tables: Option<Arc<WaveTables>>,
 }
 
 // https://webaudio.github.io/web-audio-api/#PeriodicWave
@@ -50,7 +53,9 @@ impl Wrappable for PeriodicWave {
 
     fn external_memory_size(&self) -> usize {
         let state = self.state.borrow();
-        (state.real.capacity() * size_of::<f32>()).saturating_add(state.imag.capacity() * size_of::<f32>())
+        (state.real.capacity() * size_of::<f32>())
+            .saturating_add(state.imag.capacity() * size_of::<f32>())
+            .saturating_add(state.wave_tables.as_ref().map_or(0, |tables| tables.size_in_bytes()))
     }
 }
 
@@ -97,6 +102,7 @@ impl PeriodicWave {
                 real: Vec::new(),
                 imag: Vec::new(),
                 normalize: true,
+                wave_tables: None,
             }),
         });
         let mut state = p.state.borrow_mut();
@@ -168,6 +174,19 @@ impl PeriodicWave {
 
         // 5. Return p.
         Ok(p)
+    }
+
+    /// The wave as tables of `table_size` samples. Its terms never change, so the tables are made once.
+    pub(crate) fn wave_tables(&self, table_size: usize) -> Arc<WaveTables> {
+        let mut state = self.state.borrow_mut();
+        if let Some(wave_tables) = &state.wave_tables
+            && wave_tables.table_size() == table_size
+        {
+            return Arc::clone(wave_tables);
+        }
+        let wave_tables = Arc::new(WaveTables::new(&state.real, &state.imag, state.normalize, table_size));
+        state.wave_tables = Some(Arc::clone(&wave_tables));
+        wave_tables
     }
 
     pub(crate) fn render_data(&self) -> Arc<PeriodicWaveData> {

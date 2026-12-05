@@ -1,0 +1,11 @@
+sine of 440 Hz: as expected
+square of 440 Hz: as expected
+sawtooth of 440 Hz: as expected
+triangle of 440 Hz: as expected
+sawtooth of 5000 Hz: as expected
+square of 440 Hz at 96000: as expected
+square of 440 Hz at 22050: as expected
+square of 2 Hz through one period: as expected
+triangle of 100 Hz through one period: as expected
+a page's wave of 440 Hz: as expected
+a page's wave that is not normalized: as expected

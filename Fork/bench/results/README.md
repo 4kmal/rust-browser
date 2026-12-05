@@ -1596,3 +1596,48 @@ tests of the GPU process's core pass.
 - **Only Direct3D.** With IOSurface (macOS) and with Vulkan images (Linux with a GPU), a context that asked for no
   alpha still gets a buffer with it.
 - **`antialias: true` still draws without multisampling**, so edges are more jagged than Chrome's.
+
+## Web Audio that keeps up, 6 December 2026
+
+A three.js game with synthesised sound (wind, surf, insects and music, all from oscillators, noise and filters)
+played its sound in pieces, with silence between them, where Chrome plays it whole. `scenes/audiograph.html` builds
+a graph of that kind and measures two things: what one second of it costs to render (`offline`), and how far the
+clock of a playing context falls behind the wall clock in 8 seconds (`behind`), which is the sound that was not
+rendered in time and was played as silence. All runs on DISPLAY1 with the PC at about 80% CPU, the browser started
+with `--enable-autoplay`:
+
+| | One second of the graph costs | Behind after 8 s | Longest stand of the clock |
+|---|---:|---:|---:|
+| Before (`audiograph-before`) | 14.85 s | 7474 ms | 50 ms |
+| Before, every oscillator a sine (`audiograph-before-sine`) | 0.37 s | 442 ms | 17 ms |
+| Oscillators from wavetables (`audiograph-after`) | 0.32 s | 224 ms | 17 ms |
+| Chromium 156 (`audiograph-chromium`) | 0.09 s | 7 ms | 11 ms |
+
+Before, the context rendered 0.5 of the 8 seconds. The run of Chromium is of the one inside the Claude desktop app,
+whose page was hidden for part of it: its frame rates mean nothing, its audio numbers do.
+
+### Oscillators from wavetables
+
+An oscillator of the type square, sawtooth or triangle, or with a wave of the page's, made every sample by adding
+up one sine for each partial below half the sample rate, up to 5,000 of them: 2,500 for a square of a few hertz,
+such as gates the insects of the game, 44,100 times a second. Fourteen slow oscillators are what made one second of
+the graph cost fifteen.
+
+Each wave is now turned into tables once, by an inverse Fourier transform: 36 tables of 4,096 samples at 44,100 Hz
+(2,048 at up to 24,000 Hz, 16,384 above 88,200 Hz), three to an octave, each with the partials that fit below half
+the sample rate for the highest frequency it serves. A sample is read from the two tables nearest to the
+oscillator's frequency, with a straight line between neighbouring samples and between the tables. That is how
+Chromium does it, with the same sizes, and the samples now agree with Chromium's to five places (a square of 440 Hz
+at a sample rate of 8,192 Hz: 0, 0.94853, 0.84723, 0.82336 in both). Before, a square reached 1.18 where
+Chromium's reaches 0.99: the sum was not scaled the way the specification has it, so every such oscillator was a
+fifth louder than in other browsers. The tables of the four types are shared by all oscillators of a process, and a
+`PeriodicWave` keeps its own.
+
+With `LADYBIRD_AUDIO_OSCILLATOR=additive` the build with the change measured 14.45 s and 7466 ms again.
+
+Tests: `Text/input/WebAudio/OscillatorNode-waveforms.html` renders each type, a low and a high frequency, three
+sample rates and two waves of its own, and compares peak, loudness and single samples with what Chromium 156 gave.
+Three imported tests of the convolver print samples of square oscillators, and have the new ones. Seven tests in
+Rust build tables and compare them with the sums they stand for. The 116 page tests for Web Audio pass.
+
+What is left of `behind`, 224 ms, is not the cost of the graph: with sines only it was there before as well.

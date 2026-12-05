@@ -13,6 +13,7 @@ use super::biquad_coefficients::BiquadFilterType;
 use super::convolver_kernel::{ConvolverDelayLine, ConvolverKernel};
 
 pub use super::audio_data::{AudioBufferContents, PeriodicWaveData, WaveShaperCurve};
+pub use super::wave_tables::WaveTables;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -80,6 +81,9 @@ pub struct SetOscillatorWaveform {
     pub node_id: u64,
     pub r#type: OscillatorType,
     pub periodic_wave: Option<Arc<PeriodicWaveData>>,
+    /// The wave as tables, which whoever sends the message makes: making them takes longer than a render quantum has.
+    /// Without them, the oscillator adds up the partials of the wave for every sample.
+    pub wave_tables: Option<Arc<WaveTables>>,
 }
 
 pub struct SetBiquadFilterType {

@@ -25,10 +25,11 @@ use super::fft::{FFT, FFTDirection};
 use super::node_message::*;
 use super::render_graph::RenderGraph;
 use super::render_node::*;
+use super::wave_tables::TableChoice;
 use crate::web_audio::MAX_NUMBER_OF_CHANNELS;
 
 // Additive synthesis of the built-in oscillator waveforms is capped to keep the per-sample cost bounded for very low
-// fundamental frequencies.
+// fundamental frequencies. It is what an oscillator falls back on when it was given no tables of its wave.
 const MAX_OSCILLATOR_HARMONICS: usize = 5000;
 const FRAME_BOUNDARY_SNAPPING_TOLERANCE: f64 = 1. / 2048.;
 const PI: f64 = std::f64::consts::PI;
@@ -349,6 +350,10 @@ struct OscillatorRenderNode {
     r#type: OscillatorType,
     periodic_wave: Option<Arc<PeriodicWaveData>>,
     periodic_wave_scale: f32,
+    wave_tables: Option<Arc<WaveTables>>,
+    table_choice: TableChoice,
+    /// The frequency that the tables were chosen for; not a number until they have been.
+    table_choice_frequency: f64,
     phase: f64,
 }
 
@@ -431,6 +436,11 @@ impl OscillatorRenderNode {
             let nyquist_frequency = context.sample_rate / 2.;
             let output = BusRef(data.output(0));
             let output_samples = output.channel_mut(0);
+            // NB: A sine is one call for a sample either way, and has no tables.
+            let wave_tables = self
+                .wave_tables
+                .as_deref()
+                .filter(|_| self.r#type != OscillatorType::Sine);
             for frame in 0..context.quantum_size {
                 if !self.source.is_active_at(context.frame_time(frame)) {
                     output_samples[frame] = 0.;
@@ -442,7 +452,18 @@ impl OscillatorRenderNode {
                 let mut computed_frequency =
                     f64::from(self.frequency_values[frame]) * math::exp2(f64::from(self.detune_values[frame]) / 1200.);
                 computed_frequency = clamp(computed_frequency, -nyquist_frequency, nyquist_frequency);
-                output_samples[frame] = self.sample_waveform(self.phase, computed_frequency, nyquist_frequency);
+                output_samples[frame] = match wave_tables {
+                    Some(wave_tables) => {
+                        // NB: The tables to read follow the frequency, which mostly stays as it is from sample to
+                        //     sample, so they are chosen again only when it has changed.
+                        if computed_frequency != self.table_choice_frequency {
+                            self.table_choice = wave_tables.choose(computed_frequency, context.sample_rate);
+                            self.table_choice_frequency = computed_frequency;
+                        }
+                        wave_tables.sample(self.table_choice, self.phase)
+                    }
+                    None => self.sample_waveform(self.phase, computed_frequency, nyquist_frequency),
+                };
                 self.phase += 2. * PI * computed_frequency / context.sample_rate;
                 self.phase %= 2. * PI;
                 if self.phase < 0. {
@@ -467,12 +488,16 @@ impl NodeProcessor for OscillatorRenderNode {
             NodeMessage::SetOscillatorWaveform(set_waveform) => {
                 self.r#type = set_waveform.r#type;
                 self.periodic_wave = set_waveform.periodic_wave.clone();
+                self.wave_tables = set_waveform.wave_tables.clone();
+                self.table_choice_frequency = f64::NAN;
 
                 // https://webaudio.github.io/web-audio-api/#waveform-normalization
                 // If the internal slot [[normalize]] of this PeriodicWave is true (the default), the waveform defined in
                 // the previous section is normalized so that the maximum value is 1.
                 self.periodic_wave_scale = 1.;
-                if let Some(periodic_wave) = &self.periodic_wave
+                // NB: Tables are normalized when they are made, so the scale is worked out only for adding up.
+                if self.wave_tables.is_none()
+                    && let Some(periodic_wave) = &self.periodic_wave
                     && periodic_wave.normalize
                 {
                     let mut maximum_amplitude = 0_f32;
@@ -1911,6 +1936,9 @@ pub fn create_oscillator_render_node(
             r#type: OscillatorType::Sine,
             periodic_wave: None,
             periodic_wave_scale: 1.,
+            wave_tables: None,
+            table_choice: TableChoice::default(),
+            table_choice_frequency: f64::NAN,
             phase: 0.,
         },
     )

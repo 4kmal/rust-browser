@@ -354,11 +354,8 @@ OwnPtr<OpenGLContext> OpenGLContext::create(RefPtr<Gfx::SkiaBackendContext> skia
         // WebGL has no client arrays. With them, ANGLE's GL backend shares a default vertex array between contexts.
         EGL_CONTEXT_CLIENT_ARRAYS_ENABLED_ANGLE,
         EGL_FALSE,
-#    ifdef USE_VULKAN_DMABUF_IMAGES
-        // we need GL_OES_EGL_image
-        EGL_EXTENSIONS_ENABLED_ANGLE,
-        EGL_TRUE,
-#    endif
+        // NB: A WebGL context starts with its extensions disabled, and a page enables one with getExtension(). The
+        //     one extension that the drawing buffers need, GL_OES_EGL_image, is asked for below.
         EGL_NONE,
         EGL_NONE,
     };
@@ -387,15 +384,22 @@ OwnPtr<OpenGLContext> OpenGLContext::create(RefPtr<Gfx::SkiaBackendContext> skia
     }
 #    endif
 
-#    ifdef USE_DIRECTX
+#    if defined(USE_DIRECTX) || defined(USE_VULKAN_DMABUF_IMAGES)
     if (!use_cpu_painting_surface) {
         eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context);
         // Drawing buffers are imported as EGL images, which a WebGL context leaves disabled.
         if (extension_list_contains(GL_REQUESTABLE_EXTENSIONS_ANGLE, "GL_OES_EGL_image"sv)) {
             glRequestExtensionANGLE("GL_OES_EGL_image");
         } else {
+#        ifdef USE_DIRECTX
             dbgln("Compositor: ANGLE cannot import EGL images; falling back to a CPU painting surface");
             use_cpu_painting_surface = true;
+#        else
+            dbgln("Compositor: ANGLE cannot import EGL images, which WebGL's drawing buffers need");
+            eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+            eglDestroyContext(display, context);
+            return {};
+#        endif
         }
     }
 #    endif

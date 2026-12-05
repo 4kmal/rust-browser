@@ -280,6 +280,45 @@ fn starts_the_same_build_again_on_restart() {
 }
 
 #[test]
+fn opens_a_link_from_windows_as_one_argument() {
+    use std::os::windows::process::CommandExt;
+    let install = Install::new("link");
+    let a = install.publish(json!({ "runs": [{ "aliveMs": 100 }] }));
+    install.install(&a);
+    install.make_current(&a, true);
+
+    // As Windows starts it for a link (oxide_core::registration): everything after the switch is the link, so quotes
+    // and spaces in it cannot add switches.
+    let link = r#"https://example.org/?q="x" --profile-path C:\elsewhere"#;
+    let mut command = install.command(&[]);
+    command.raw_arg(format!("--single-argument {link}"));
+    assert_eq!(
+        install.finish(command.spawn().unwrap(), Duration::from_secs(30)),
+        0,
+        "{}",
+        install.log()
+    );
+    // A "link" that the browser would read as a switch is left out.
+    let mut command = install.command(&[]);
+    command.raw_arg(r"--single-argument --profile-path=C:\elsewhere");
+    assert_eq!(
+        install.finish(command.spawn().unwrap(), Duration::from_secs(30)),
+        0,
+        "{}",
+        install.log()
+    );
+
+    let runs = install.runs(&a);
+    assert_eq!(runs.len(), 2);
+    let profile = install.layout.profile().display().to_string();
+    assert_eq!(
+        arguments_of(&runs[0]),
+        vec!["--profile-path".to_owned(), profile.clone(), link.to_owned()]
+    );
+    assert_eq!(arguments_of(&runs[1]), vec!["--profile-path".to_owned(), profile]);
+}
+
+#[test]
 fn restarts_into_the_update_it_installed() {
     let install = Install::new("update");
     let a = install.publish(json!({ "runs": [{ "waitForUpdate": true, "exitCode": 91 }] }));

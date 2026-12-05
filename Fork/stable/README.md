@@ -69,6 +69,25 @@ test (fix it), a packed copy that does not load a page (usually a library or Qt 
   skipped. A build that started once is never rolled back for crashing later.
 - **Offline**, with Oxide closed: `Build\stable-tools\release\oxide-release.exe roll-back`.
 
+## Default browser
+
+The installed Oxide registers itself with Windows as a web browser each time it starts, for your Windows user only
+(`oxide_core::registration`). It then shows in **Settings → Apps → Default apps**; choose **Oxide** there and **Set
+default**. Windows lets only you make that choice, never a program. Until you do, links from other apps open in your
+current default browser, and Oxide is offered for `.htm`, `.html`, `.xht` and `.xhtml` files under **Open with**.
+
+- **What it writes**, all under `HKEY_CURRENT_USER\Software`: the file type `Classes\OxideHTML`, the browser
+  `Clients\StartMenuInternet\Oxide` (its `Capabilities` claim http, https and those four file types for `OxideHTML`),
+  the line `RegisteredApplications\Oxide`, and `OxideHTML` under each file type's `OpenWithProgids`. Only the install
+  at `%LOCALAPPDATA%\Programs\Oxide` registers; test installs elsewhere never do.
+- **Links come in as one argument.** Windows starts `Oxide.exe --single-argument <link>`, and the launcher takes
+  everything after the switch as one link, as Chrome does, so quotes or spaces in a link cannot add switches. A "link"
+  that starts with `-` is dropped.
+- **Going back to a build older than registration** (releases up to `20261205-101041-41041b6`) puts an older launcher in
+  place, which does not know `--single-argument`; links from other apps then do not open until a newer build runs again.
+- **To take it away**: `Build\stable-tools\release\oxide-release.exe unregister`, until Oxide starts again; with
+  Oxide deleted, nothing registers it again. Windows sends links back to its default browser once the file type is gone.
+
 ## How it works
 
 `Oxide.exe` is a launcher. It starts `versions\<current>\bin\ladybird.exe --profile-path <profile> <your arguments>`
@@ -192,8 +211,9 @@ Build\stable-tools\release\oxide-release.exe install
 
 It installs the newest release of the local feed, puts the launcher in place, and creates the shortcuts "Oxide"
 (Start menu and Desktop) and "Oxide (previous build)" (Start menu). `--no-shortcuts` and `--no-launch` leave those
-out; `--root <folder>` installs elsewhere, as the tests do. Uninstall: close Oxide, delete `%LOCALAPPDATA%\Programs\Oxide` and
-the three shortcuts.
+out; `--root <folder>` installs elsewhere, as the tests do. It also registers Oxide as a browser ("Default browser").
+Uninstall: close Oxide, run `oxide-release.exe unregister`, then delete `%LOCALAPPDATA%\Programs\Oxide` and the three
+shortcuts.
 
 ## Certificates
 

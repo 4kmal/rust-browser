@@ -17,6 +17,8 @@ pub mod keys;
 pub mod layout;
 pub mod manifest;
 pub mod package;
+#[cfg(windows)]
+pub mod registration;
 pub mod state;
 pub mod time;
 #[cfg(windows)]

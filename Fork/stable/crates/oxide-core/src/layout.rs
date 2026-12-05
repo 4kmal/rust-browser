@@ -185,14 +185,18 @@ impl Layout {
         format!("Local\\Oxide-{}-check", self.instance_key())
     }
 
-    /// The installed app groups its windows in the taskbar under this id; a test install elsewhere gets one of its own.
-    pub fn app_user_model_id(&self) -> String {
-        let is_default = Self::default_root().is_some_and(|default| {
+    /// Whether this is the installed app's root, `default_root`, rather than a test install elsewhere.
+    pub fn is_default_root(&self) -> bool {
+        Self::default_root().is_some_and(|default| {
             default
                 .to_string_lossy()
                 .eq_ignore_ascii_case(&self.root.to_string_lossy())
-        });
-        if is_default {
+        })
+    }
+
+    /// The installed app groups its windows in the taskbar under this id; a test install elsewhere gets one of its own.
+    pub fn app_user_model_id(&self) -> String {
+        if self.is_default_root() {
             DEFAULT_APP_USER_MODEL_ID.to_owned()
         } else {
             format!("{DEFAULT_APP_USER_MODEL_ID}.{}", &self.instance_key()[..8])

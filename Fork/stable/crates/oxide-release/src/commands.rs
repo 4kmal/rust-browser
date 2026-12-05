@@ -3,6 +3,7 @@ use oxide_core::keys::{self, SigningKey};
 use oxide_core::layout::Layout;
 use oxide_core::manifest::{self, Manifest, PACKAGE_FILE_NAME, PackageInfo, SCHEMA};
 use oxide_core::package::{self, PackSpec};
+use oxide_core::registration;
 use oxide_core::state::Status;
 use oxide_core::win::{self, Shortcut};
 use oxide_core::{Context, Error, Result, fail, files, install, time};
@@ -116,6 +117,12 @@ pub fn run(arguments: &[String]) -> Result<()> {
         "verify" => verify(&options),
         "status" => status(&options),
         "roll-back" => roll_back(&options),
+        "unregister" => {
+            // Until the installed Oxide starts again, which registers it anew.
+            let removed = registration::unregister_installed()?;
+            println!("{}", json!({ "unregistered": removed }));
+            Ok(())
+        }
         "publish-r2" => crate::cloud::publish_r2(
             &options.layout()?,
             options.value("--id"),
@@ -398,6 +405,8 @@ fn install_release(options: &Options) -> Result<()> {
             shortcuts.push(path.display().to_string());
         }
     }
+    // As the launcher does each time it starts; only the install at the default root is registered.
+    let registered = !options.switch("--no-shortcuts") && registration::register_installed(&layout)?;
     let mut launched = None;
     if !options.switch("--no-launch") {
         launched = Some(win::start_detached(&launcher, &[], &layout.stable()).context("starting Oxide")?);
@@ -409,6 +418,7 @@ fn install_release(options: &Options) -> Result<()> {
             "commit": manifest.commit,
             "launcher": launcher.display().to_string(),
             "shortcuts": shortcuts,
+            "registeredAsBrowser": registered,
             "launchedPid": launched,
         })
     );

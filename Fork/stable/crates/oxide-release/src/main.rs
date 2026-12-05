@@ -11,6 +11,7 @@
 //! oxide-release verify [--root DIR] [--id ID]
 //! oxide-release status [--root DIR]
 //! oxide-release roll-back [--root DIR]
+//! oxide-release unregister
 //! oxide-release publish-r2 --wrangler-config FILE [--root DIR] [--id ID]
 //! oxide-release feed-token --label NAME --wrangler-config FILE [--revoke] [--store-locally --feed-url URL [--checkin-url URL]]
 //! oxide-release checkin-url (--set URL | --clear) [--root DIR]

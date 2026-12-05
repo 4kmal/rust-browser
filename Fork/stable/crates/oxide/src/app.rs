@@ -12,6 +12,7 @@
 //! The browser's side of this is UI/Qt/StableChannel.cpp.
 
 use crate::browser::{self, Child, Launch};
+use crate::cmdline;
 use crate::forward::{self, Sent};
 use crate::instance::{self, Event, PrimaryGuard, Role};
 use crate::log::{self, error, info, warning};
@@ -19,6 +20,7 @@ use crate::selfupdate::{self, AFTER_SELF_UPDATE};
 use crate::shared::{Shared, Timings};
 use crate::updater;
 use oxide_core::layout::Layout;
+use oxide_core::registration::{self, SINGLE_ARGUMENT};
 use oxide_core::state::{BrowserRecord, Notice, NoticeKind, ReleaseSummary};
 use oxide_core::win::message_box;
 use oxide_core::{Result, fail, files, install};
@@ -48,6 +50,30 @@ struct Options {
     own_arguments: Vec<OsString>,
 }
 
+/// The link or page that Windows starts Oxide for, from `Oxide.exe --single-argument <link>` (see
+/// oxide_core::registration): everything after the switch, as one argument for the browser. One that starts with `-`
+/// would be read as a switch, and no link or file Windows hands over does, so it is dropped.
+fn single_argument() -> Option<Vec<OsString>> {
+    use std::os::windows::ffi::OsStringExt;
+    let command_line = unsafe {
+        windows::Win32::System::Environment::GetCommandLineW()
+            .as_wide()
+            .to_vec()
+    };
+    let argument = cmdline::rest_after(&command_line, SINGLE_ARGUMENT)?;
+    if argument.is_empty() {
+        return Some(Vec::new());
+    }
+    if argument.first() == Some(&u16::from(b'-')) {
+        warning!(
+            "not opening {:?}, which would be read as a switch",
+            String::from_utf16_lossy(&argument)
+        );
+        return Some(Vec::new());
+    }
+    Some(vec![OsString::from_wide(&argument)])
+}
+
 fn parse_options() -> Options {
     let mut options = Options {
         after_self_update: false,
@@ -55,6 +81,13 @@ fn parse_options() -> Options {
         browser_arguments: Vec::new(),
         own_arguments: Vec::new(),
     };
+    if std::env::args_os().nth(1).is_some_and(|first| first == SINGLE_ARGUMENT)
+        && let Some(link) = single_argument()
+    {
+        options.browser_arguments = link.clone();
+        options.own_arguments = link;
+        return options;
+    }
     for argument in std::env::args_os().skip(1) {
         if argument == AFTER_SELF_UPDATE {
             options.after_self_update = true;
@@ -139,6 +172,14 @@ fn run(layout: Layout, launcher: PathBuf) -> Result<i32> {
             Ok(false) => {}
             Err(problem) => warning!("could not replace the launcher: {problem}"),
         }
+    }
+
+    // The installed app keeps its registration as a browser in step with where it is (Fork/stable/README.md,
+    // "Default browser"); a test install elsewhere is left out.
+    match registration::register_installed(&layout) {
+        Ok(true) => info!("registered Oxide with Windows as a browser"),
+        Ok(false) => {}
+        Err(problem) => warning!("could not register Oxide with Windows as a browser: {problem}"),
     }
 
     let shared = Arc::new(Shared::new(layout, timings));

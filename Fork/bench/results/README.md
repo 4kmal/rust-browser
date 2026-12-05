@@ -1641,3 +1641,47 @@ Three imported tests of the convolver print samples of square oscillators, and h
 Rust build tables and compare them with the sums they stand for. The 116 page tests for Web Audio pass.
 
 What is left of `behind`, 224 ms, is not the cost of the graph: with sines only it was there before as well.
+
+### The thread that makes the sound comes round in time
+
+The sound of a page is made by one thread of its process, the pump, which tops up a ring of 60 ms that the audio
+process plays from, and is meant to come round every 15 ms. `LADYBIRD_AUDIO_LOG=1` has it print once a second what it
+did, and the audio process counts the silence it played for want of sound in the ring. Three seconds of the scene,
+before:
+
+```
+Audio pump: 1007 ms, 30 rounds at most 46.2 ms apart, waits 14.9 ms late at most, 990 ms of sound made in 398 ms (22.7 ms at most), ring down to 10.0 ms, 20.0 ms played as silence
+Audio pump: 1030 ms, 29 rounds at most 46.3 ms apart, waits 14.3 ms late at most, 990 ms of sound made in 425 ms (22.7 ms at most), ring down to 10.0 ms, 50.0 ms played as silence
+Audio pump: 1036 ms, 21 rounds at most 76.5 ms apart, waits 15.0 ms late at most, 840 ms of sound made in 565 ms (60.0 ms at most), ring down to 10.0 ms, 190.0 ms played as silence
+```
+
+The pump waited for 15 ms after each round, with a timeout. Windows ends a timeout on the next tick of its timer,
+and the ticks of a process that asked for nothing else are 15.6 ms apart: the waits lasted up to 30 ms. With the 12
+to 25 ms that a round took to make the sound for the time since the last one, the rounds were 30 to 45 ms apart, the
+ring was down to 10 ms when the pump came round, and it ran out while the pump made the sound to refill it.
+
+Rounds are now due 15 ms apart however long each took, and the process asks Windows for ticks of 1 ms
+(`timeBeginPeriod`) while one of its streams wants sound, as the thread that plays the sound in the audio process
+already did. After:
+
+```
+Audio pump: 1004 ms, 67 rounds at most 16.3 ms apart, waits 1.6 ms late at most, 1000 ms of sound made in 505 ms (13.8 ms at most), ring down to 40.0 ms, 0.0 ms played as silence
+Audio pump: 1006 ms, 67 rounds at most 16.2 ms apart, waits 1.9 ms late at most, 1010 ms of sound made in 480 ms (15.0 ms at most), ring down to 40.0 ms, 0.0 ms played as silence
+Audio pump: 1002 ms, 63 rounds at most 24.8 ms apart, waits 1.2 ms late at most, 1010 ms of sound made in 722 ms (23.3 ms at most), ring down to 40.0 ms, 0.0 ms played as silence
+```
+
+| | One second of the graph costs | Behind after 8 s | Longest stand of the clock | Silence played |
+|---|---:|---:|---:|---:|
+| Oscillators from wavetables (`audiograph-after`) | 0.32 s | 224 ms | 17 ms | 10 to 190 ms a second |
+| Rounds in time (`audiograph-paced`) | 0.29 s | 4 ms | 0 ms | none in 10 s |
+| Chromium 156 (`audiograph-chromium`) | 0.09 s | 7 ms | 11 ms | |
+
+With `LADYBIRD_AUDIO_PUMP_WAIT=coarse` the build with the change was 160 ms behind after 8 s and played 10 to 30 ms
+of silence in most seconds.
+
+The sound of a second takes the pump about half a second to make, on a PC whose other programs keep it at 80%:
+more than the 0.3 s that the same graph takes offline, and with little room left. That is the next thing to look at.
+
+Tests: `TestLibAudio` has when rounds are due (after a short round, a long one, and one that something woke the pump
+for), the lines of the log, and the count of silence as the page's side of a ring sees it; `TestAudioServer` has that
+the mixer counts what a playing stream lacks.

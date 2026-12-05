@@ -3,6 +3,7 @@ ladybird_test_suite(LibAudio)
 set(TEST_SOURCES
     TestPlaybackStream.cpp
     TestPumpLog.cpp
+    TestPumpPacing.cpp
     TestSharedAudioFrameRing.cpp
     TestSpscAudioFrameRing.cpp
 )

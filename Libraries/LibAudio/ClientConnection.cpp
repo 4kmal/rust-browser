@@ -8,6 +8,7 @@
 #include <AK/NeverDestroyed.h>
 #include <LibAudio/ClientConnection.h>
 #include <LibAudio/PumpLog.h>
+#include <LibAudio/PumpPacing.h>
 #include <LibAudio/RemotePlaybackStream.h>
 #include <LibAudio/RemoteRecordStream.h>
 
@@ -430,6 +431,9 @@ void ClientConnection::pump_thread_main()
         log = PumpLog {};
     AK::Duration waited;
     AK::Duration meant_to_wait;
+    // Rounds a period apart, with timeouts that end when they are meant to; see PumpPacing.
+    PumpPacing pacing;
+    auto const paces = PumpPacing::is_wanted();
     MutexLocker locker(m_pump_mutex);
     while (!m_pump_should_exit) {
         streams.clear_with_capacity();
@@ -443,6 +447,8 @@ void ClientConnection::pump_thread_main()
         m_pump_woken = false;
 
         if (streams.is_empty() && m_record_streams.is_empty()) {
+            pacing.set_waits_are_precise(false);
+            pacing.forget_when_the_next_round_is_due();
             m_pump_condition.wait();
             // NB: The time without streams is not a round that came late.
             if (log.has_value())
@@ -454,16 +460,20 @@ void ClientConnection::pump_thread_main()
 
         auto period = m_pump_period;
         locker.unlock();
+        if (paces)
+            pacing.began_round(MonotonicTime::now());
         if (log.has_value())
             log->begin_round(MonotonicTime::now(), waited, meant_to_wait);
+        bool a_stream_wants_sound = false;
         for (auto& stream : streams) {
             if (!log.has_value()) {
-                (void)stream->fill(scratch);
+                a_stream_wants_sound |= stream->fill(scratch).asked;
                 continue;
             }
             auto fill_began_at = MonotonicTime::now();
             auto report = stream->fill(scratch);
             log->filled(report, MonotonicTime::now() - fill_began_at);
+            a_stream_wants_sound |= report.asked;
         }
         if (log.has_value()) {
             if (auto line = log->end_round(MonotonicTime::now()); line.has_value())
@@ -496,17 +506,24 @@ void ClientConnection::pump_thread_main()
 
         waited = {};
         meant_to_wait = {};
-        if (!m_pump_woken && !m_pump_should_exit) {
-            if (!log.has_value()) {
-                (void)m_pump_condition.wait_for(period);
-                continue;
-            }
-            auto wait_began_at = MonotonicTime::now();
-            // NB: A wait that was ended by a wake is not measured against the period: it was not meant to last it.
-            if (!m_pump_condition.wait_for(period)) {
-                waited = MonotonicTime::now() - wait_began_at;
-                meant_to_wait = period;
-            }
+        if (m_pump_woken || m_pump_should_exit) {
+            pacing.forget_when_the_next_round_is_due();
+            continue;
+        }
+        auto time_to_wait = period;
+        if (paces) {
+            pacing.set_waits_are_precise(a_stream_wants_sound);
+            time_to_wait = pacing.time_to_wait(MonotonicTime::now(), period);
+        }
+        auto wait_began_at = MonotonicTime::now();
+        if (m_pump_condition.wait_for(time_to_wait)) {
+            pacing.forget_when_the_next_round_is_due();
+            continue;
+        }
+        // NB: A wait that was ended by a wake is not measured against the period: it was not meant to last it.
+        if (log.has_value()) {
+            waited = MonotonicTime::now() - wait_began_at;
+            meant_to_wait = time_to_wait;
         }
     }
 }

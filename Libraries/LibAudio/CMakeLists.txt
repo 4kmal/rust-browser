@@ -6,6 +6,7 @@ set(SOURCES
     OutputSession.cpp
     PlaybackStream.cpp
     PumpLog.cpp
+    PumpPacing.cpp
     RecordStream.cpp
     RemotePlaybackStream.cpp
     RemoteRecordStream.cpp
@@ -39,4 +40,9 @@ target_link_libraries(LibAudio PRIVATE LibCore LibIPC LibThreading)
 
 if (APPLE)
     target_link_libraries(LibAudio PRIVATE "-framework AudioToolbox")
+endif()
+
+if (WIN32)
+    # timeBeginPeriod(), for the pump's waits.
+    target_link_libraries(LibAudio PRIVATE winmm)
 endif()

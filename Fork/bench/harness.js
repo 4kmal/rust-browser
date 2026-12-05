@@ -49,7 +49,7 @@ const overlay = document.createElement('pre');
 overlay.id = 'overlay';
 document.body.appendChild(overlay);
 
-function show(text) {
+export function show(text) {
     overlay.textContent = text;
 }
 
@@ -128,7 +128,7 @@ function round(value, digits = 2) {
     return Math.round(value * factor) / factor;
 }
 
-function summarize(deltas, scriptTimes) {
+export function summarize(deltas, scriptTimes) {
     const sorted = [...deltas].sort((a, b) => a - b);
     const total = deltas.reduce((sum, delta) => sum + delta, 0);
     const median = percentile(sorted, 0.5);
@@ -242,6 +242,15 @@ function continueSuite() {
             location.href = `../index.html?finished=${encodeURIComponent(stringParam('label', 'unlabelled'))}`;
         }
     }, 1500);
+}
+
+// For a scene that measures something other than animation frames: shows what it measured, saves it, and goes on
+// with the suite. The result needs "frames" and "avgFps", from which collect.py takes how long the scene was measured.
+export async function finish(result, text) {
+    show(`${text}\n\nsaving...`);
+    const saved = await postResult(result);
+    show(`${text}\n\n${saved}`);
+    continueSuite();
 }
 
 export async function run({ name, renderer, frame, details = {} }) {

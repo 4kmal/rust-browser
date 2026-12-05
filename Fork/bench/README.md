@@ -216,6 +216,51 @@ python Fork\bench\load.py 45
 
 in another terminal first: it keeps every logical processor busy for 45 seconds.
 
+## Checking that a video's frames come evenly
+
+A video site plays a clip of 60 frames a second in a page that does little else. `scenes/videocadence.html` plays a
+clip from `assets/` and has `requestVideoFrameCallback` tell it of every frame that the browser showed. The clips are
+moving test patterns that `make-assets.ps1` generates with FFmpeg: nothing is downloaded, and they are not in the
+repository. The scene is not part of the suite:
+
+```powershell
+.\Fork\bench\make-assets.ps1
+.\Fork\bench\run-suite.ps1 -Label videocadence -Scenes videocadence -Runs 4 -Seconds 15 -Monitor DISPLAY1 -OnScreen -BrowserArgs '--enable-autoplay' -Loads 'clip=cadence-720p60-sound', 'fps=60'
+```
+
+In the result, `details.steps` has how many callbacks were for the next frame of the clip (`one`) and how many for
+the frame after it (`two`), whose frame between was never shown; `details.skippedFrames` counts those. A callback
+that came more than one and a half frames after the one before is a frame that stayed for the time of two
+(`details.longGaps`). A clip of 60 frames a second on a monitor of 60 Hz is right when every step is one and none is
+long. `details.quality` is what `getVideoPlaybackQuality()` says of the same time, and `details.clockAheadMs` how far
+the clip's time ran ahead of the wall clock, which a clip that stalls falls behind. With `-OnScreen` the result also
+has how often the monitor's picture changed; Windows gives the time of a change to within one pass of its window
+manager, which is 5 ms where the fastest monitor has 200 Hz.
+
+Whether frames are left out depends on how the times of the frames fall against the ticks of the display, and that
+is different at every start: of twelve runs, nine can be without fault and one can lose a quarter of its frames. With
+`sweep=9` the scene therefore starts the clip nine times in one run, each time 2 ms later after an animation frame
+than the time before (`step=2`), which covers the 16.7 ms between two ticks of a 60 Hz monitor. It measures each
+start apart, without the pauses between them, and ends when the last is over:
+
+```powershell
+.\Fork\bench\run-suite.ps1 -Label videocadence-sweep -Scenes videocadence -Runs 4 -Seconds 22 -Monitor DISPLAY1 -OnScreen -BrowserArgs '--enable-autoplay' -Loads 'clip=cadence-720p60-sound', 'fps=60', 'sweep=9'
+```
+
+`details.starts` then has, for every start, how late after the animation frame it was (`delayMs`), how many frames
+it showed and how many it left out, and `details.worstStart` the most that one start left out. The frame rates of
+such a run are of no use: they have the pauses in them.
+
+| Clip | What it is |
+|---|---|
+| `cadence-720p60` | 30 s, 1280x720 at 60 frames a second, VP9, no sound: the browser's own clock sets the pace |
+| `cadence-720p60-sound` | The same with a tone: the clock of the sound device sets the pace |
+| `cadence-720p30`, `cadence-720p5994` | At 30 and at 59.94 frames a second |
+| `detail-1080p60` | 1920x1080 at 60, VP9 at 6 Mbit/s with noise all over the picture, and sound: as much work to decode as a video of that size from a video site. `clip=detail-1080p60.mp4` is the same as H.264 |
+| `detail-1440p60` | 2560x1440 at 60, VP9 at 12 Mbit/s |
+
+The tone can hardly be heard, and the scene turns it down further (`volume=0.002`).
+
 ## Looking at stalls
 
 An average hides a page that runs smoothly for a second and then stands still for half of one. With `series=1` a
@@ -332,5 +377,5 @@ python Fork\bench\drawn.py drawn
 | `results/` | Recorded results; see [results/README.md](results/README.md) |
 | `harness.js` | Shared timing, statistics and reporting |
 | `scenes/` | The scenes |
-| `make-assets.ps1` | Generates the optional test video for `uploads.html?video=1` |
+| `make-assets.ps1` | Generates the test videos: the optional one for `uploads.html?video=1` and the clips of `videocadence.html` |
 | `vendor/three-0.187.0/` | three.js r187, unmodified, under its MIT licence |

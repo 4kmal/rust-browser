@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>videocadence</title>
+<link rel="stylesheet" href="../bench.css">
+<style>
+video {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    object-fit: contain;
+    background: #000;
+}
+</style>
+</head>
+<body class="scene">
+<script type="module">
+// Plays a clip the way a video site does, and measures how evenly its frames come: a clip of 60 frames a second is
+// smooth when every frame is shown once, for the same time, and choppy when one is shown twice and the next not at all.
+//
+// The clips are made by make-assets.ps1 and are not in the repository. The page does nothing else while the clip
+// plays: no animation frames of its own, and a line of text twice a second.
+//
+// What the result has:
+//   frames, avgFps     the callbacks of requestVideoFrameCallback while measuring: one for every frame of the clip
+//                      that the browser showed, as the page was told
+//   medianMs, p99Ms, maxMs   the time between two of them
+//   details.clipFps    the frame rate of the clip: fps, or else from the usual step of the media time
+//   details.steps      how many callbacks were for the next frame of the clip (one), for the same again (none) and
+//                      for a later one (two, three, more): the frames between were never shown
+//   details.skippedFrames   those frames between, counted
+//   details.longGaps   callbacks that came more than one and a half frames of the clip after the one before: a frame
+//                      that stayed for two
+//   details.shortGaps  callbacks less than half a frame after the one before: two frames shown in the time of one
+//   details.presentedFrames  what the browser counted as presented, and details.missedCallbacks, how many of those
+//                      the page had no callback for
+//   details.quality    getVideoPlaybackQuality(): total and dropped frames while measuring
+//   details.clockAheadMs    how far the clip's time ran ahead of the wall clock while measuring; a clip that stalls
+//                      falls behind
+//   details.lateMs     the callback's time less the frame's expectedDisplayTime: median and longest
+//   details.series     with series=1: the time and the media time of every callback, in milliseconds
+//   details.starts     with sweep: for every start of the clip, how long after an animation frame it was started,
+//                      and the frames, skippedFrames and longGaps of the time it then played
+//   details.worstStart the most frames that were never shown after one start
+//
+// What the page is told is not what the monitor shows. run-suite.ps1 adds how many frames the browser handed to the
+// window (shownFps and the gaps between them), and with -OnScreen how often the monitor's picture changed.
+//
+// Whether frames are left out depends on how the times of the clip's frames fall against the ticks of the display,
+// which is different at every start. With sweep=9 the clip is paused and started again nine times in the time that
+// is measured, each time 2 ms later after an animation frame than the time before (step=2), so that one run has
+// starts all over a tick of a 60 Hz display. What is measured begins 700 ms after each start.
+//
+// Parameters: clip=cadence-720p60 (a file in ../assets, .webm unless it names another), fps=0 (the frame rate of the
+// clip, where the page should not work it out), volume=0.002, muted=0,
+// raf=0 (1 has the page ask for animation frames all the while, as a page with an animation of its own does),
+// sweep=0, step=2, seconds and warmup as every scene.
+
+import { numberParam, stringParam, summarize, show, finish } from '../harness.js';
+
+const clip = stringParam('clip', 'cadence-720p60');
+const volume = numberParam('volume', 0.002);
+const warmupMs = numberParam('warmup', 3) * 1000;
+const measureMs = numberParam('seconds', 12) * 1000;
+const keepsSeries = numberParam('series', 0) === 1;
+const clipFpsAsked = numberParam('fps', 0);
+const starts = Math.max(0, Math.floor(numberParam('sweep', 0)));
+const stepMs = numberParam('step', 2);
+const settleMs = 700;
+
+const video = document.createElement('video');
+video.src = `../assets/${clip.includes('.') ? clip : `${clip}.webm`}`;
+video.loop = true;
+video.playsInline = true;
+video.volume = volume;
+video.muted = numberParam('muted', 0) === 1;
+document.body.insertBefore(video, document.body.firstChild);
+
+if (numberParam('raf', 0) === 1) {
+    const step = () => requestAnimationFrame(step);
+    requestAnimationFrame(step);
+}
+
+let hiddenDuringRun = document.visibilityState !== 'visible';
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible')
+        hiddenDuringRun = true;
+});
+
+const details = { clip, muted: video.muted };
+
+function round(value, digits = 2) {
+    const factor = 10 ** digits;
+    return Math.round(value * factor) / factor;
+}
+
+function median(values) {
+    if (values.length === 0)
+        return 0;
+    const sorted = values.slice().sort((a, b) => a - b);
+    return sorted[Math.floor(sorted.length / 2)];
+}
+
+// A browser may refuse to play a clip with sound before the page was clicked. The clip then plays without.
+try {
+    await video.play();
+} catch (error) {
+    details.playRefused = String(error);
+    video.muted = true;
+    details.muted = true;
+    try {
+        await video.play();
+    } catch (again) {
+        details.error = String(again);
+    }
+}
+addEventListener('pointerdown', () => video.play());
+
+const callbacks = [];
+let startedAt = null;
+let measuredFrom = null;
+let done = false;
+// Which start of the clip is being measured: none while it is paused or has only just begun again.
+let start = starts > 0 ? null : 0;
+const startDelays = [];
+
+function quality() {
+    const now = video.getVideoPlaybackQuality();
+    return { total: now.totalVideoFrames, dropped: now.droppedVideoFrames };
+}
+
+async function report() {
+    done = true;
+    const measuredTo = { wall: performance.now(), media: video.currentTime, quality: quality() };
+
+    // NB: A browser may give the media time in whole milliseconds, of which 16 or 17 are a frame at 60 a second.
+    //     Many steps together say what one is.
+    const mediaSteps = [];
+    for (let i = 10; i < callbacks.length; ++i) {
+        if (callbacks[i].start === callbacks[i - 10].start)
+            mediaSteps.push((callbacks[i].mediaTime - callbacks[i - 10].mediaTime) / 10);
+    }
+    const usualStep = clipFpsAsked > 0 ? 1 / clipFpsAsked : median(mediaSteps.filter((step) => step > 0));
+    const clipFps = usualStep > 0 ? 1 / usualStep : 0;
+    const frameMs = usualStep * 1000;
+
+    const gaps = [];
+    const steps = { none: 0, one: 0, two: 0, three: 0, more: 0 };
+    let skippedFrames = 0;
+    let loops = 0;
+    let longGaps = 0;
+    let shortGaps = 0;
+    let missedCallbacks = 0;
+    const perStart = startDelays.map((delayMs) => ({ delayMs, frames: 0, skippedFrames: 0, longGaps: 0 }));
+    for (let i = 1; i < callbacks.length; ++i) {
+        const before = callbacks[i - 1];
+        const after = callbacks[i];
+        // NB: The time the clip was paused for between two starts is not a gap between two frames.
+        if (before.start !== after.start)
+            continue;
+        const ofStart = perStart[after.start];
+        const gap = after.now - before.now;
+        gaps.push(gap);
+        if (ofStart)
+            ++ofStart.frames;
+        if (frameMs > 0 && gap > frameMs * 1.5) {
+            ++longGaps;
+            if (ofStart)
+                ++ofStart.longGaps;
+        }
+        if (frameMs > 0 && gap < frameMs * 0.5)
+            ++shortGaps;
+        missedCallbacks += Math.max(0, after.presentedFrames - before.presentedFrames - 1);
+        const step = usualStep > 0 ? Math.round((after.mediaTime - before.mediaTime) / usualStep) : 1;
+        if (step < 0) {
+            // The clip began again.
+            ++loops;
+            continue;
+        }
+        steps[['none', 'one', 'two', 'three'][step] ?? 'more']++;
+        skippedFrames += Math.max(0, step - 1);
+        if (ofStart)
+            ofStart.skippedFrames += Math.max(0, step - 1);
+    }
+
+    const late = callbacks.map((callback) => callback.now - callback.expectedDisplayTime).filter(Number.isFinite);
+    const first = callbacks[0];
+    const last = callbacks.at(-1);
+    Object.assign(details, {
+        clipFps: round(clipFps),
+        steps,
+        skippedFrames,
+        longGaps,
+        shortGaps,
+        loops,
+        presentedFrames: callbacks.length > 1 && starts === 0 ? last.presentedFrames - first.presentedFrames : null,
+        missedCallbacks,
+        quality: {
+            total: measuredTo.quality.total - measuredFrom.quality.total,
+            dropped: measuredTo.quality.dropped - measuredFrom.quality.dropped,
+        },
+        clockAheadMs: loops === 0 && starts === 0 ? Math.round((measuredTo.media - measuredFrom.media) * 1000 - (measuredTo.wall - measuredFrom.wall)) : null,
+        lateMs: { median: round(median(late), 1), longest: round(Math.max(0, ...late), 1) },
+        readyState: video.readyState,
+        paused: video.paused,
+    });
+    if (starts > 0) {
+        details.starts = perStart;
+        details.worstStart = Math.max(0, ...perStart.map((ofStart) => ofStart.skippedFrames));
+    }
+    if (keepsSeries)
+        details.series = callbacks.map((callback) => [round(callback.now, 1), round(callback.mediaTime * 1000, 1)]);
+
+    const result = {
+        label: stringParam('label', 'unlabelled'),
+        scene: 'videocadence',
+        when: new Date().toISOString(),
+        ...summarize(gaps, []),
+        width: video.videoWidth,
+        height: video.videoHeight,
+        devicePixelRatio: window.devicePixelRatio,
+        hiddenDuringRun,
+        userAgent: navigator.userAgent,
+        params: Object.fromEntries(new URLSearchParams(location.search)),
+        details,
+    };
+    // NB: collect.py takes the time the scene was measured for from these two.
+    const measuredSeconds = (measuredTo.wall - measuredFrom.wall) / 1000;
+    result.frames = callbacks.length;
+    result.avgFps = round(callbacks.length / measuredSeconds);
+
+    await finish(result, [
+        `videocadence   [${result.label}]${hiddenDuringRun ? '   INVALID: the page was hidden during the run' : ''}`,
+        `clip           ${clip}, ${result.width} x ${result.height} at ${details.clipFps}`,
+        `frames         ${result.avgFps} a second; ${steps.one} in turn, ${skippedFrames} never shown, ${longGaps} stayed too long`,
+        ...(starts > 0 ? [`starts         ${details.starts.map((ofStart) => ofStart.skippedFrames).join(', ')} never shown after each`] : []),
+        `between two    median ${result.medianMs} ms, 99% ${result.p99Ms} ms, longest ${result.maxMs} ms`,
+        `the browser    presented ${details.presentedFrames}, dropped ${details.quality.dropped} of ${details.quality.total}`,
+        `clock          ${details.clockAheadMs} ms ahead of the wall clock`,
+    ].join('\n'));
+}
+
+function tick(now, metadata) {
+    if (done)
+        return;
+    video.requestVideoFrameCallback(tick);
+    startedAt ??= now;
+    const elapsed = now - startedAt;
+    if (elapsed < warmupMs)
+        return;
+    measuredFrom ??= { wall: performance.now(), media: video.currentTime, quality: quality() };
+    if (starts > 0 && !sweeping) {
+        sweeping = true;
+        sweep();
+    }
+    if (start === null)
+        return;
+    callbacks.push({
+        now,
+        start,
+        mediaTime: metadata.mediaTime,
+        presentedFrames: metadata.presentedFrames,
+        expectedDisplayTime: metadata.expectedDisplayTime,
+    });
+}
+video.requestVideoFrameCallback(tick);
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const animationFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+
+// Starts the clip again and again, each time a step later after an animation frame, which comes with a tick of the
+// display, and has what it plays in between measured.
+let sweeping = false;
+async function sweep() {
+    const playMs = Math.max(500, measureMs / starts - settleMs);
+    for (let i = 0; i < starts && !done; ++i) {
+        start = null;
+        video.pause();
+        await sleep(150);
+        await animationFrame();
+        const frameAt = performance.now();
+        // NB: A timer is late by what the browser rounds it to, so the rest of the delay is spent looking at the clock.
+        const delayMs = i * stepMs;
+        if (delayMs > 4)
+            await sleep(delayMs - 4);
+        while (performance.now() - frameAt < delayMs)
+            ;
+        startDelays.push(round(performance.now() - frameAt, 1));
+        await video.play();
+        await sleep(settleMs);
+        start = i;
+        await sleep(playMs);
+    }
+    start = null;
+    sweepDone = true;
+}
+let sweepDone = false;
+
+// NB: A timer ends the scene, not a callback: a clip that stalls has no callbacks, and must still report.
+let shownAt = 0;
+const timer = setInterval(() => {
+    const now = performance.now();
+    if (startedAt === null) {
+        show(`videocadence: waiting for the first frame of ${clip}${details.error ? `\n${details.error}` : ''}`);
+        return;
+    }
+    const elapsed = now - startedAt;
+    // NB: With starts, the last one ends the scene, however long the pauses between them were.
+    if (measuredFrom !== null && (starts > 0 ? sweepDone : now - measuredFrom.wall >= measureMs)) {
+        clearInterval(timer);
+        report();
+        return;
+    }
+    if (now - shownAt >= 500) {
+        shownAt = now;
+        show(`videocadence: ${elapsed < warmupMs ? 'warming up' : 'measuring'}, ${callbacks.length} frames`);
+    }
+}, 50);
+</script>
+</body>
+</html>

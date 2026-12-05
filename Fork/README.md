@@ -54,7 +54,7 @@ own workflows in that folder only run in Ladybird's repository, on paid runners,
 
 | Job | What it does |
 |---|---|
-| Oxide's launcher and cloud feed | Formatting and tests of `stable/` (Rust and the Worker), on Windows. Minutes. |
+| Oxide's launcher and cloud feed | Formatting and tests of `stable/` (Rust and the Worker) and of `ops/` (Oxide Operations), on Windows. Minutes. |
 | Windows, third-party libraries | Configures the Release build on `windows-2025`, which builds the libraries into vcpkg's binary cache. |
 | Windows, build and test | Builds everything and runs `ctest`. |
 | Linux, third-party libraries; build and test | The same on `ubuntu-24.04`, in Ladybird's CI image (Ubuntu 26.04, Qt 6.10). |
@@ -63,7 +63,32 @@ Built from scratch, the libraries take longer than one job may run (six hours), 
 finished even when they are cut off, and the next run goes on from there. The repository variable `FORK_CI_MODE` sets
 how far a run goes: `probe` (tools and caches), `deps` (the libraries) or `full` (the default). The runners have no
 graphics processor, so test failures do not fail a run until the tests that need one are known. CI never signs or
-publishes anything.
+publishes anything. A push waits for the run that is going instead of cancelling it.
+
+### Results
+
+The first run that built and tested everything, on both systems, was run 6 (commit `22ff2ba`, 5 December 2026). The
+WebGL page tests pass on both, without a graphics processor.
+
+| | Windows (`windows-2025`, 4 cores) | Linux (`ubuntu-24.04`, Ladybird's CI image) |
+|---|---|---|
+| Third-party libraries | 36 min, the last of them; earlier runs had built the rest, cut off or failed | 2 min, from the cache |
+| Build | 65 min with an empty compiler cache; the next builds use it | 9 min, from the compiler cache |
+| Test groups (`ctest`) | 48 of 50 passed | 104 of 105 passed |
+| Page tests | 20,868 passed, 142 skipped, 1 timed out | all passed |
+
+What failed, and what came of it:
+
+| Failure | Cause | Now |
+|---|---|---|
+| Linux, `TestRequestServer` (passed the run before) | `FileSystem::remove` followed a link to a directory when it removed a tree recursively, emptying the link's target and then failing to remove the link as a directory. `TestResourceMapSandbox` cleans up a folder that holds such a link, and whether that failed depended on the order the file system listed it in. | Fixed in `Libraries/LibFileSystem/FileSystem.cpp`, with a test in `Tests/LibCore/TestLibCoreDirectory.cpp` |
+| Windows, `test-js-jit` | With the JIT on, two of Ladybird's tests near the call stack's limit (`Runtime/long-environment-chain-lookups.js`, `Runtime/reference-text-near-stack-limit.js`) overflow the stack, on this PC as on the runner. The fork changes nothing in LibJS. | Left out on Windows in `fork-ci.yml`; check again after a rebase |
+| Windows, `Text/input/HTML/render-blocking-resource-cancellation.html` timed out | The runner's load: it passes three times in three on this PC | Watched; not left out |
+
+Earlier runs found three more, all fixed: two Direct3D-only helpers that broke the Linux build under `-Werror`
+(commit `011b7b2`), the WebGL extensions Linux enabled from the start (a row of the table below), and `TestProfile`
+taking the data folder to be called Ladybird (commit `7b1d374`). The setup fixes are in the history of `fork-ci.yml`
+and `ci/windows-environment.ps1` (LLVM 22, no `subst` drive, Ladybird's vcpkg).
 
 ## Changes to the browser
 
@@ -87,6 +112,7 @@ are in [bench/results/README.md](bench/results/README.md).
 | A second start with the profile of a browser that runs (a link from another app) hands its URLs over and ends with 0. It failed an assertion after handing them over, as it connected a UI to a Hub that had already stopped. | `UI/Qt/Application.cpp` | |
 | A build can be given another name and data folder (`LADYBIRD_PRODUCT_NAME`, `LADYBIRD_DATA_DIRECTORY_NAME`); this fork builds as Oxide. The browser's side of the stable app (update notices, restarts through its launcher, taskbar identity) does nothing unless Oxide's launcher started it. | `Libraries/LibCore/`, `Libraries/LibWebView/`, `UI/Qt/StableChannel.cpp` | |
 | On Linux, a WebGL context starts with its extensions disabled, as on Windows, and a page enables each with `getExtension()`. Ladybird created Linux contexts with every extension enabled, for the one its drawing buffers need (`GL_OES_EGL_image`), so a shader could use an extension the page had never asked for; Fork CI's Linux run caught it in `Text/input/WebGL/multi-draw.html`. That one extension is now asked for, as on Windows. Not yet tried on a Linux desktop with a GPU. | `Services/Compositor/OpenGLContext.cpp` | |
+| Removing a folder with everything in it takes a link to a directory away as the link itself. It followed the link, emptied its target, wherever that was, and then failed to remove the link as a directory; Fork CI's Linux run failed `TestRequestServer` on it, depending on the order the file system listed the folder in. | `Libraries/LibFileSystem/FileSystem.cpp` | |
 | On Windows, a profile given with `--profile-path` keeps its socket and lock files in `%TEMP%`, as a named profile does, instead of in the profile's own `runtime` folder. A process of an MSIX-packaged app (anything started from the Claude desktop app) can neither connect to nor remove an AF_UNIX socket under `%LOCALAPPDATA%`: a second start could not hand its URLs over, quitting failed an assertion, and the socket left behind stopped every later start. A socket's path also has to fit in 108 bytes. | `Libraries/LibWebView/Profile.cpp` | |
 
 Frames handed to Windows are not yet pictures on the monitor. The fourth to sixth rows count the first. The second

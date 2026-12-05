@@ -1,0 +1,132 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { syncFeed } from "../src/feed.js";
+import { currentSeq, sweepLost, takeLease, upsertJob, upsertRun } from "../src/store.js";
+import worker from "../src/worker.js";
+import { makeDb } from "./d1.mjs";
+
+// A stand-in for an R2 bucket binding, holding the feed's files.
+function bucket(files) {
+    return {
+        async get(key) {
+            return key in files ? { text: async () => files[key] } : null;
+        },
+        async list({ prefix }) {
+            const objects = Object.keys(files)
+                .filter((key) => key.startsWith(prefix))
+                .map((key) => ({ key, size: files[key].length }));
+            return { objects, truncated: false };
+        },
+    };
+}
+
+const manifest = (id, commit, notes) =>
+    JSON.stringify({ schema: 1, id, productVersion: "0.1.0", commit, branch: "windows-perf", dirty: false, publishedAt: `${id.slice(0, 4)}-${id.slice(4, 6)}-${id.slice(6, 8)}T00:00:00Z`, notes, package: { name: "oxide.zip", size: 89598382, sha256: "0".repeat(64) } });
+
+function feedFiles() {
+    const a = "20261205-081833-18007a5";
+    const b = "20261205-082529-e617419";
+    return {
+        "latest.json": manifest(b, "e".repeat(40), ["Fork: Tell a redirected root by where it really is"]),
+        "releases.json": JSON.stringify({ schema: 1, releases: [{ id: b }, { id: a }] }),
+        [`releases/${a}/manifest.json`]: manifest(a, "1".repeat(40), ["Fork: Keep Ladybird's vcpkg on the Windows runners"]),
+        [`releases/${b}/manifest.json`]: manifest(b, "e".repeat(40), ["Fork: Tell a redirected root by where it really is"]),
+        [`releases/${b}/oxide.zip`]: "zip bytes",
+    };
+}
+
+function environment() {
+    return { DB: makeDb(), FEED: bucket(feedFiles()), DEV_ALLOW_LOCAL: "1", GITHUB_REPOSITORY: "4kmal/rust-browser" };
+}
+
+async function get(env, path, host = "http://127.0.0.1:8787") {
+    const pending = [];
+    const response = await worker.fetch(new Request(`${host}${path}`), env, { waitUntil: (promise) => pending.push(promise) });
+    await Promise.all(pending);
+    return response;
+}
+
+test("a lease is held until it runs out", async () => {
+    const db = makeDb();
+    assert.equal(await takeLease(db, "lease:test", 60, 1000), true);
+    assert.equal(await takeLease(db, "lease:test", 60, 2000), false);
+    assert.equal(await takeLease(db, "lease:test", 60, 1000 + 61000), true);
+});
+
+test("the feed's releases are copied, and the live one is known", async () => {
+    const env = environment();
+    await syncFeed(env, { minimumSeconds: 0 });
+    const releases = (await env.DB.prepare("SELECT id, commit_sha, in_feed FROM release ORDER BY id").all()).results;
+    assert.equal(releases.length, 2);
+    const body = await (await get(env, "/api/overview")).json();
+    assert.equal(body.stable.live.id, "20261205-082529-e617419");
+    assert.deepEqual(body.stable.live.notes, ["Fork: Tell a redirected root by where it really is"]);
+    assert.equal(body.stable.history.length, 2);
+    assert.equal(body.stable.history[0].live, true);
+    assert.equal(body.feed.stats.releases, 2);
+});
+
+test("not shipped yet: the commits pushed after the live one, without a GitHub token", async () => {
+    const env = environment();
+    await syncFeed(env, { minimumSeconds: 0 });
+    const insert = (sha, message, position) =>
+        env.DB.prepare("INSERT INTO push_commit (sha, branch, message, position) VALUES (?1, 'windows-perf', ?2, ?3)").bind(sha, message, position).run();
+    await insert("e".repeat(40), "the live one", 1);
+    await insert("f".repeat(40), "after it", 2);
+    await insert("9".repeat(40), "and another", 3);
+    const body = await (await get(env, "/api/overview")).json();
+    assert.equal(body.stable.notShipped.source, "pushes");
+    assert.equal(body.stable.notShipped.aheadBy, 2);
+    assert.deepEqual(body.stable.notShipped.commits.map((commit) => commit.message), ["and another", "after it"]);
+});
+
+test("the change counter moves with every write, and the page sees it", async () => {
+    const env = environment();
+    const first = await (await get(env, "/api/changes?since=0")).json();
+    await upsertRun(env.DB, { id: "gh-1-1", source: "github", status: "in_progress", created_at: "2026-12-05T09:00:00Z", branch: "windows-perf" });
+    const second = await (await get(env, `/api/changes?since=${first.seq}`)).json();
+    assert.equal(second.changed, true);
+    assert.equal(second.inFlight, 1);
+    assert.equal(second.seq, await currentSeq(env.DB));
+    const third = await (await get(env, `/api/changes?since=${second.seq}`)).json();
+    assert.equal(third.changed, false);
+});
+
+test("runs can be filtered, and a run's detail has its jobs", async () => {
+    const env = environment();
+    await upsertRun(env.DB, { id: "gh-1-1", source: "github", status: "completed", conclusion: "failure", created_at: "2026-12-05T09:00:00Z", branch: "windows-perf", title: "CI one" });
+    await upsertRun(env.DB, { id: "ship-a1b2c3", source: "ship", status: "completed", conclusion: "success", created_at: "2026-12-05T09:10:00Z", title: "A ship" });
+    await upsertJob(env.DB, { id: "gh-11", run_id: "gh-1-1", name: "Linux, build and test", os: "linux", status: "completed", conclusion: "failure" });
+    await env.DB.prepare("UPDATE job SET tests_json = ?1 WHERE id = 'gh-11'").bind(JSON.stringify({ ctest: { failed: 2 }, web: { failed: 1, timedOut: 0, crashed: 0 } })).run();
+    const all = await (await get(env, "/api/runs")).json();
+    assert.deepEqual(all.runs.map((run) => run.id), ["ship-a1b2c3", "gh-1-1"]);
+    const failed = await (await get(env, "/api/runs?status=failure&os=linux")).json();
+    assert.deepEqual(failed.runs.map((run) => run.id), ["gh-1-1"]);
+    assert.deepEqual(failed.runs[0].jobs, { total: 1, done: 1, failed: 1, testsFailed: 1 });
+    const detail = await (await get(env, "/api/run/gh-1-1")).json();
+    assert.equal(detail.jobs[0].name, "Linux, build and test");
+    assert.equal((await get(env, "/api/run/nothing")).status, 404);
+});
+
+test("runs that stopped reporting are marked lost", async () => {
+    const db = makeDb();
+    const now = Date.parse("2026-12-05T12:00:00Z");
+    await upsertRun(db, { id: "ship-old123", source: "ship", status: "in_progress", created_at: "2026-12-05T11:00:00Z", heartbeat_at: "2026-12-05T11:30:00Z" });
+    await upsertRun(db, { id: "ship-new123", source: "ship", status: "in_progress", created_at: "2026-12-05T11:55:00Z", heartbeat_at: "2026-12-05T11:59:00Z" });
+    assert.equal(await sweepLost(db, now), 1);
+    assert.equal((await db.prepare("SELECT status FROM run WHERE id = 'ship-old123'").first()).status, "lost");
+    assert.equal((await db.prepare("SELECT status FROM run WHERE id = 'ship-new123'").first()).status, "in_progress");
+});
+
+test("the page and its API stay closed without Access, and every answer carries the security headers", async () => {
+    const env = { DB: makeDb(), ACCESS_TEAM_DOMAIN: "oxide-tests.cloudflareaccess.com", ACCESS_AUD: "aud" };
+    const api = await get(env, "/api/overview", "https://oxide-ops.example.workers.dev");
+    assert.equal(api.status, 403);
+    assert.match(api.headers.get("Content-Security-Policy"), /default-src 'self'/);
+    const pageResponse = await get(env, "/", "https://oxide-ops.example.workers.dev");
+    assert.equal(pageResponse.status, 403);
+    const hook = await worker.fetch(new Request("https://oxide-ops.example.workers.dev/hooks/github"), env, {});
+    assert.equal(hook.status, 405);
+    const ingest = await worker.fetch(new Request("https://oxide-ops.example.workers.dev/ingest/checkin", { method: "POST", body: "{}" }), env, {});
+    assert.equal(ingest.status, 401);
+});

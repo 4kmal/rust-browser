@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <title>Oxide · Operations</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/style.css">
+    <script type="module" src="/app.js"></script>
+</head>
+<body>
+    <header class="top">
+        <div class="brand">
+            <img src="/favicon.svg" alt="" width="28" height="28">
+            <div>
+                <div class="eyebrow">Operations</div>
+                <h1>Oxide</h1>
+            </div>
+        </div>
+        <p class="lede">Fork CI, the stable feed and the installed copies of Oxide, as they happen.</p>
+        <div class="live" aria-live="polite">
+            <span id="chip" class="chip chip-wait"><span class="dot"></span><span id="chip-text">Loading…</span></span>
+            <span id="checked" class="muted small"></span>
+        </div>
+    </header>
+
+    <main>
+        <div id="notices" class="notices"></div>
+
+        <section aria-labelledby="environments-title">
+            <div class="section-head">
+                <h2 id="environments-title">Environments</h2>
+                <p class="muted small">A ship publishes to the stable feed; installed copies take it on Restart to update. Every push to windows-perf runs Fork CI.</p>
+            </div>
+            <div class="grid three">
+                <article class="card" id="stable"></article>
+                <article class="card" id="dev"></article>
+                <article class="card" id="pcs"></article>
+            </div>
+        </section>
+
+        <section aria-labelledby="platforms-title">
+            <div class="section-head">
+                <h2 id="platforms-title">Platforms</h2>
+                <p class="muted small">The newest Fork CI build and tests of each operating system.</p>
+            </div>
+            <div class="grid three" id="platforms"></div>
+        </section>
+
+        <section aria-labelledby="sources-title">
+            <div class="section-head">
+                <h2 id="sources-title">Sources</h2>
+            </div>
+            <div class="strip" id="sources"></div>
+        </section>
+
+        <section aria-labelledby="runs-title">
+            <div class="section-head">
+                <h2 id="runs-title">Runs</h2>
+            </div>
+            <form class="filters" id="filters">
+                <label><span class="sr-only">Source</span>
+                    <select name="source"><option value="">All sources</option><option value="github">Fork CI</option><option value="ship">Ships</option></select>
+                </label>
+                <label><span class="sr-only">Status</span>
+                    <select name="status"><option value="">All statuses</option><option value="running">Running</option><option value="success">Passed</option><option value="failure">Failed</option><option value="cancelled">Cancelled</option></select>
+                </label>
+                <label><span class="sr-only">Operating system</span>
+                    <select name="os"><option value="">All systems</option><option value="windows">Windows</option><option value="linux">Linux</option></select>
+                </label>
+                <label><span class="sr-only">Branch</span>
+                    <input name="branch" placeholder="Branch" autocomplete="off" spellcheck="false">
+                </label>
+            </form>
+            <div class="table-wrap">
+                <table class="runs">
+                    <thead><tr><th>Status</th><th>Run</th><th>Branch</th><th>Jobs</th><th>Duration</th><th>Started</th></tr></thead>
+                    <tbody id="runs"></tbody>
+                </table>
+            </div>
+            <div class="more"><button type="button" id="more" class="button" hidden>Load older runs</button></div>
+        </section>
+    </main>
+
+    <dialog id="detail" class="drawer" aria-labelledby="detail-title">
+        <div class="drawer-head">
+            <h2 id="detail-title">Run</h2>
+            <button type="button" class="icon-button" id="detail-close" aria-label="Close">×</button>
+        </div>
+        <div id="detail-body"></div>
+    </dialog>
+</body>
+</html>

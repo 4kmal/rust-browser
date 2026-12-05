@@ -1,0 +1,50 @@
+// A stand-in for Cloudflare D1 over Node's built-in SQLite, with the dashboard's real migration applied, so that the
+// tests run the same SQL the Worker does.
+
+import { readFileSync, readdirSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+
+const migrations = new URL("../migrations/", import.meta.url);
+
+function normalize(value) {
+    if (value === undefined) return null;
+    if (typeof value === "boolean") return value ? 1 : 0;
+    return value;
+}
+
+function statement(sqlite, sql, params) {
+    const values = () => params.map(normalize);
+    return {
+        bind(...bound) {
+            return statement(sqlite, sql, bound);
+        },
+        async first() {
+            return sqlite.prepare(sql).get(...values()) ?? null;
+        },
+        async all() {
+            return { results: sqlite.prepare(sql).all(...values()) };
+        },
+        async run() {
+            const prepared = sqlite.prepare(sql);
+            if (/\bRETURNING\b/i.test(sql)) {
+                const rows = prepared.all(...values());
+                return { results: rows, meta: { changes: rows.length } };
+            }
+            const result = prepared.run(...values());
+            return { meta: { changes: Number(result.changes) } };
+        },
+    };
+}
+
+export function makeDb() {
+    const sqlite = new DatabaseSync(":memory:");
+    for (const name of readdirSync(migrations).filter((file) => file.endsWith(".sql")).sort()) {
+        sqlite.exec(readFileSync(new URL(name, migrations), "utf8"));
+    }
+    return {
+        sqlite,
+        prepare(sql) {
+            return statement(sqlite, sql, []);
+        },
+    };
+}

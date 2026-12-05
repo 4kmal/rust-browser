@@ -42,9 +42,15 @@ jobs:
       - name: Launcher, release tool and library tests
         shell: pwsh
         run: cargo test --locked --manifest-path Fork/stable/Cargo.toml
+      # Node 22 or later: the dashboard's tests run its migration on Node's built-in SQLite.
+      - uses: actions/setup-node@v7.2.0
+        with: { node-version: 22 }
       - name: Worker tests
         shell: pwsh
         run: node --test Fork/stable/worker/worker.test.mjs
+      - name: Oxide Operations tests
+        shell: pwsh
+        run: node --test --disable-warning=ExperimentalWarning "Fork/ops/test/*.test.mjs"
 
   windows-deps:
     name: Windows, third-party libraries

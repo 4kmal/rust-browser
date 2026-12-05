@@ -43,6 +43,10 @@ Oxide is this fork's browser installed as an app of its own (`%LOCALAPPDATA%\Pro
 use beside the dev builds. It updates itself from signed releases: `.\Fork\stable\ship.ps1` builds, tests, packs,
 signs and publishes one, and Oxide then offers **Restart to update**. See [stable/README.md](stable/README.md).
 
+**Oxide Operations** ([ops/README.md](ops/README.md)) shows all of it on one page: the release live on stable, ships
+step by step, what is not shipped yet, Fork CI's runs with their test results per operating system, and which build
+each installed Oxide runs.
+
 ## CI
 
 `.github/workflows/fork-ci.yml` runs on every push to `windows-perf`, on GitHub's free standard runners (Ladybird's
@@ -110,6 +114,7 @@ $env:LADYBIRD_WEBGL_SYNC = 'finish'; .\Fork\run.ps1 https://threejs.org/examples
 | `build.ps1` | Configures and builds into `Build\release`. |
 | `run.ps1` | Starts the built browser with a separate profile. |
 | `stable/` | Oxide, the stable app: its launcher, release tool, cloud feed Worker and `ship.ps1`; see [stable/README.md](stable/README.md). |
+| `ops/` | Oxide Operations, a private dashboard of Fork CI, the stable feed's releases and the installed copies of Oxide (a Cloudflare Worker behind Cloudflare Access); see [ops/README.md](ops/README.md). |
 | `ci/windows-environment.ps1` | Prepares a GitHub Windows runner for `fork-ci.yml`. |
 | `ci/setup/` | Ladybird's CI setup action without its macOS steps, whose third-party action the fork's Actions settings do not allow. Compare it with `.github/actions/setup` after a rebase. |
 | `bench/` | WebGL benchmark scenes and the tools that record their results; see [bench/README.md](bench/README.md). |

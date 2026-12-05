@@ -1,0 +1,42 @@
+# Oxide Operations. The real configuration lives outside the repository, at
+# %USERPROFILE%\.oxide\publish\ops-wrangler.toml, which Fork/ops/setup.ps1 makes from this one with the account id,
+# the D1 database id, the Access team and audience filled in, and the paths made absolute. See Fork/ops/README.md.
+name = "oxide-ops"
+main = "src/worker.js"
+# NB: The newest date that wrangler 4.151.3's local runtime knows, so that `wrangler dev` runs the same Worker.
+compatibility_date = "2026-10-26"
+account_id = "<your Cloudflare account id>"
+workers_dev = true
+
+# The page's files, behind the Worker, which checks Cloudflare Access before it hands any of them out.
+[assets]
+directory = "public"
+binding = "ASSETS"
+run_worker_first = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "oxide-ops"
+database_id = "<made by setup.ps1>"
+migrations_dir = "migrations"
+
+# The cloud feed's bucket, which this Worker only reads.
+[[r2_buckets]]
+binding = "FEED"
+bucket_name = "oxide-updates"
+
+# Reads GitHub and the feed every ten minutes, and marks runs that stopped reporting.
+[triggers]
+crons = ["*/10 * * * *"]
+
+[vars]
+GITHUB_REPOSITORY = "4kmal/rust-browser"
+ACCESS_TEAM_DOMAIN = "<team>.cloudflareaccess.com"
+ACCESS_AUD = "<the Access application's audience tag>"
+
+# Nothing about who asked for what is kept.
+[observability]
+enabled = false
+
+# Secrets, set by setup.ps1: GITHUB_WEBHOOK_SECRET, OPS_INGEST_TOKEN_SHA256 and FEED_TOKENS (the feed Worker's list);
+# GITHUB_TOKEN, a fine-grained read-only token, is set by you through setup.ps1 -GitHubToken.

@@ -54,6 +54,25 @@ test("a run where everything passed has no names", () => {
     assert.equal(summary.web, null);
 });
 
+// As run 9's Linux job printed them: ctest's shorter line when all passed, and the page tests' group without totals,
+// which `--output-on-failure` prints only when one fails.
+test("all passed: ctest's shorter line, and the page tests passed without their counts", () => {
+    const summary = parseTestSummary(
+        [
+            "2026-12-05T11:03:45.0242689Z         Start  54: LibWeb",
+            "2026-12-05T11:12:36.7521599Z  54/105 Test  #54: LibWeb .................................................   Passed  531.73 sec",
+            "2026-12-05T11:12:36.7600000Z  55/105 Test  #55: LibWebUIProcessSessionHistory ..........................   Passed    9.10 sec",
+            "2026-12-05T11:15:20.0850763Z 100% tests passed out of 105",
+            "2026-12-05T11:15:20.0850800Z ",
+            "2026-12-05T11:15:20.0850900Z Total Test time (real) = 1360.21 sec",
+        ].join("\n"),
+    );
+    assert.deepEqual(summary.ctest, { total: 105, failed: 0, passed: 105, failedNames: [] });
+    assert.deepEqual(summary.web, { passed: null, failed: 0, skipped: null, timedOut: 0, crashed: 0, failedNames: [], counted: false });
+    // A failed LibWeb group is not taken for a pass.
+    assert.equal(parseTestSummary("2026-12-05T11:12:36Z  54/105 Test  #54: LibWeb ....   ***Failed  531.73 sec\n"), null);
+});
+
 test("a line that only looks like a summary is passed over for the real one before it", () => {
     const summary = parseTestSummary("Pass: 10, Fail: 0, Skipped: 1, Timeout: 0, Crashed: 0\nlater: Pass: not a summary\n");
     assert.equal(summary.web.passed, 10);

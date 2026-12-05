@@ -159,7 +159,10 @@ function testsHtml(tests, checked) {
         parts.push(`<div><div class="figure"><strong>${number(c.passed)}</strong><span class="muted">of ${number(c.total)} test groups passed</span></div>
             ${c.failedNames?.length ? `<ul class="fails">${c.failedNames.slice(0, 6).map((f) => `<li title="${esc(f.name)}">${esc(f.name)} (${esc(f.reason)})</li>`).join("")}</ul>` : ""}</div>`);
     }
-    if (tests.web) {
+    if (tests.web && tests.web.passed === null) {
+        // ctest prints the page tests' totals only when one fails.
+        parts.push(`<div><div class="figure"><strong>All</strong><span class="muted">page tests passed · their counts print only when one fails</span></div></div>`);
+    } else if (tests.web) {
         const w = tests.web;
         const bad = w.failed + w.timedOut + w.crashed;
         parts.push(`<div><div class="figure"><strong>${number(w.passed)}</strong><span class="muted">page tests passed${bad ? ` · <span class="bad-text">${number(bad)} failed</span>` : ""} · ${number(w.skipped)} skipped</span></div>
@@ -284,7 +287,9 @@ function testCell(row, os, kind, token) {
     }
     const failed = kind === "group" ? tests.groupsFailed : tests.pagesFailed;
     if (failed === null || failed === undefined) return `<td class="na" data-tip="${esc(`${label}\nNot in the log`)}">–</td>`;
-    const detail = kind === "group" ? `${number(tests.groupsTotal - tests.groupsFailed)} of ${number(tests.groupsTotal)} test groups passed` : `${number(tests.pagesPassed)} page tests passed, ${number(failed)} failed`;
+    const detail = kind === "group"
+        ? `${number(tests.groupsTotal - tests.groupsFailed)} of ${number(tests.groupsTotal)} test groups passed`
+        : tests.pagesPassed === null ? "All page tests passed (their counts print only when one fails)" : `${number(tests.pagesPassed)} page tests passed, ${number(failed)} failed`;
     if (!failed) return `<td class="ok" data-tip="${esc(`${label}\n${detail}`)}"><span aria-hidden="true">✓</span><span class="sr-only">passed</span></td>`;
     return `<td class="bad" data-run="${esc(row.id)}" data-tip="${esc(`${label}\n${detail}`)}"><span aria-hidden="true">✕</span> ${number(failed)}<span class="sr-only"> failed</span></td>`;
 }

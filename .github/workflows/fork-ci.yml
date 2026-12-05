@@ -14,9 +14,10 @@ on:
     paths-ignore: ['**.md', 'Fork/notes/**', 'Fork/bench/**']
   workflow_dispatch:
 
+# A newer push waits for the run that is going instead of cancelling it: a cancelled Windows build loses hours.
 concurrency:
   group: fork-ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read

@@ -185,6 +185,14 @@ elseif (MSVC)
         set(CMAKE_CXX23_STANDARD_COMPILE_OPTION "/std:c++23preview")
         set(CMAKE_CXX23_EXTENSION_COMPILE_OPTION "/std:c++23preview")
     endif()
+    # CMake 4.3 and later ask clang-cl for a dependency file with -clang:-MD -clang:-MT<target> -clang:-MF<file>, which
+    # ccache refuses as well; /showIncludes, which earlier versions used for clang-cl, gives Ninja the same headers.
+    foreach (lang C CXX)
+        if (CMAKE_DEPFILE_FLAGS_${lang} MATCHES "^-clang:")
+            set(CMAKE_DEPFILE_FLAGS_${lang} "/showIncludes")
+            set(CMAKE_${lang}_DEPFILE_FORMAT msvc)
+        endif()
+    endforeach()
     # disable exceptions
     add_cxx_compile_options(/EHs-)
     # disable floating-point expression contraction, which the default /fp:precise allows

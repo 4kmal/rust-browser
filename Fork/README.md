@@ -94,7 +94,15 @@ four: `-clang:-std=c++23` from CMake, and `-ffp-contract=off`, `-fstrict-flex-ar
 `-ftrivial-auto-var-init=zero` from `Meta/CMake/compile_options.cmake`. Those now go as `/std:c++23preview`, through
 `-Xclang`, and as clang-cl's own option (a row of the table below): the compiler gets the same options, and the
 machine code of four files compiled both ways is the same. On this PC a rebuilt library then came entirely from the
-cache (44 of 44 compiles). The first Windows run after the change fills the cache; the runs after it use it.
+cache (44 of 44 compiles).
+
+Run 13 still had all 3,140 uncacheable. Since version 4.3, CMake asks clang-cl for each compile's dependency file
+through `/clang:` too (`-clang:-MD -clang:-MT<object> -clang:-MF<file>`); the runner's CMake does, while the CMake 3.31
+of Visual Studio on this PC uses `/showIncludes`. `compile_options.cmake` now goes back to `/showIncludes` when CMake picks
+the `/clang:` form; Ninja gets the same headers from it. To find that out in a minute rather than after an hour, the
+Windows libraries job now compiles one file twice, and when the second time is not from the cache, prints ccache's
+reasons and warns ("Check that the compiler cache keeps a compile"). Only a build that finished prunes the compiler
+cache: run 13's Linux build hit only 47%, because cancelled run 12 had saved the part of the cache it reached.
 
 Earlier runs found three more, all fixed: two Direct3D-only helpers that broke the Linux build under `-Werror`
 (commit `011b7b2`), the WebGL extensions Linux enabled from the start (a row of the table below), and `TestProfile`
@@ -123,7 +131,7 @@ are in [bench/results/README.md](bench/results/README.md).
 | A second start with the profile of a browser that runs (a link from another app) hands its URLs over and ends with 0. It failed an assertion after handing them over, as it connected a UI to a Hub that had already stopped. | `UI/Qt/Application.cpp` | |
 | A build can be given another name and data folder (`LADYBIRD_PRODUCT_NAME`, `LADYBIRD_DATA_DIRECTORY_NAME`); this fork builds as Oxide. The browser's side of the stable app (update notices, restarts through its launcher, taskbar identity) does nothing unless Oxide's launcher started it. | `Libraries/LibCore/`, `Libraries/LibWebView/`, `UI/Qt/StableChannel.cpp` | |
 | On Linux, a WebGL context starts with its extensions disabled, as on Windows, and a page enables each with `getExtension()`. Ladybird created Linux contexts with every extension enabled, for the one its drawing buffers need (`GL_OES_EGL_image`), so a shader could use an extension the page had never asked for; Fork CI's Linux run caught it in `Text/input/WebGL/multi-draw.html`. That one extension is now asked for, as on Windows. Not yet tried on a Linux desktop with a GPU. | `Services/Compositor/OpenGLContext.cpp` | |
-| Windows builds compile through ccache. clang-cl took four options through `/clang:` (the C++ standard, from CMake, and three of Ladybird's), and ccache calls any compile with one uncacheable, so every Windows build compiled everything. The C++ standard goes as `/std:c++23preview` with clang-cl 22 or later, two options through `-Xclang`, and one as clang-cl's own; the compiler gets the same options, and the machine code is the same. | `Meta/CMake/compile_options.cmake` | |
+| Windows builds compile through ccache. clang-cl took four options through `/clang:` (the C++ standard, from CMake, and three of Ladybird's), and ccache calls any compile with one uncacheable, so every Windows build compiled everything. The C++ standard goes as `/std:c++23preview` with clang-cl 22 or later, two options through `-Xclang`, and one as clang-cl's own; the compiler gets the same options, and the machine code is the same. CMake 4.3 and later also ask for the dependency file through `/clang:`; it goes back to `/showIncludes`, as before. | `Meta/CMake/compile_options.cmake` | |
 | Removing a folder with everything in it takes a link to a directory away as the link itself. It followed the link, emptied its target, wherever that was, and then failed to remove the link as a directory; Fork CI's Linux run failed `TestRequestServer` on it, depending on the order the file system listed the folder in. | `Libraries/LibFileSystem/FileSystem.cpp` | |
 | On Windows, a profile given with `--profile-path` keeps its socket and lock files in `%TEMP%`, as a named profile does, instead of in the profile's own `runtime` folder. A process of an MSIX-packaged app (anything started from the Claude desktop app) can neither connect to nor remove an AF_UNIX socket under `%LOCALAPPDATA%`: a second start could not hand its URLs over, quitting failed an assertion, and the socket left behind stopped every later start. A socket's path also has to fit in 108 bytes. | `Libraries/LibWebView/Profile.cpp` | |
 

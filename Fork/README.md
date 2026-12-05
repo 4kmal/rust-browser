@@ -68,15 +68,17 @@ publishes anything. A push waits for the run that is going instead of cancelling
 
 ### Results
 
-The first run that built and tested everything, on both systems, was run 6 (commit `22ff2ba`, 5 December 2026). The
-WebGL page tests pass on both, without a graphics processor.
+The first run that built and tested everything, on both systems, was run 6 (commit `22ff2ba`, 5 December 2026). Run 16
+(commit `b72e87e`, the same day) was the first in which every test passed on both, and the first Windows build from the
+compiler cache; it took 54 minutes, against 96 for run 15. The WebGL page tests pass on both, without a graphics
+processor. Run 16:
 
 | | Windows (`windows-2025`, 4 cores) | Linux (`ubuntu-24.04`, Ladybird's CI image) |
 |---|---|---|
-| Third-party libraries | 36 min, the last of them; earlier runs had built the rest, cut off or failed | 2 min, from the cache |
-| Build | 65 min, every time until the compiler cache worked (below) | 9 min, from the compiler cache |
-| Test groups (`ctest`) | 48 of 50 passed | 104 of 105 passed |
-| Page tests | 20,868 passed, 142 skipped, 1 timed out | all passed |
+| Third-party libraries | 6 min, from the cache (run 6 built the last of them in 36 min; earlier runs had built the rest, cut off or failed) | 2 min, from the cache |
+| Build | 15 min, 99.9% from the compiler cache (65 to 70 min without it, below) | 12 min, 99.9% from the compiler cache |
+| Test groups (`ctest`) | 49 of 49 passed (`test-js-jit` left out, below) | 105 of 105 passed |
+| Page tests | all passed (run 6: 20,868 passed, 142 skipped, 1 timed out) | all passed |
 
 What failed, and what came of it:
 
@@ -85,6 +87,8 @@ What failed, and what came of it:
 | Linux, `TestRequestServer` (passed the run before) | `FileSystem::remove` followed a link to a directory when it removed a tree recursively, emptying the link's target and then failing to remove the link as a directory. `TestResourceMapSandbox` cleans up a folder that holds such a link, and whether that failed depended on the order the file system listed it in. | Fixed in `Libraries/LibFileSystem/FileSystem.cpp`, with a test in `Tests/LibCore/TestLibCoreDirectory.cpp` |
 | Windows, `test-js-jit` | With the JIT on, two of Ladybird's tests near the call stack's limit (`Runtime/long-environment-chain-lookups.js`, `Runtime/reference-text-near-stack-limit.js`) overflow the stack, on this PC as on the runner. The fork changes nothing in LibJS. | Left out on Windows in `fork-ci.yml`; check again after a rebase |
 | Windows, `Text/input/HTML/render-blocking-resource-cancellation.html` timed out | The runner's load: it passes three times in three on this PC | Watched; not left out |
+| Linux, one media page test in runs 13 and 15: `Text/input/HTML/createImageBitmap-video.html` failed (a pixel's colour) in 13, `Text/input/HTML/media-source-waiting-at-end-of-appended-audio.html` timed out in 15 | Each passed in the other runs; most likely the runner's load | Watched; not left out |
+| Oxide's launcher, `holds_a_second_launch_until_the_browser_is_up` (run 15) | The test reads the stand-in browser's `runs.jsonl` while it is written, and `writeln!` wrote each line in pieces, so the test read half a line | Fixed in `stable/crates/oxide` (commit `b72e87e`): one write per line, and the tests skip an unfinished last line |
 
 **The Windows compiler cache.** Every Windows build compiled everything (65 and 67 minutes in runs 6 and 9), while Linux
 answered 99.9% of its compiles from the cache. Oxide Operations, reading the build logs, showed why: ccache counted
@@ -103,6 +107,9 @@ the `/clang:` form; Ninja gets the same headers from it. To find that out in a m
 Windows libraries job now compiles one file twice, and when the second time is not from the cache, prints ccache's
 reasons and warns ("Check that the compiler cache keeps a compile"). Only a build that finished prunes the compiler
 cache: run 13's Linux build hit only 47%, because cancelled run 12 had saved the part of the cache it reached.
+
+That worked: in run 15 all 3,140 Windows compiles were cacheable, and the build saved a 660 MB cache (every earlier one
+was empty). In run 16, 3,136 of the 3,140 came from it, and the Windows build took 15 minutes instead of 70.
 
 Earlier runs found three more, all fixed: two Direct3D-only helpers that broke the Linux build under `-Werror`
 (commit `011b7b2`), the WebGL extensions Linux enabled from the start (a row of the table below), and `TestProfile`

@@ -7,6 +7,7 @@
 #include <AK/ByteString.h>
 #include <AK/LexicalPath.h>
 #include <LibCore/Directory.h>
+#include <LibCore/File.h>
 #include <LibCore/StandardPaths.h>
 #include <LibCore/System.h>
 #include <LibFileSystem/FileSystem.h>
@@ -65,3 +66,28 @@ TEST_CASE(directory_open_and_stat)
 
     TRY_OR_FAIL(FileSystem::remove(directory_path, FileSystem::RecursionMode::Allowed));
 }
+
+#ifndef AK_OS_WINDOWS
+TEST_CASE(removing_a_tree_leaves_the_targets_of_its_links_to_directories_alone)
+{
+    auto root = LexicalPath::join(Core::StandardPaths::tempfile_directory(), ByteString::formatted("test-libcore-remove-links-{}", Core::System::getpid()));
+    auto target = root.append("target"sv);
+    auto tree = root.append("tree"sv);
+    TRY_OR_FAIL(Core::Directory::create(target, Core::Directory::CreateDirectories::Yes));
+    TRY_OR_FAIL(Core::Directory::create(tree, Core::Directory::CreateDirectories::Yes));
+    {
+        auto file = TRY_OR_FAIL(Core::File::open(target.append("keep.txt"sv).string(), Core::File::OpenMode::Write));
+        TRY_OR_FAIL(file->write_until_depleted("keep"sv.bytes()));
+    }
+    // Links before and after the directory's own entries, whichever order the file system lists them in.
+    TRY_OR_FAIL(Core::System::symlink(target.string(), tree.append("a-link"sv).string()));
+    TRY_OR_FAIL(Core::System::symlink(target.string(), tree.append("z-link"sv).string()));
+
+    TRY_OR_FAIL(FileSystem::remove(tree.string(), FileSystem::RecursionMode::Allowed));
+    EXPECT(!FileSystem::exists(tree.string()));
+    EXPECT(FileSystem::exists(target.append("keep.txt"sv).string()));
+
+    TRY_OR_FAIL(FileSystem::remove(root.string(), FileSystem::RecursionMode::Allowed));
+    EXPECT(!FileSystem::exists(root.string()));
+}
+#endif

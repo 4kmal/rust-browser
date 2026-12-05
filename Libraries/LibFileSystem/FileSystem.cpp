@@ -361,6 +361,17 @@ ErrorOr<void> rename_without_replacing(StringView destination_path, StringView s
 
 ErrorOr<void> remove(StringView path, RecursionMode mode)
 {
+    // NB: A link to a directory goes as the link itself. Its target is not the tree's to empty, and a link cannot be
+    //     removed as a directory once the target is empty.
+    if (mode == RecursionMode::Allowed && is_directory(path) && is_link(path)) {
+#ifdef AK_OS_WINDOWS
+        // Directory links and junctions are removed like directories on Windows, which leaves their targets alone.
+        return remove_directory(path);
+#else
+        return remove_file(path);
+#endif
+    }
+
     if (mode == RecursionMode::Allowed && is_directory(path)) {
         auto di = Core::DirIterator(path, Core::DirIterator::SkipParentAndBaseDir);
         if (di.has_error())

@@ -133,6 +133,31 @@ test("pushes are kept in the order they came", async () => {
     assert.deepEqual(rows.map((row) => [row.message, row.position]), [["First", 1], ["Second", 2], ["Third", 3]]);
 });
 
+test("a run keeps its number, its workflow file and its real start; a job when it was made; each delivery a line in the feed", async () => {
+    const env = environment();
+    // The job's event comes first, and its placeholder run takes the job's time.
+    await deliver(env, "workflow_job", { repository, action: "in_progress", workflow_job: workflowJob() });
+    let run = await env.DB.prepare("SELECT * FROM run WHERE id = 'gh-47499863104-1'").first();
+    assert.equal(run.created_at, "2026-12-05T08:37:30Z");
+    await deliver(env, "workflow_run", { repository, action: "requested", workflow_run: workflowRun({ run_number: 6, path: ".github/workflows/fork-ci.yml", created_at: "2026-12-05T08:14:26Z" }) });
+    run = await env.DB.prepare("SELECT * FROM run WHERE id = 'gh-47499863104-1'").first();
+    assert.deepEqual([run.run_number, run.workflow_path, run.created_at], [6, ".github/workflows/fork-ci.yml", "2026-12-05T08:14:26Z"]);
+    // Its graph could not be read (the tests have no network), so it is tried again later.
+    assert.equal(run.graph_json, null);
+    const job = await env.DB.prepare("SELECT created_at FROM job WHERE id = 'gh-145600000001'").first();
+    assert.equal(job.created_at, "2026-12-05T08:37:30Z");
+
+    await deliver(env, "push", { repository, ref: "refs/heads/windows-perf", after: "a".repeat(40), head_commit: { message: "Fork: Something\n\nbody" }, commits: [{ id: "a".repeat(40), message: "Fork: Something" }] });
+    const events = (await env.DB.prepare("SELECT source, kind, summary, run_id FROM event_log ORDER BY id").all()).results.map((row) => ({ ...row }));
+    assert.deepEqual(events, [
+        { source: "github", kind: "workflow_job.in_progress", summary: "Linux, build and test → in_progress · Build", run_id: "gh-47499863104-1" },
+        { source: "github", kind: "workflow_run.requested", summary: "Fork CI #6 requested · Compositor: Leave WebGL extensions disabled until asked for on Linux", run_id: "gh-47499863104-1" },
+        { source: "github", kind: "push", summary: "1 commit to windows-perf · Fork: Something", run_id: null },
+    ]);
+    // A path that is not a workflow file is not kept.
+    assert.equal(runRowFromGitHub(workflowRun({ path: "../secrets.yml" })).workflow_path, null);
+});
+
 test("rows from GitHub's objects", () => {
     assert.equal(osOfJob("Windows, third-party libraries"), "windows");
     assert.equal(osOfJob("Oxide's launcher and cloud feed"), null);

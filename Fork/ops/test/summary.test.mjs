@@ -59,6 +59,31 @@ test("a line that only looks like a summary is passed over for the real one befo
     assert.equal(summary.web.passed, 10);
 });
 
+// As run 6's Linux job printed them: the restored cache's statistics before zeroing, then the build's own.
+const cacheLog = [
+    "2026-12-05T08:39:12.8874921Z Cacheable calls:    3279 / 3279 (100.0%)",
+    "2026-12-05T08:39:12.8875460Z   Hits:             2692 / 3279 (82.10%)",
+    "2026-12-05T08:39:12.8875938Z     Preprocessed:      6 / 2692 ( 0.22%)",
+    "2026-12-05T08:39:12.8876148Z   Misses:            587 / 3279 (17.90%)",
+    "2026-12-05T08:39:12.9097670Z Statistics zeroed",
+    "2026-12-05T08:48:40.0000000Z ##[group]Run ccache --evict-older-than=1d; ccache -s; sccache --stop-server || true",
+    "2026-12-05T08:48:40.1000000Z Cacheable calls:    3301 / 3301 (100.0%)",
+    "2026-12-05T08:48:40.1000000Z   Hits:             3003 / 3301 (90.97%)",
+    "2026-12-05T08:48:40.1000000Z     Direct:         2990 / 3003 (99.57%)",
+    "2026-12-05T08:48:40.1000000Z   Misses:            298 / 3301 ( 9.03%)",
+    "2026-12-05T08:48:40.1000000Z Local storage:",
+    "2026-12-05T08:48:40.1000000Z   Cache size (GiB):  0.3",
+    "2026-12-05T08:48:40.1000000Z   Hits:             3003 / 3301 (90.97%)",
+    "2026-12-05T08:48:40.1000000Z   Misses:            298 / 3301 ( 9.03%)",
+].join("\n");
+
+test("the compiler cache's statistics are the build's own, the last in the log", () => {
+    const summary = parseTestSummary(cacheLog);
+    assert.deepEqual(summary.cache, { cacheable: 3301, hits: 3003, misses: 298, hitRate: 91, sizeGiB: 0.3 });
+    assert.equal(summary.ctest, null);
+    assert.equal(parseTestSummary(linuxLog).cache, null);
+});
+
 test("a log without results has no summary", () => {
     assert.equal(parseTestSummary("2026-12-05T10:00:00Z ninja: build stopped: subcommand failed.\n"), null);
     assert.equal(parseTestSummary(""), null);

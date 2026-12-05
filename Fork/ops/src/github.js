@@ -3,16 +3,13 @@
 // those still going and reads the test results from finished jobs' logs.
 
 import { parseTestSummary } from "./summary.js";
-import { getState, getStateJson, nextSeq, setJobTests, setState, takeLease, upsertJob, upsertRun } from "./store.js";
-import { nowIso, parseJson, readBody, text } from "./util.js";
+import { getState, getStateJson, logEvent, nextSeq, setJobTests, setState, takeLease, upsertJob, upsertRun } from "./store.js";
+import { hasToken, nowIso, parseJson, readBody, readText, repositoryOf, text } from "./util.js";
+import { ensureGraph, workflowPathOrNull } from "./workflow.js";
 
 const API = "https://api.github.com";
 const WEBHOOK_LIMIT = 5 * 1024 * 1024;
 const LOG_LIMIT = 16 * 1024 * 1024;
-
-function repositoryOf(env) {
-    return env.GITHUB_REPOSITORY || "4kmal/rust-browser";
-}
 
 export function osOfJob(name) {
     if (/windows/i.test(name || "")) return "windows";
@@ -38,7 +35,9 @@ export function runRowFromGitHub(run) {
         source: "github",
         github_run_id: run.id,
         attempt: run.run_attempt || 1,
+        run_number: Number.isInteger(run.run_number) ? run.run_number : null,
         workflow: run.name || null,
+        workflow_path: workflowPathOrNull(run.path),
         title: (run.display_title || run.head_commit?.message || "").split("\n")[0] || null,
         event: run.event || null,
         branch: run.head_branch || null,
@@ -72,6 +71,7 @@ export function jobRowFromGitHub(job) {
         os: osOfJob(job.name),
         status: status(job.status),
         conclusion: done ? job.conclusion || null : null,
+        created_at: job.created_at || null,
         started_at: job.started_at || null,
         completed_at: done ? job.completed_at || null : null,
         html_url: job.html_url || null,
@@ -115,7 +115,32 @@ async function recordPush(db, payload) {
     await nextSeq(db);
 }
 
-export async function handleWebhook(request, env) {
+const firstLine = (value) => String(value || "").split("\n")[0];
+
+// One line for the Activity feed about a delivery.
+export function describeDelivery(event, payload) {
+    if (event === "workflow_run" && payload.workflow_run) {
+        const run = payload.workflow_run;
+        const number = Number.isInteger(run.run_number) ? ` #${run.run_number}` : "";
+        const outcome = run.status === "completed" && run.conclusion ? ` · ${run.conclusion}` : "";
+        return { kind: `workflow_run.${payload.action || "event"}`, summary: `${run.name || "Workflow"}${number} ${payload.action || run.status}${outcome} · ${firstLine(run.display_title)}`, runId: `gh-${run.id}-${run.run_attempt || 1}` };
+    }
+    if (event === "workflow_job" && payload.workflow_job) {
+        const job = payload.workflow_job;
+        const running = (job.steps || []).find((step) => step.status === "in_progress");
+        const outcome = job.status === "completed" && job.conclusion ? ` · ${job.conclusion}` : running ? ` · ${running.name}` : "";
+        return { kind: `workflow_job.${payload.action || "event"}`, summary: `${job.name || "Job"} → ${payload.action || job.status}${outcome}`, runId: `gh-${job.run_id}-${job.run_attempt || 1}` };
+    }
+    if (event === "push") {
+        const branch = (payload.ref || "").replace(/^refs\/heads\//, "");
+        const count = Array.isArray(payload.commits) ? payload.commits.length : 0;
+        return { kind: "push", summary: `${count} commit${count === 1 ? "" : "s"} to ${branch || "?"} · ${firstLine(payload.head_commit?.message)}`, runId: null };
+    }
+    if (event === "ping") return { kind: "ping", summary: "GitHub checked the webhook", runId: null };
+    return { kind: event || "event", summary: `${event || "An event"} (not used)`, runId: null };
+}
+
+export async function handleWebhook(request, env, ctx) {
     const body = await readBody(request, WEBHOOK_LIMIT);
     if (body === null) return text("too large", 413);
     // NB: Nothing is looked at before the signature checks out.
@@ -136,12 +161,21 @@ export async function handleWebhook(request, env) {
             .run();
         if ((inserted.meta?.changes ?? 0) === 0) return text("already seen", 200);
     }
+    const line = describeDelivery(event, payload);
+    await logEvent(db, { source: "github", ...line });
 
     switch (event) {
         case "ping":
             return text("pong", 200);
         case "workflow_run":
-            if (payload.workflow_run) await upsertRun(db, runRowFromGitHub(payload.workflow_run));
+            if (payload.workflow_run) {
+                const row = runRowFromGitHub(payload.workflow_run);
+                await upsertRun(db, row);
+                // The graph of the run's jobs, from its workflow file; the webhook answers without waiting for it.
+                const work = ensureGraph(env, row.id).catch(() => {});
+                if (ctx?.waitUntil) ctx.waitUntil(work);
+                else await work;
+            }
             return text("ok", 202);
         case "workflow_job":
             if (payload.workflow_job) {
@@ -171,9 +205,7 @@ export async function handleWebhook(request, env) {
 
 // ---- REST ----
 
-export function hasToken(env) {
-    return typeof env.GITHUB_TOKEN === "string" && env.GITHUB_TOKEN.length > 20;
-}
+export { hasToken };
 
 async function githubFetch(env, path, { etag, accept = "application/vnd.github+json" } = {}) {
     const headers = {
@@ -191,24 +223,6 @@ async function githubFetch(env, path, { etag, accept = "application/vnd.github+j
     return response;
 }
 
-async function readText(response, limit) {
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let size = 0;
-    let result = "";
-    for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        size += value.byteLength;
-        if (size > limit) {
-            await reader.cancel();
-            break;
-        }
-        result += decoder.decode(value, { stream: true });
-    }
-    return result + decoder.decode();
-}
-
 async function refreshJobs(env, run) {
     const response = await githubFetch(env, `/repos/${repositoryOf(env)}/actions/runs/${run.github_run_id}/attempts/${run.attempt || 1}/jobs?per_page=100`);
     if (!response.ok) return;
@@ -223,7 +237,8 @@ async function readTests(env, job) {
         return;
     }
     if (!response.ok) return;
-    await setJobTests(env.DB, job.id, parseTestSummary(await readText(response, LOG_LIMIT)));
+    const { text: log } = await readText(response, LOG_LIMIT);
+    await setJobTests(env.DB, job.id, parseTestSummary(log));
 }
 
 // Reads what changed on GitHub. `minimumSeconds` keeps it from running more often than that.
@@ -256,6 +271,12 @@ export async function reconcile(env, { minimumSeconds = 5 } = {}) {
         .bind(recent)
         .all();
     for (const run of runs.results) await refreshJobs(env, run);
+
+    // Graphs of the newest runs that have none yet, one at a time.
+    const graphless = await db
+        .prepare("SELECT id FROM run WHERE source = 'github' AND graph_json IS NULL AND commit_sha IS NOT NULL ORDER BY created_at DESC LIMIT 1")
+        .first();
+    if (graphless) await ensureGraph(env, graphless.id).catch(() => {});
 
     // Test results of finished test jobs, two at a time.
     const jobs = await db

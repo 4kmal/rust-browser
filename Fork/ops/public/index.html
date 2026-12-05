@@ -40,6 +40,15 @@
             </div>
         </section>
 
+        <section aria-labelledby="pipeline-title">
+            <div class="section-head">
+                <h2 id="pipeline-title">Pipeline</h2>
+                <p class="muted small">The Fork CI run that is going, or the newest, drawn from its workflow file: each job waits for the ones linked before it. Click a job for its steps and timeline.</p>
+            </div>
+            <article class="card pipeline" id="pipeline"></article>
+            <article class="card pipeline mt-14" id="ship-pipeline" hidden></article>
+        </section>
+
         <section aria-labelledby="platforms-title">
             <div class="section-head">
                 <h2 id="platforms-title">Platforms</h2>
@@ -48,11 +57,23 @@
             <div class="grid three" id="platforms"></div>
         </section>
 
+        <section aria-labelledby="trends-title">
+            <div class="section-head">
+                <h2 id="trends-title">Trends</h2>
+                <p class="muted small">The last 20 Fork CI runs: how often they pass, where their time goes, which tests fail, and how warm the compiler cache was. Hover for figures, click a run to open it.</p>
+            </div>
+            <div class="stats" id="stats"></div>
+            <div class="grid two mt-14" id="time-charts"></div>
+            <div class="grid two mt-14" id="test-charts"></div>
+        </section>
+
         <section aria-labelledby="sources-title">
             <div class="section-head">
-                <h2 id="sources-title">Sources</h2>
+                <h2 id="sources-title">Sources and activity</h2>
+                <p class="muted small">Where the dashboard's figures come from, and what it received last.</p>
             </div>
             <div class="strip" id="sources"></div>
+            <article class="card mt-14" aria-label="Activity" id="activity"></article>
         </section>
 
         <section aria-labelledby="runs-title">
@@ -75,7 +96,7 @@
             </form>
             <div class="table-wrap">
                 <table class="runs">
-                    <thead><tr><th>Status</th><th>Run</th><th>Branch</th><th>Jobs</th><th>Duration</th><th>Started</th></tr></thead>
+                    <thead><tr><th>Status</th><th>#</th><th>Run</th><th>Branch</th><th>Jobs</th><th>Duration</th><th>Started</th></tr></thead>
                     <tbody id="runs"></tbody>
                 </table>
             </div>

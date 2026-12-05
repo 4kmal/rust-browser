@@ -1,103 +1,19 @@
-// Oxide Operations, the page. It reads /api/overview and /api/runs, and polls /api/changes: every 5 seconds while a
-// run is going, every 30 otherwise, never while the tab is hidden, and less often after failures.
+// Oxide Operations, the page. It reads /api/overview, /api/runs, /api/trends and /api/events, and polls
+// /api/changes: every 5 seconds while a run is going, every 30 otherwise, never while the tab is hidden, and less
+// often after failures. Running times count up every second between polls.
 
-const state = { seq: null, inFlight: 0, overview: null, runs: [], more: false, failures: 0, timer: null, checkedAt: null };
-const $ = (id) => document.getElementById(id);
+import { PHASES, PLATFORM_SERIES, initTooltips, legend, lineChart, niceScale, sparkline, stackedColumns, statTile, tableView } from "./charts.js";
+import {
+    $, STATUS_TEXT, ago, badgeFor, bytes, clock, commitOfRelease, dot, duration, empty, esc, link, number, percent, runLabel, running,
+    seconds, short, span, spanShort, statusOf, when,
+} from "./format.js";
+import { estimate, graphHtml, layoutGraph, mountGraphs, shipGraphHtml, tickBars } from "./graph.js";
+import { lanesOf, longestStepsHtml, timelineHtml } from "./timeline.js";
 
-// ---- formatting ----
-
-function esc(value) {
-    return String(value ?? "").replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
-}
-
-function safeUrl(value) {
-    return typeof value === "string" && value.startsWith("https://") ? value : null;
-}
-
-function link(url, label) {
-    const safe = safeUrl(url);
-    return safe ? `<a href="${esc(safe)}" target="_blank" rel="noopener noreferrer">${label}</a>` : label;
-}
-
-function short(sha) {
-    return typeof sha === "string" ? sha.slice(0, 7) : "";
-}
-
-function commitOfRelease(id) {
-    return typeof id === "string" ? id.slice(-7) : "";
-}
-
-function duration(start, end) {
-    const from = Date.parse(start);
-    const to = end ? Date.parse(end) : Date.now();
-    if (Number.isNaN(from) || Number.isNaN(to) || to < from) return "";
-    let seconds = Math.round((to - from) / 1000);
-    if (seconds < 60) return `${seconds}s`;
-    const hours = Math.floor(seconds / 3600);
-    seconds -= hours * 3600;
-    const minutes = Math.floor(seconds / 60);
-    seconds -= minutes * 60;
-    return hours ? `${hours}h ${String(minutes).padStart(2, "0")}m` : `${minutes}m ${String(seconds).padStart(2, "0")}s`;
-}
-
-function ago(time) {
-    const at = Date.parse(time);
-    if (Number.isNaN(at)) return "";
-    const seconds = Math.max(0, Math.round((Date.now() - at) / 1000));
-    if (seconds < 45) return "just now";
-    if (seconds < 3600) return `${Math.round(seconds / 60)}m ago`;
-    if (seconds < 86400) return `${Math.round(seconds / 3600)}h ago`;
-    if (seconds < 7 * 86400) return `${Math.round(seconds / 86400)}d ago`;
-    return new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "short" });
-}
-
-// A time that keeps itself current; see tick().
-function when(time, prefix = "") {
-    if (!time) return "";
-    return `<time datetime="${esc(time)}" data-prefix="${esc(prefix)}" title="${esc(new Date(time).toLocaleString())}">${esc(prefix + ago(time))}</time>`;
-}
-
-function number(value) {
-    return Number(value || 0).toLocaleString();
-}
-
-// NB: Fork CI's test step may fail without failing its job (continue-on-error), so a job whose log has failed tests
-//     counts as failed here.
-function testsFailed(tests) {
-    if (!tests) return false;
-    const web = tests.web ? tests.web.failed + tests.web.timedOut + tests.web.crashed : 0;
-    return (tests.ctest?.failed || 0) + web > 0;
-}
-
-function statusOf(item) {
-    if (!item) return "queued";
-    if (item.status === "lost") return "lost";
-    if (item.status === "completed") {
-        const conclusion = item.conclusion || "success";
-        return conclusion === "success" && testsFailed(item.tests) ? "tests_failed" : conclusion;
-    }
-    return item.status === "in_progress" ? "in_progress" : "queued";
-}
-
-const STATUS_TEXT = {
-    success: "Passed", failure: "Failed", timed_out: "Timed out", cancelled: "Cancelled", skipped: "Skipped",
-    in_progress: "Running", queued: "Queued", lost: "Lost", tests_failed: "Tests failed",
+const state = {
+    seq: null, inFlight: 0, overview: null, runs: [], more: false, failures: 0, timer: null, checkedAt: null,
+    trends: null, events: [], detail: null,
 };
-
-function dot(item) {
-    const status = statusOf(item);
-    return `<span class="st ${esc(status)}" role="img" aria-label="${esc(STATUS_TEXT[status] || status)}" title="${esc(STATUS_TEXT[status] || status)}"></span>`;
-}
-
-function badgeFor(item) {
-    const status = statusOf(item);
-    const kind = status === "success" ? "live" : status === "in_progress" || status === "queued" ? "warn" : ["failure", "timed_out", "lost", "tests_failed"].includes(status) ? "bad" : "";
-    return `<span class="badge ${kind}">${esc(STATUS_TEXT[status] || status)}</span>`;
-}
-
-function empty(message) {
-    return `<div class="empty">${message}</div>`;
-}
 
 // ---- cards ----
 
@@ -107,7 +23,7 @@ function stepper(steps, owner) {
         return `<div class="steps">${empty("Waiting for its first step")}</div>`;
     }
     return `<div class="steps">${steps
-        .map((step) => `<div class="step">${dot(step)}<span class="name">${esc(step.name)}</span><span class="took">${esc(duration(step.started_at, step.completed_at))}</span></div>`)
+        .map((step) => `<div class="step">${dot(step)}<span class="name">${esc(step.name)}</span>${running(step.started_at, step.status === "in_progress" ? null : step.completed_at || step.started_at)}</div>`)
         .join("")}</div>`;
 }
 
@@ -120,10 +36,8 @@ function renderStable(stable, config) {
 
     let shipping = empty("Nothing shipping");
     if (stable.shipping) {
-        const steps = stable.shipping.jobs?.[0]?.steps || [];
         shipping = `<div class="headline">${dot(stable.shipping)}<span class="title">${esc(stable.shipping.title || "Ship to stable")}</span></div>
-            <div class="meta">${when(stable.shipping.started_at, "started ")}<span>${esc(duration(stable.shipping.started_at))}</span></div>
-            <div class="mt-10">${stepper(steps)}</div>`;
+            <div class="meta">${when(stable.shipping.started_at, "started ")}${running(stable.shipping.started_at, null)}<a href="#pipeline-title">See its steps</a></div>`;
     }
 
     const pending = stable.notShipped;
@@ -161,42 +75,36 @@ function renderStable(stable, config) {
         <div class="part"><div class="label">History</div>${history}</div>`;
 }
 
-function jobProgress(job) {
-    const steps = job.steps || [];
-    const running = steps.find((step) => step.status === "in_progress");
-    const done = steps.filter((step) => step.status === "completed").length;
-    return { running, done, total: steps.length };
-}
-
 function renderDev(dev, config) {
     const current = dev.current;
     const head = dev.head;
     let headHtml;
     if (current) {
         headHtml = `<div class="headline">${dot(current)}<span class="mono">${esc(short(current.commit_sha))}</span><span class="title">${esc(current.title || "")}</span></div>
-            <div class="meta">${badgeFor(current)}${when(current.created_at)}<span>${esc(duration(current.started_at || current.created_at, current.completed_at))}</span>${link(current.html_url, "On GitHub")}</div>`;
+            <div class="meta">${badgeFor(current)}<span class="faint">${esc(runLabel(current))}</span>${when(current.created_at)}${running(current.started_at || current.created_at, current.status === "completed" || current.status === "lost" ? current.completed_at : null)}${link(current.html_url, "On GitHub")}</div>`;
     } else if (head) {
         headHtml = `<div class="headline"><span class="mono">${esc(short(head.sha))}</span><span class="title">${esc(head.message)}</span></div>`;
     } else {
         headHtml = empty(config.webhook || config.githubToken ? "No Fork CI run seen yet" : "Needs the GitHub webhook or token");
     }
 
-    let running = empty("Nothing running");
-    if (current && (current.status === "in_progress" || current.status === "queued")) {
-        running = `<div class="steps">${(current.jobs || [])
+    let jobs = empty("Nothing running");
+    const pipelineRun = state.overview?.pipeline?.run;
+    if (pipelineRun && (pipelineRun.status === "in_progress" || pipelineRun.status === "queued")) {
+        jobs = `<div class="steps">${(pipelineRun.jobs || [])
             .map((job) => {
-                const progress = jobProgress(job);
-                const now = job.status === "in_progress" && progress.running ? progress.running.name : job.status === "queued" ? "Waiting" : "";
-                return `<div class="step">${dot(job)}<span class="name">${esc(job.name)} ${now ? `<span class="now">· ${esc(now)}</span>` : ""}</span><span class="took">${esc(duration(job.started_at, job.completed_at))}</span></div>`;
+                const step = (job.steps || []).find((candidate) => candidate.status === "in_progress");
+                const now = job.status === "in_progress" && step ? step.name : job.status === "queued" ? "Waiting for a runner" : "";
+                return `<div class="step">${dot(job)}<span class="name">${esc(job.name)} ${now ? `<span class="now">· ${esc(now)}</span>` : ""}</span>${running(job.started_at, job.status === "in_progress" ? null : job.completed_at || job.started_at)}</div>`;
             })
-            .join("")}</div>`;
+            .join("")}</div><div class="small mt-10"><a href="#pipeline-title">See the pipeline</a></div>`;
     }
 
     const history = dev.history?.length
         ? `<div class="rows">${dev.history
               .slice(0, 5)
               .map(
-                  (run) => `<button type="button" class="row" data-run="${esc(run.id)}">${dot(run)}<span class="title">${esc(run.title || run.workflow || run.id)}</span>
+                  (run) => `<button type="button" class="row" data-run="${esc(run.id)}">${dot(run)}<span class="title"><span class="faint">${esc(runLabel(run))}</span> ${esc(run.title || run.workflow || run.id)}</span>
                 <span class="when">${when(run.created_at)}</span><span class="took">${esc(run.status === "completed" ? duration(run.started_at || run.created_at, run.completed_at) : "")}</span></button>`,
               )
               .join("")}</div>`
@@ -205,7 +113,7 @@ function renderDev(dev, config) {
     $("dev").innerHTML = `
         <div class="card-head"><h3>Dev</h3><div class="sub small muted">${esc(dev.branch)} · Fork CI on every push</div></div>
         <div class="part"><div class="label">Head</div>${headHtml}</div>
-        <div class="part"><div class="label">Running</div>${running}</div>
+        <div class="part"><div class="label">Running</div>${jobs}</div>
         <div class="part"><div class="label">History <a href="https://github.com/${esc(config.repository)}/actions/workflows/fork-ci.yml" target="_blank" rel="noopener noreferrer">All Fork CI runs</a></div>${history}</div>`;
 }
 
@@ -214,7 +122,7 @@ const PC_STATE_TEXT = { idle: "Up to date", staging: "Installing an update", rea
 function renderPcs(pcs, live, config) {
     let body;
     if (!pcs.length) {
-        body = empty(config.checkin ? "No PC has checked in yet. Oxide checks in after each update check, every fifteen minutes while it runs." : "Check-ins are off: FEED_TOKENS is not set on this Worker");
+        body = empty(config.checkin ? "No PC has checked in yet. Oxide checks in while it runs, after each update check." : "Check-ins are off: FEED_TOKENS is not set on this Worker");
     } else {
         body = pcs
             .map((pc) => {
@@ -241,7 +149,10 @@ function renderPcs(pcs, live, config) {
 }
 
 function testsHtml(tests, checked) {
-    if (!tests) return empty(checked ? "No test results in this job's log" : "Read from the job's log once it finishes");
+    if (!tests || (!tests.ctest && !tests.web)) {
+        const token = state.overview?.config.githubToken;
+        return empty(checked ? "No test results in this job's log" : token ? "Read from the job's log once it finishes" : "Test results need the read-only GitHub token");
+    }
     const parts = [];
     if (tests.ctest) {
         const c = tests.ctest;
@@ -254,6 +165,9 @@ function testsHtml(tests, checked) {
         parts.push(`<div><div class="figure"><strong>${number(w.passed)}</strong><span class="muted">page tests passed${bad ? ` · <span class="bad-text">${number(bad)} failed</span>` : ""} · ${number(w.skipped)} skipped</span></div>
             ${w.failedNames?.length ? `<ul class="fails">${w.failedNames.slice(0, 6).map((f) => `<li title="${esc(f.name)}">${esc(f.name)}</li>`).join("")}</ul>` : ""}</div>`);
     }
+    if (tests.cache?.hitRate != null) {
+        parts.push(`<div class="small muted">Compiler cache: ${esc(percent(tests.cache.hitRate))} hits (${number(tests.cache.hits)} of ${number(tests.cache.hits + tests.cache.misses)})</div>`);
+    }
     return `<div class="tests">${parts.join("")}</div>`;
 }
 
@@ -265,7 +179,7 @@ function renderPlatform(name, data) {
     const latest = data.latest;
     const latestHtml = latest
         ? `<div class="headline">${dot(latest)}<span class="mono">${esc(short(latest.commit_sha))}</span><span class="title">${esc(latest.title || "")}</span></div>
-           <div class="meta">${badgeFor(latest)}${when(latest.started_at)}<span>${esc(duration(latest.started_at, latest.completed_at))}</span>${link(latest.html_url, "Log")}</div>`
+           <div class="meta">${badgeFor(latest)}<span class="faint">${esc(runLabel(latest))}</span>${when(latest.started_at)}${running(latest.started_at, latest.status === "in_progress" ? null : latest.completed_at || latest.started_at)}${link(latest.html_url, "Log")}</div>`
         : empty("No build yet");
     const libraries = data.libraries
         ? `<div class="headline">${dot(data.libraries)}<span class="title">Third-party libraries</span></div><div class="meta">${when(data.libraries.started_at)}<span>${esc(duration(data.libraries.started_at, data.libraries.completed_at))}</span>${link(data.libraries.html_url, "Log")}</div>`
@@ -274,7 +188,7 @@ function renderPlatform(name, data) {
         ? `<div class="dots">${data.history
               .slice(0, 6)
               .reverse()
-              .map((job) => `<button type="button" class="row dot-button" data-run="${esc(job.run_id)}" title="${esc(`${short(job.commit_sha)} ${job.title || ""} · ${STATUS_TEXT[statusOf(job)]}`)}">${dot(job)}</button>`)
+              .map((job) => `<button type="button" class="row dot-button" data-run="${esc(job.run_id)}" title="${esc(`${runLabel(job)} ${short(job.commit_sha)} ${job.title || ""} · ${STATUS_TEXT[statusOf(job)]}`)}">${dot(job)}</button>`)
               .join("")}</div>`
         : empty("—");
     return `<article class="card"><div class="card-head"><h3>${esc(name)}</h3><div class="sub small muted">${name === "Windows" ? "windows-2025 · clang-cl" : "ubuntu-24.04 · Ladybird's CI image"}</div></div>
@@ -282,18 +196,6 @@ function renderPlatform(name, data) {
         <div class="part"><div class="label">Tests</div>${latest ? testsHtml(latest.tests, latest.tests_checked) : empty("—")}</div>
         <div class="part"><div class="label">Libraries</div>${libraries}</div>
         <div class="part"><div class="label">History</div>${history}</div></article>`;
-}
-
-function bytes(value) {
-    if (!value) return "0 B";
-    const units = ["B", "KB", "MB", "GB"];
-    let size = value;
-    let unit = 0;
-    while (size >= 1024 && unit < units.length - 1) {
-        size /= 1024;
-        unit += 1;
-    }
-    return `${size.toFixed(size >= 100 || unit === 0 ? 0 : 1)} ${units[unit]}`;
 }
 
 function renderSources(overview) {
@@ -306,9 +208,190 @@ function renderSources(overview) {
         <div class="source"><div class="label">Reporters</div><div class="value">${[config.ship ? "Ships" : null, config.checkin ? "Check-ins" : null].filter(Boolean).join(" · ") || "None"}</div><div class="small muted">ship.ps1 and Oxide's launcher</div></div>`;
 
     const notices = [];
-    if (!config.githubToken) notices.push("No GitHub token: test results, backfill and \"not shipped yet\" from GitHub are off. See Fork/ops/README.md.");
+    if (!config.githubToken) notices.push("No GitHub token: steps while a job runs, test results, compiler-cache rates, backfill and \"not shipped yet\" from GitHub are off. See Fork/ops/README.md.");
     if (!config.webhook) notices.push("The GitHub webhook is not set up, so runs appear only when the reconcile reads them.");
     $("notices").innerHTML = notices.map((message) => `<div class="notice">${esc(message)}</div>`).join("");
+}
+
+// ---- pipeline ----
+
+function timingText(run, layout, usual) {
+    const finished = run.status === "completed" || run.status === "lost";
+    if (finished) return `<span>${esc(STATUS_TEXT[statusOf(run)] || run.conclusion || "")} in ${esc(duration(run.created_at, run.completed_at))}</span>`;
+    if (run.status === "queued" && !(run.jobs || []).length) return `<span>Queued ${running(run.created_at, null)}</span>`;
+    const guess = estimate(layout, usual);
+    const left = guess.known
+        ? `<span>About ${esc(spanShort(guess.remaining) || "a minute")} left · usually done by ${esc(clock(guess.finishAt))}</span>`
+        : `<span class="faint">No estimate yet: some of its jobs have not passed before</span>`;
+    return `<span>Running ${running(run.started_at || run.created_at, null)}</span>${left}`;
+}
+
+function waitNotes(waited, waiting) {
+    const notes = [];
+    if (waited?.seconds) {
+        notes.push(`Waited ${esc(spanShort(waited.seconds))} before starting${waited.forRun ? ` for <button type="button" class="linkish" data-run="${esc(waited.forRun.id)}">${esc(runLabel(waited.forRun) || "the run before")}</button>` : ""}: Fork CI runs one at a time.`);
+    }
+    for (const other of waiting || []) {
+        notes.push(`<button type="button" class="linkish" data-run="${esc(other.id)}">${esc(runLabel(other) || "A newer run")}</button> ${esc(other.title ? `(${other.title})` : "")} waits for this run.`);
+    }
+    return notes.length ? `<div class="pipe-notes">${notes.map((note) => `<div class="pipe-note">${note}</div>`).join("")}</div>` : "";
+}
+
+function renderPipeline(overview) {
+    const pipeline = overview.pipeline;
+    const usual = overview.usual || {};
+    let html;
+    if (!pipeline) {
+        html = `<div class="part">${empty("No Fork CI run seen yet. Runs show up here as soon as GitHub reports them.")}</div>`;
+    } else {
+        const run = pipeline.run;
+        const { html: graph, layout } = graphHtml(run, { usual });
+        html = `<div class="pipe-head">
+                <div class="pipe-title">${dot(run)}<h3>${esc(run.title || run.workflow || "Fork CI")}</h3><span class="faint">${esc(runLabel(run))}</span></div>
+                <div class="meta">${badgeFor(run)}${run.commit_sha ? `<span class="mono">${esc(short(run.commit_sha))}</span>` : ""}${run.branch ? `<span>${esc(run.branch)}</span>` : ""}${run.event ? `<span>${esc(run.event)}</span>` : ""}${when(run.created_at)}${timingText(run, layout, usual)}${link(run.html_url, "On GitHub")}</div>
+            </div>
+            ${waitNotes(pipeline.waited, pipeline.waiting)}
+            ${run.graph ? "" : `<div class="pipe-note faint">${esc(run.graph === null ? "Its graph comes from the workflow file, once it has been read." : "Its workflow file could not be read as a graph; the jobs stand on their own.")}</div>`}
+            <div class="pipe-graph">${graph}</div>
+            ${overview.config.githubToken ? "" : `<div class="pipe-foot small faint">Without the GitHub token, a running job's steps show when it starts and ends, not as they go.</div>`}`;
+    }
+    $("pipeline").innerHTML = html;
+
+    const shipping = overview.stable.shipping;
+    if (shipping) {
+        const job = shipping.jobs?.[0];
+        const { html: graph } = shipGraphHtml(shipping, job, { usual });
+        $("ship-pipeline").hidden = false;
+        $("ship-pipeline").innerHTML = `<div class="pipe-head"><div class="pipe-title">${dot(shipping)}<h3>${esc(shipping.title || "Ship to stable")}</h3><span class="badge">Ship</span></div>
+            <div class="meta">${when(shipping.started_at, "started ")}<span>Running ${running(shipping.started_at, null)}</span></div></div>
+            <div class="pipe-graph">${graph}</div>`;
+    } else {
+        $("ship-pipeline").hidden = true;
+        $("ship-pipeline").innerHTML = "";
+    }
+}
+
+// ---- trends ----
+
+function testCell(row, os, kind, token) {
+    const entry = row.platforms[os];
+    const label = `${runLabel(row)} · ${os === "windows" ? "Windows" : "Linux"}`;
+    if (!entry) return `<td class="na" data-tip="${esc(`${label}\nDidn't run`)}">·</td>`;
+    const tests = entry.tests;
+    if (!tests) {
+        const why = entry.testsChecked ? "No test results in the log" : token ? "Not read yet" : "Needs the read-only GitHub token";
+        return `<td class="na" data-tip="${esc(`${label}\n${why}`)}">–</td>`;
+    }
+    const failed = kind === "group" ? tests.groupsFailed : tests.pagesFailed;
+    if (failed === null || failed === undefined) return `<td class="na" data-tip="${esc(`${label}\nNot in the log`)}">–</td>`;
+    const detail = kind === "group" ? `${number(tests.groupsTotal - tests.groupsFailed)} of ${number(tests.groupsTotal)} test groups passed` : `${number(tests.pagesPassed)} page tests passed, ${number(failed)} failed`;
+    if (!failed) return `<td class="ok" data-tip="${esc(`${label}\n${detail}`)}"><span aria-hidden="true">✓</span><span class="sr-only">passed</span></td>`;
+    return `<td class="bad" data-run="${esc(row.id)}" data-tip="${esc(`${label}\n${detail}`)}"><span aria-hidden="true">✕</span> ${number(failed)}<span class="sr-only"> failed</span></td>`;
+}
+
+function renderTrends(trends) {
+    if (!trends) return;
+    const token = trends.githubToken;
+    const rows = trends.runs.slice(-20);
+    const k = trends.kpis;
+
+    const passedShare = k.passed.judged ? Math.round((k.passed.passed / k.passed.judged) * 100) : null;
+    const strip = k.passed.strip.length
+        ? `<div class="strip-dots">${k.passed.strip.map((entry) => `<button type="button" class="dot-button row" data-run="${esc(entry.id)}" title="${esc(`${runLabel(entry)} ${entry.passed ? "passed" : "failed"}`)}">${dot(null, entry.passed ? "success" : "failure")}</button>`).join("")}</div>`
+        : "";
+    $("stats").innerHTML = [
+        statTile({
+            label: "Passed",
+            value: passedShare === null ? "—" : `${passedShare}%`,
+            note: k.passed.judged ? `${number(k.passed.passed)} of ${number(k.passed.judged)} finished runs${k.passed.cancelled ? ` · ${number(k.passed.cancelled)} cancelled` : ""}` : "No finished run yet",
+            extra: strip,
+        }),
+        statTile({
+            label: "Typical run",
+            value: k.typical.seconds ? esc(spanShort(k.typical.seconds)) : "—",
+            note: k.typical.seconds ? "median of passed runs, push to done" : "Known after the first passed run",
+            extra: sparkline(k.typical.spark.map((entry) => entry.seconds)),
+        }),
+        statTile({
+            label: "Waiting",
+            value: k.waiting.seconds !== null ? esc(spanShort(k.waiting.seconds) || "0s") : "—",
+            note: `median wait before a run's first job${k.waiting.longest > 60 ? ` · longest ${esc(spanShort(k.waiting.longest))}` : ""} · runs go one at a time`,
+        }),
+        statTile({
+            label: "Ships this week",
+            value: number(k.ships.count),
+            note: k.ships.seconds ? `median ${esc(spanShort(k.ships.seconds))} each` : "none passed this week",
+        }),
+    ].join("");
+
+    const totals = rows.flatMap((row) => Object.values(row.platforms).map((entry) => PHASES.reduce((sum, phase) => sum + (entry.phases[phase.key] || 0), 0)));
+    const scale = niceScale(Math.max(0, ...totals));
+    const failedLegend = `<span class="legend-item"><svg class="legend-mark" viewBox="-5 -5 10 10" aria-hidden="true"><path class="fail-mark-path" d="M-3.5 -3.5 L3.5 3.5 M3.5 -3.5 L-3.5 3.5"></path></svg>Failed</span>`;
+    const timeCard = (os, title, machine) => {
+        const has = rows.some((row) => row.platforms[os]);
+        const table = tableView(
+            ["Run", ...PHASES.map((phase) => phase.label), "In all", "Result"],
+            rows.filter((row) => row.platforms[os]).map((row) => {
+                const entry = row.platforms[os];
+                const total = PHASES.reduce((sum, phase) => sum + (entry.phases[phase.key] || 0), 0);
+                return [runLabel(row) || row.id, ...PHASES.map((phase) => span(entry.phases[phase.key]) || "—"), span(total) || "—", entry.testsFailed ? "tests failed" : entry.conclusion || "running"];
+            }),
+            `${title} run times`,
+        );
+        const scope = rows.length ? `the last ${rows.length} Fork CI run${rows.length === 1 ? "" : "s"}, oldest on the left` : "no Fork CI run yet";
+        return `<article class="card"><div class="card-head"><h3>Time per run · ${esc(title)}</h3><div class="sub small muted">${esc(machine)} · ${esc(scope)}</div></div>
+            <div class="part">${has ? `${legend(PHASES, failedLegend)}${stackedColumns(rows, os, scale)}${table}` : empty("No run on this platform yet")}</div></article>`;
+    };
+    $("time-charts").innerHTML = timeCard("windows", "Windows", "windows-2025") + timeCard("linux", "Linux", "ubuntu-24.04");
+
+    const kinds = [
+        ["windows", "group", "Windows · test groups"],
+        ["windows", "page", "Windows · page tests"],
+        ["linux", "group", "Linux · test groups"],
+        ["linux", "page", "Linux · page tests"],
+    ];
+    const grid = rows.length
+        ? `<div class="table-scroll"><table class="history"><thead><tr><th scope="col"><span class="sr-only">Tests</span></th>${rows.map((row) => `<th scope="col">${esc(runLabel(row) || "·")}</th>`).join("")}</tr></thead>
+            <tbody>${kinds.map(([os, kind, label]) => `<tr><th scope="row">${esc(label)}</th>${rows.map((row) => testCell(row, os, kind, token)).join("")}</tr>`).join("")}</tbody></table></div>`
+        : empty("No run yet");
+    const recurring = trends.recurring.length
+        ? `<ul class="recurring">${trends.recurring
+              .map((entry) => `<li><span class="mono">${esc(entry.name)}</span><span class="faint">${esc(` · ${entry.os === "windows" ? "Windows" : "Linux"} · ${entry.kind === "group" ? "test group" : "page test"}`)}</span><span class="count">failed in ${number(entry.runs.length)} of ${number(entry.of)} runs</span></li>`)
+              .join("")}</ul>`
+        : empty(token ? "No test failed in more than one run." : "Test results need the read-only GitHub token.");
+
+    const cacheRows = rows.filter((row) => PLATFORM_SERIES.some((series) => row.platforms[series.key]?.cache));
+    const cache = cacheRows.length
+        ? `${legend(PLATFORM_SERIES)}${lineChart(rows, PLATFORM_SERIES, (row, os) => row.platforms[os]?.cache?.hitRate ?? null, { label: "Compiler cache hits" })}${tableView(
+              ["Run", "Windows hits", "Linux hits"],
+              cacheRows.map((row) => [runLabel(row) || row.id, percent(row.platforms.windows?.cache?.hitRate), percent(row.platforms.linux?.cache?.hitRate)]),
+              "Compiler cache hits",
+          )}`
+        : empty(token ? "Read from each build's log once it finishes." : "Compiler-cache rates come from the build logs, which need the read-only GitHub token.");
+
+    $("test-charts").innerHTML = `
+        <article class="card"><div class="card-head"><h3>Tests</h3><div class="sub small muted">✓ all passed · ✕ how many failed · – no results</div></div>
+            <div class="part">${grid}</div><div class="part"><div class="label">Failing more than once</div>${recurring}</div></article>
+        <article class="card"><div class="card-head"><h3>Compiler cache</h3><div class="sub small muted">Share of compiles ccache answered; a cold cache is why a build takes an hour</div></div>
+            <div class="part">${cache}</div></article>`;
+}
+
+// ---- activity ----
+
+const SOURCE_TEXT = { github: "GitHub", ship: "Ship", pc: "PC" };
+
+function renderEvents(events) {
+    if (!events.length) {
+        $("activity").innerHTML = `<div class="part">${empty("Nothing received yet. GitHub's deliveries, ships and PC check-ins appear here as they arrive.")}</div>`;
+        return;
+    }
+    $("activity").innerHTML = `<ol class="activity">${events
+        .map((event) => {
+            const attributes = event.run_id ? ` data-run="${esc(event.run_id)}" tabindex="0" class="clickable"` : "";
+            return `<li${attributes}><time datetime="${esc(event.at)}" data-prefix="" title="${esc(new Date(event.at).toLocaleString())}">${esc(ago(event.at))}</time>
+                <span class="badge src-${esc(event.source)}">${esc(SOURCE_TEXT[event.source] || event.source)}</span><span class="activity-text">${esc(event.summary)}</span></li>`;
+        })
+        .join("")}</ol>`;
 }
 
 // ---- runs ----
@@ -323,7 +406,7 @@ function filters() {
 function renderRuns() {
     const body = $("runs");
     if (!state.runs.length) {
-        body.innerHTML = `<tr><td colspan="6" class="empty center">No runs match</td></tr>`;
+        body.innerHTML = `<tr><td colspan="7" class="empty center">No runs match</td></tr>`;
     } else {
         body.innerHTML = state.runs
             .map((run) => {
@@ -331,10 +414,11 @@ function renderRuns() {
                 const source = run.source === "ship" ? "Ship" : run.workflow || "GitHub";
                 return `<tr tabindex="0" data-run="${esc(run.id)}">
                     <td><span class="status-cell">${dot(run)}<span class="small">${esc(STATUS_TEXT[statusOf(run)] || "")}</span></span></td>
+                    <td class="num">${esc(runLabel(run) || "—")}</td>
                     <td><div class="run-title">${esc(run.title || run.id)}</div><div class="run-sub"><span class="badge">${esc(source)}</span>${run.commit_sha ? `<span class="mono">${esc(short(run.commit_sha))}</span>` : ""}${run.release_id ? `<span class="mono">→ ${esc(run.release_id)}</span>` : ""}</div></td>
                     <td class="num">${esc(run.branch || "—")}</td>
                     <td class="num">${jobs.total ? `${jobs.done}/${jobs.total}${jobs.failed ? ` · <span class="bad-text">${jobs.failed} failed</span>` : ""}${jobs.testsFailed ? ` · <span class="bad-text">tests failed</span>` : ""}` : "—"}</td>
-                    <td class="num">${esc(duration(run.started_at || run.created_at, run.status === "completed" || run.status === "lost" ? run.completed_at : null))}</td>
+                    <td class="num">${run.status === "completed" || run.status === "lost" ? esc(duration(run.started_at || run.created_at, run.completed_at)) : running(run.started_at || run.created_at, null)}</td>
                     <td class="num">${when(run.created_at)}</td></tr>`;
             })
             .join("");
@@ -342,12 +426,20 @@ function renderRuns() {
     $("more").hidden = !state.more;
 }
 
+async function getJson(path) {
+    const response = await fetch(path, { headers: { Accept: "application/json" } });
+    if (response.status === 403) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(`Not signed in through Cloudflare Access${body.reason ? ` (${body.reason})` : ""}`);
+    }
+    if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
+    return response.json();
+}
+
 async function loadRuns({ append = false } = {}) {
     const params = filters();
     if (append && state.runs.length) params.set("before", state.runs[state.runs.length - 1].created_at);
-    const response = await fetch(`/api/runs?${params}`, { headers: { Accept: "application/json" } });
-    if (!response.ok) throw new Error(`runs: HTTP ${response.status}`);
-    const body = await response.json();
+    const body = await getJson(`/api/runs?${params}`);
     state.runs = append ? state.runs.concat(body.runs) : body.runs;
     state.more = body.more;
     renderRuns();
@@ -355,33 +447,56 @@ async function loadRuns({ append = false } = {}) {
 
 // ---- detail ----
 
-async function openRun(id) {
+const TIMELINE_LEGEND = [
+    { label: "Steps", cls: "tl-key-done" },
+    { label: "Running", cls: "tl-key-running" },
+    { label: "Failed", cls: "tl-key-failed" },
+];
+
+async function openRun(id, jobId = null, { quiet = false } = {}) {
     const dialog = $("detail");
-    $("detail-title").textContent = "Run";
-    $("detail-body").innerHTML = empty("Loading…");
+    state.detail = { id, jobId };
+    if (!quiet) {
+        $("detail-title").textContent = "Run";
+        $("detail-body").innerHTML = empty("Loading…");
+    }
     if (!dialog.open) dialog.showModal();
     try {
-        const response = await fetch(`/api/run/${encodeURIComponent(id)}`);
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const run = await response.json();
-        $("detail-title").textContent = run.title || run.id;
+        const run = await getJson(`/api/run/${encodeURIComponent(id)}`);
+        if (state.detail?.id !== id) return;
+        const usual = run.usual || {};
+        $("detail-title").textContent = `${runLabel(run) ? `${runLabel(run)} · ` : ""}${run.title || run.id}`;
         const summary = run.summary || {};
+        const ship = run.source === "ship";
+        const { html: graph, layout } = ship ? shipGraphHtml(run, run.jobs?.[0], { usual }) : graphHtml(run, { usual, compact: true });
+        const lanes = lanesOf(ship ? layoutGraph(null, run.jobs || []) : layout);
+        const finished = run.status === "completed" || run.status === "lost";
+        const guess = !finished && !ship ? estimate(layout, usual) : null;
+        const scrollTop = $("detail").scrollTop;
         $("detail-body").innerHTML = `
-            <div class="meta mt-14">${badgeFor(run)}<span class="badge">${esc(run.source === "ship" ? "Ship to stable" : run.workflow || "GitHub")}</span>
+            <div class="meta mt-14">${badgeFor(run)}<span class="badge">${esc(ship ? "Ship to stable" : run.workflow || "GitHub")}</span>
                 ${run.branch ? `<span>${esc(run.branch)}</span>` : ""}${run.commit_sha ? `<span class="mono">${esc(short(run.commit_sha))}</span>` : ""}
-                ${when(run.created_at, "started ")}<span>${esc(duration(run.started_at || run.created_at, run.completed_at))}</span>${link(run.html_url, "On GitHub")}</div>
+                ${when(run.created_at, "started ")}${running(run.started_at || run.created_at, finished ? run.completed_at : null)}
+                ${guess?.known ? `<span>about ${esc(spanShort(guess.remaining) || "a minute")} left</span>` : ""}${link(run.html_url, "On GitHub")}</div>
+            ${waitNotes(run.waited, [])}
             ${run.release_id ? `<p class="small">Published <span class="mono">${esc(run.release_id)}</span>${summary.where ? ` to ${esc(summary.where)}` : ""}.</p>` : ""}
             ${summary.error ? `<div class="notice error mt-12">${esc(summary.error)}</div>` : ""}
             ${summary.notes?.length ? `<div class="part notes-part"><div class="label">Notes</div><ul class="small notes-list">${summary.notes.map((note) => `<li>${esc(note)}</li>`).join("")}</ul></div>` : ""}
+            <div class="block"><div class="label">${ship ? "Steps" : "Jobs"}</div>${graph}</div>
+            <div class="block"><div class="label">Timeline</div>${legend(TIMELINE_LEGEND, '<span class="legend-item"><span class="swatch tl-key-wait"></span>Waiting for a runner</span>')}${timelineHtml(run, lanes, usual, Date.now(), run.waited)}</div>
+            <div class="block"><div class="label">Where the time went</div>${longestStepsHtml(run, run.jobs || [])}</div>
             ${(run.jobs || [])
                 .map(
-                    (job) => `<div class="job"><div class="job-head">${dot(job)}<span class="name">${esc(job.name)}</span><span class="small muted">${esc(duration(job.started_at, job.completed_at))}</span>${link(job.html_url, "Log")}</div>
+                    (job) => `<div class="job${job.id === jobId ? " focus" : ""}" id="job-${esc(job.id)}"><div class="job-head">${dot(job)}<span class="name">${esc(job.name)}</span>${running(job.started_at, job.status === "in_progress" ? null : job.completed_at || job.started_at)}${link(job.html_url, "Log")}</div>
                     ${stepper(job.steps, job)}
                     ${job.tests || /build and test/i.test(job.name) ? testsHtml(job.tests, job.tests_checked) : ""}</div>`,
                 )
                 .join("") || empty("No jobs yet")}`;
+        mountGraphs();
+        if (quiet) $("detail").scrollTop = scrollTop;
+        else if (jobId) document.getElementById(`job-${jobId}`)?.scrollIntoView({ block: "start" });
     } catch (error) {
-        $("detail-body").innerHTML = `<div class="notice error">Could not load this run: ${esc(error.message)}</div>`;
+        if (!quiet) $("detail-body").innerHTML = `<div class="notice error">Could not load this run: ${esc(error.message)}</div>`;
     }
 }
 
@@ -399,22 +514,37 @@ function tick() {
     $("checked").textContent = state.checkedAt ? `Checked ${ago(new Date(state.checkedAt).toISOString())}` : "";
 }
 
-async function loadOverview() {
-    const response = await fetch("/api/overview", { headers: { Accept: "application/json" } });
-    if (response.status === 403) {
-        const body = await response.json().catch(() => ({}));
-        throw new Error(`Not signed in through Cloudflare Access${body.reason ? ` (${body.reason})` : ""}`);
+// Every second: running times and progress bars.
+function tickRunning() {
+    if (document.hidden) return;
+    const now = Date.now();
+    for (const element of document.querySelectorAll("[data-since]")) {
+        element.textContent = span(seconds(element.dataset.since, null, now));
     }
-    if (!response.ok) throw new Error(`overview: HTTP ${response.status}`);
-    const overview = await response.json();
+    tickBars(now);
+}
+
+async function loadOverview() {
+    const overview = await getJson("/api/overview");
     state.overview = overview;
     state.seq = overview.seq;
     state.inFlight = overview.inFlight;
     renderStable(overview.stable, overview.config);
     renderDev(overview.dev, overview.config);
     renderPcs(overview.pcs, overview.stable.live, overview.config);
+    renderPipeline(overview);
     $("platforms").innerHTML = renderPlatform("Windows", overview.platforms.windows) + renderPlatform("Linux", overview.platforms.linux) + renderPlatform("macOS", null);
     renderSources(overview);
+}
+
+async function loadTrends() {
+    state.trends = await getJson("/api/trends?limit=20");
+    renderTrends(state.trends);
+}
+
+async function loadEvents() {
+    state.events = (await getJson("/api/events?limit=40")).events;
+    renderEvents(state.events);
 }
 
 function schedule() {
@@ -428,14 +558,14 @@ function schedule() {
 
 async function refreshAll() {
     await loadOverview();
-    await loadRuns();
+    await Promise.all([loadRuns(), loadTrends(), loadEvents()]);
+    mountGraphs();
+    if (state.detail && $("detail").open) openRun(state.detail.id, state.detail.jobId, { quiet: true });
 }
 
 async function poll() {
     try {
-        const response = await fetch(`/api/changes?since=${state.seq ?? 0}`, { headers: { Accept: "application/json" } });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const body = await response.json();
+        const body = await getJson(`/api/changes?since=${state.seq ?? 0}`);
         state.inFlight = body.inFlight;
         if (body.changed || state.seq === null) await refreshAll();
         state.failures = 0;
@@ -450,16 +580,18 @@ async function poll() {
 }
 
 function onClickRun(event) {
-    const target = event.target.closest("[data-run]");
-    if (target && !target.disabled) openRun(target.dataset.run);
+    const target = event.target instanceof Element ? event.target.closest("[data-run]") : null;
+    if (target && !target.disabled) openRun(target.dataset.run, target.dataset.job || null);
 }
 
 async function start() {
+    initTooltips();
     document.body.addEventListener("click", onClickRun);
-    $("runs").addEventListener("keydown", (event) => {
-        if (event.key === "Enter") onClickRun(event);
+    document.body.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" && event.target instanceof Element && event.target.matches("tr[data-run], li[data-run]")) onClickRun(event);
     });
     $("detail-close").addEventListener("click", () => $("detail").close());
+    $("detail").addEventListener("close", () => (state.detail = null));
     $("detail").addEventListener("click", (event) => {
         if (event.target === $("detail")) $("detail").close();
     });
@@ -475,6 +607,7 @@ async function start() {
         else clearTimeout(state.timer);
     });
     setInterval(tick, 15000);
+    setInterval(tickRunning, 1000);
 
     try {
         await refreshAll();

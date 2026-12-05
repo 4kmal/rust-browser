@@ -54,8 +54,9 @@ export async function takeLease(db, key, seconds, now = Date.now()) {
 }
 
 const RUN_COLUMNS = [
-    "id", "source", "github_run_id", "attempt", "workflow", "title", "event", "branch", "commit_sha", "status",
-    "conclusion", "created_at", "started_at", "completed_at", "heartbeat_at", "html_url", "release_id", "summary_json",
+    "id", "source", "github_run_id", "attempt", "run_number", "workflow", "workflow_path", "title", "event", "branch",
+    "commit_sha", "status", "conclusion", "created_at", "started_at", "completed_at", "heartbeat_at", "html_url",
+    "release_id", "summary_json",
 ];
 
 export async function upsertRun(db, run) {
@@ -64,12 +65,15 @@ export async function upsertRun(db, run) {
     const sql =
         `INSERT INTO run (${RUN_COLUMNS.join(", ")}, change_seq) VALUES (${RUN_COLUMNS.map((_, i) => `?${i + 1}`).join(", ")}, ?${RUN_COLUMNS.length + 1}) ` +
         "ON CONFLICT(id) DO UPDATE SET " +
+        "run_number = COALESCE(excluded.run_number, run.run_number), workflow_path = COALESCE(excluded.workflow_path, run.workflow_path), " +
         "workflow = COALESCE(excluded.workflow, run.workflow), title = COALESCE(excluded.title, run.title), " +
         "event = COALESCE(excluded.event, run.event), branch = COALESCE(excluded.branch, run.branch), " +
         "commit_sha = COALESCE(excluded.commit_sha, run.commit_sha), " +
         `status = CASE WHEN ${newer} THEN excluded.status ELSE run.status END, ` +
         `conclusion = CASE WHEN ${newer} THEN excluded.conclusion ELSE run.conclusion END, ` +
-        "started_at = COALESCE(run.started_at, excluded.started_at), " +
+        // NB: A job's event can come before its run's, and its placeholder run takes the job's time; the run was made
+        //     no later than any of its jobs, so the earliest time is the run's own.
+        "created_at = MIN(run.created_at, excluded.created_at), started_at = COALESCE(run.started_at, excluded.started_at), " +
         `completed_at = CASE WHEN ${newer} THEN COALESCE(excluded.completed_at, run.completed_at) ELSE run.completed_at END, ` +
         "heartbeat_at = COALESCE(excluded.heartbeat_at, run.heartbeat_at), html_url = COALESCE(excluded.html_url, run.html_url), " +
         "release_id = COALESCE(excluded.release_id, run.release_id), summary_json = COALESCE(excluded.summary_json, run.summary_json), " +
@@ -80,7 +84,7 @@ export async function upsertRun(db, run) {
         .run();
 }
 
-const JOB_COLUMNS = ["id", "run_id", "github_job_id", "name", "os", "status", "conclusion", "started_at", "completed_at", "html_url", "steps_json"];
+const JOB_COLUMNS = ["id", "run_id", "github_job_id", "name", "os", "status", "conclusion", "created_at", "started_at", "completed_at", "html_url", "steps_json"];
 
 export async function upsertJob(db, job) {
     const seq = await nextSeq(db);
@@ -90,7 +94,7 @@ export async function upsertJob(db, job) {
         "ON CONFLICT(id) DO UPDATE SET name = excluded.name, os = COALESCE(excluded.os, job.os), " +
         `status = CASE WHEN ${newer} THEN excluded.status ELSE job.status END, ` +
         `conclusion = CASE WHEN ${newer} THEN excluded.conclusion ELSE job.conclusion END, ` +
-        "started_at = COALESCE(job.started_at, excluded.started_at), " +
+        "created_at = COALESCE(job.created_at, excluded.created_at), started_at = COALESCE(job.started_at, excluded.started_at), " +
         `completed_at = CASE WHEN ${newer} THEN COALESCE(excluded.completed_at, job.completed_at) ELSE job.completed_at END, ` +
         "html_url = COALESCE(excluded.html_url, job.html_url), " +
         `steps_json = CASE WHEN ${newer} THEN COALESCE(excluded.steps_json, job.steps_json) ELSE job.steps_json END, ` +
@@ -107,6 +111,28 @@ export async function setJobTests(db, jobId, tests) {
         .prepare("UPDATE job SET tests_json = ?2, tests_checked = 1, change_seq = ?3 WHERE id = ?1")
         .bind(jobId, tests ? JSON.stringify(tests) : null, seq)
         .run();
+}
+
+// Stores the graph of a run's jobs (see workflow.js); "[]" when its workflow file could not be read as one.
+export async function setRunGraph(db, runId, graph) {
+    const seq = await nextSeq(db);
+    await db.prepare("UPDATE run SET graph_json = ?2, change_seq = ?3 WHERE id = ?1").bind(runId, JSON.stringify(graph || []), seq).run();
+}
+
+const EVENT_KEEP_DAYS = 7;
+const EVENT_KEEP_ROWS = 1000;
+
+// A line for the page's Activity feed: what the Worker received, from where.
+export async function logEvent(db, { source, kind, summary, runId = null }, now = Date.now()) {
+    await db
+        .prepare("INSERT INTO event_log (at, source, kind, summary, run_id) VALUES (?1, ?2, ?3, ?4, ?5)")
+        .bind(new Date(now).toISOString(), String(source).slice(0, 20), String(kind).slice(0, 60), String(summary).slice(0, 300), runId ? String(runId).slice(0, 80) : null)
+        .run();
+}
+
+export async function trimEvents(db, now = Date.now()) {
+    await db.prepare("DELETE FROM event_log WHERE at < ?1").bind(new Date(now - EVENT_KEEP_DAYS * 24 * 3600 * 1000).toISOString()).run();
+    await db.prepare("DELETE FROM event_log WHERE id <= (SELECT MAX(id) FROM event_log) - ?1").bind(EVENT_KEEP_ROWS).run();
 }
 
 // Runs that stopped reporting: a ship without word for 20 minutes, a GitHub run unfinished after a day.
@@ -132,5 +158,6 @@ export async function sweepLost(db, now = Date.now()) {
         .prepare("DELETE FROM webhook_delivery WHERE received_at < ?1")
         .bind(new Date(now - 7 * 24 * 3600 * 1000).toISOString())
         .run();
+    await trimEvents(db, now);
     return stale.results.length;
 }

@@ -4,7 +4,7 @@
 // POST /ingest/checkin  an installed Oxide's status, with its feed token, which the secret FEED_TOKENS lists as
 //                       `label=<sha256 of the token>` (the same list as the feed Worker's). The PC is named by the label.
 
-import { nextSeq, upsertJob, upsertRun } from "./store.js";
+import { logEvent, nextSeq, upsertJob, upsertRun } from "./store.js";
 import { RELEASE_ID, bearer, clip, isoOrNull, nowIso, parseJson, readBody, sameText, sha256Hex, text } from "./util.js";
 
 const SHIP_LIMIT = 64 * 1024;
@@ -79,6 +79,9 @@ export async function handleCheckin(request, env) {
     if (!last || last.current !== row.current_id || last.state !== row.state) {
         history.unshift({ at: row.reported_at, current: row.current_id, state: row.state });
         history = history.slice(0, 10);
+        // Only a change goes into the Activity feed: a running Oxide checks in every minute.
+        const what = row.state === "error" ? `error: ${row.error || "unknown"}` : row.ready_id ? `update ${row.ready_id} waiting` : row.state || "checked in";
+        await logEvent(env.DB, { source: "pc", kind: "checkin", summary: `${row.label} · ${what} · runs ${row.current_id || "no release"}` });
     }
     const seq = await nextSeq(db);
     await db
@@ -171,5 +174,10 @@ export async function handleShip(request, env) {
         completed_at: ending ? now : null,
         steps_json: JSON.stringify(steps),
     });
+    let line;
+    if (event.type === "start") line = `Ship started · ${notes?.[0] || clip(event.title, 200) || shipId}`;
+    else if (ending) line = `Ship ${conclusion}${releaseId ? ` → ${releaseId}` : ""}${conclusion !== "success" && event.error ? ` · ${clip(event.error, 120)}` : ""}`;
+    else line = step ? `${step.name} ${step.status === "completed" ? step.conclusion || "done" : "started"}` : "Ship step";
+    await logEvent(db, { source: "ship", kind: `ship.${event.type}`, summary: line, runId });
     return new Response(null, { status: 204 });
 }

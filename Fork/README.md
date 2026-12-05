@@ -44,8 +44,9 @@ use beside the dev builds. It updates itself from signed releases: `.\Fork\stabl
 signs and publishes one, and Oxide then offers **Restart to update**. See [stable/README.md](stable/README.md).
 
 **Oxide Operations** ([ops/README.md](ops/README.md)) shows all of it on one page: the release live on stable, ships
-step by step, what is not shipped yet, Fork CI's runs with their test results per operating system, and which build
-each installed Oxide runs.
+step by step, what is not shipped yet, each Fork CI run as a graph of its jobs with a timeline and an estimate of when
+it ends, trends of run times, tests and the compiler cache over the last 20 runs, and which build each installed Oxide
+runs.
 
 ## CI
 

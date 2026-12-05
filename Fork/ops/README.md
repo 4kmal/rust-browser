@@ -9,15 +9,22 @@ address, behind Cloudflare Access. It only watches: nothing on it can start, sto
 
 | Part | Shows |
 |---|---|
-| Stable | The release the cloud feed serves (LIVE NOW), a ship in progress step by step (SHIPPING), the commits on `windows-perf` after the live one (NOT SHIPPED YET), and the last releases with their ships' durations (HISTORY) |
-| Dev | The newest Fork CI run on `windows-perf`, its jobs while it runs, and the runs before it |
+| Stable | The release the cloud feed serves (LIVE NOW), a ship in progress (SHIPPING), the commits on `windows-perf` after the live one (NOT SHIPPED YET), and the last releases with their ships' durations (HISTORY) |
+| Dev | The newest Fork CI run on `windows-perf`, the jobs of the run going, and the runs before it |
 | PCs | Each installed Oxide, named by its feed token's label: the release it runs, an update waiting, its state and its last check-in |
+| Pipeline | The Fork CI run going (or the newest) as a graph of its jobs, the way GitHub draws a run: a box per job, one column per level of `needs:`, linked to what it waits for. Each box has its status, time, current step and a bar against the job's usual time; a job GitHub has not made yet has a dashed box that says what it waits for. Above it: how long the run has gone, an estimate of when it ends (from each job's usual time, along the graph), how long it waited for the run before it, and which runs wait for it. A ship in progress shows as a chain of its steps |
 | Platforms | Per operating system, the newest build-and-test job with its test results (ctest groups, page tests, and the names of what failed), the third-party libraries job, and history. A job whose tests failed counts as failed, although Fork CI lets the test step fail without failing the job |
-| Sources | The feed bucket's size, whether the webhook and the GitHub token are set up, GitHub's remaining requests, and the reporters |
-| Runs | Every Fork CI run and every ship, filtered by source, status, system and branch; a run opens with its jobs, steps and tests |
+| Trends | The last 20 Fork CI runs: the share that passed, the typical run time, the typical wait before a run's first job, ships this week; time per run on Windows and on Linux, stacked by phase (libraries, build, tests, setup and caches); a grid of test results per run, with the tests that failed in more than one run; and the compiler cache's hit rate per run |
+| Sources and activity | The feed bucket's size, whether the webhook and the GitHub token are set up, GitHub's remaining requests, the reporters, and a feed of everything the Worker received: GitHub's deliveries, ship steps, and changes reported by PCs |
+| Runs | Every Fork CI run and every ship, filtered by source, status, system and branch |
+
+A run opens in a drawer: its graph, a timeline of its jobs on one time axis (each job's steps as segments, its wait for a
+runner as a dotted line, the run's own wait as a band), the five steps that took longest, and each job's steps and tests.
+Every chart has a tooltip per mark and a table view. "Usual" times are the median of the last five passed jobs of the
+same name, and of their steps.
 
 The page polls a change counter (`/api/changes`): every 5 seconds while something runs, every 30 seconds otherwise,
-never while its tab is hidden, and less often after failures.
+never while its tab is hidden, and less often after failures. Running times count up every second in between.
 
 ## How data gets in
 
@@ -30,11 +37,17 @@ R2 bucket oxide-updates ──binding──▶ Stable (read only)
 ```
 
 - **GitHub webhook** (`workflow_run`, `workflow_job`, `push`), checked with HMAC-SHA256 before anything is stored, from
-  `4kmal/rust-browser` only, each delivery counted once. A delivery that arrives late never takes a run back.
+  `4kmal/rust-browser` only, each delivery counted once. A delivery that arrives late never takes a run back. GitHub
+  sends a job's events when it is queued, starts and ends, not per step.
+- **The run graph**: GitHub's API never says which job waits for which, and it makes a waiting job only once what it
+  waits for has finished. So when a run starts, the Worker reads its workflow file at the run's commit (from
+  `raw.githubusercontent.com`, as the repository is public; through the contents API when it has the token), takes the
+  jobs' keys, names and `needs:` from it (`src/workflow.js`), and keeps that graph with the run.
 - **GitHub REST**, with a fine-grained read-only token: every ten minutes (cron) and while someone watches a running run
-  (at most every 5 s), it backfills the last 30 runs, refreshes unfinished ones, and reads each finished
-  build-and-test job's log for its test results. "Not shipped yet" uses GitHub's compare; without the token, it falls
-  back to the pushes the webhook saw.
+  (at most every 5 s), it backfills the last 30 runs, refreshes unfinished ones (so steps move while a job runs), and
+  reads each finished build-and-test job's log for its test results and the compiler cache's statistics (`ccache -s`
+  after the build). "Not shipped yet" uses GitHub's compare; without the token, it falls back to the pushes the
+  webhook saw.
 - **Ships**: `Fork/stable/ship.ps1` reports its steps through `report.ps1`, with the ingest token. It never fails a ship.
 - **Check-ins**: the launcher reports after each check of the cloud feed and whenever its state changes, at most once a
   minute, with its feed token, to the address in its `stable\cloud-feed.json` (`checkinUrl`).
@@ -49,15 +62,16 @@ Runs that stop reporting are marked lost: a ship after 20 minutes without word, 
 | `src/worker.js` | Routes, security headers, the cron |
 | `src/access.js` | Checks Cloudflare Access's signed token on every page and `/api` request |
 | `src/github.js` | The webhook, the REST reconcile, test results from job logs, GitHub's compare |
+| `src/workflow.js` | A run's graph, read from its workflow file |
 | `src/ingest.js` | Ship events and check-ins |
 | `src/feed.js` | The feed bucket |
-| `src/api.js` | What the page reads |
+| `src/api.js` | What the page reads: the overview, runs, a run, trends, the Activity feed, usual times |
 | `src/store.js`, `migrations/` | D1: the schema, and writes that bump the change counter |
-| `src/summary.js` | Finds ctest's and test-web's results in a job log |
-| `public/` | The page: HTML, CSS and JavaScript, no build step |
+| `src/summary.js` | Finds ctest's and test-web's results and ccache's statistics in a job log |
+| `public/` | The page, no build step: `app.js` (the sections), `graph.js` (the run graph and the estimate), `timeline.js`, `charts.js`, `format.js` |
 | `report.ps1` | The ship reporter that `ship.ps1` loads |
 | `setup.ps1` | Sets everything up, and brings it up to date |
-| `test/` | `node --test`, on Node's built-in SQLite with the real migration; `seed.sql` for working on the page |
+| `test/` | `node --test`, on Node's built-in SQLite with the real migrations and no network; `seed.mjs` for working on the page |
 
 ## Setting it up
 
@@ -109,11 +123,14 @@ node --test --disable-warning=ExperimentalWarning "Fork/ops/test/*.test.mjs"
 ```
 
 To look at the page with sample data, make a local configuration from `wrangler.example.toml` with absolute paths,
-no Access settings and `DEV_ALLOW_LOCAL = "1"` under `[vars]`, then:
+no Access settings and `DEV_ALLOW_LOCAL = "1"` under `[vars]`. `test/seed.mjs` writes ten runs with times relative to
+now, so that the newest is going while you look (with a job GitHub has not made yet, and a newer run waiting behind
+it), plus ships, a PC and the Activity feed. In Git Bash, so that the file stays UTF-8:
 
-```powershell
+```bash
+node Fork/ops/test/seed.mjs > seed.sql
 npx --yes wrangler@4.151.3 d1 migrations apply oxide-ops --local --config <local config>
-npx --yes wrangler@4.151.3 d1 execute oxide-ops --local --config <local config> --file Fork\ops\test\seed.sql
+npx --yes wrangler@4.151.3 d1 execute oxide-ops --local --config <local config> --file seed.sql
 npx --yes wrangler@4.151.3 dev --config <local config> --local --port 8788
 ```
 
@@ -124,6 +141,9 @@ put test values under `[vars]` of the local configuration instead.
 ## Limits
 
 - It watches only: no buttons that rerun, cancel or ship.
-- Logs open on GitHub; the page shows the steps and test results, not the logs.
+- Logs open on GitHub; the page shows the steps and test results, not the logs. GitHub hands out a job's log only once
+  the job has finished, and only with a token.
+- Without the GitHub token, a running job's steps show when it starts and ends, not as they go; test results and the
+  compiler cache's rates are not read.
 - No cards for Cloudflare Worker versions, which would need a Cloudflare API token.
 - A PC that is off does not check in; the page says when one has not been heard from in an hour.

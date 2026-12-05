@@ -71,10 +71,39 @@ function parseWeb(text) {
     };
 }
 
+// The compiler cache's statistics from Fork CI's `ccache -s` after the build. The cache's restore prints the restored
+// cache's statistics before zeroing them, so the last ones in the log are the build's own:
+//
+//   Cacheable calls:    3279 / 3279 (100.0%)
+//     Hits:             2692 / 3279 (82.10%)
+//     Misses:            587 / 3279 (17.90%)
+//   Local storage:
+//     Cache size (GiB):  0.2
+function parseCache(text) {
+    const found = lastMatch(text, "Cacheable calls:", /^\s*Cacheable calls:\s+(\d+) \/ (\d+)/, 14);
+    if (!found) return null;
+    let hits = null;
+    let misses = null;
+    let sizeGiB = null;
+    for (const line of found.lines.slice(1)) {
+        if (/^\s*Cacheable calls:/.test(line)) break;
+        const hit = /^\s*Hits:\s+(\d+) \/ (\d+)/.exec(line);
+        if (hit && hits === null) hits = Number(hit[1]);
+        const miss = /^\s*Misses:\s+(\d+) \/ (\d+)/.exec(line);
+        if (miss && misses === null) misses = Number(miss[1]);
+        const size = /^\s*Cache size \((GiB|GB)\):\s+([\d.]+)/.exec(line);
+        if (size && sizeGiB === null) sizeGiB = Number(size[2]);
+    }
+    if (hits === null || misses === null) return null;
+    const calls = hits + misses;
+    return { cacheable: Number(found.match[1]), hits, misses, hitRate: calls ? Math.round((hits / calls) * 1000) / 10 : null, sizeGiB };
+}
+
 export function parseTestSummary(text) {
     if (typeof text !== "string" || !text) return null;
     const ctest = parseCtest(text);
     const web = parseWeb(text);
-    if (!ctest && !web) return null;
-    return { ctest, web };
+    const cache = parseCache(text);
+    if (!ctest && !web && !cache) return null;
+    return { ctest, web, cache };
 }

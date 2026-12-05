@@ -6,6 +6,12 @@ import { DatabaseSync } from "node:sqlite";
 
 const migrations = new URL("../migrations/", import.meta.url);
 
+// NB: Tests never reach the network. A test that needs an answer from GitHub stubs fetch itself (workflow.test.mjs);
+//     anything else that tries, such as a run's graph read on the side, fails the way a network error would.
+globalThis.fetch = async (url) => {
+    throw new Error(`no network in tests: ${url}`);
+};
+
 function normalize(value) {
     if (value === undefined) return null;
     if (typeof value === "boolean") return value ? 1 : 0;

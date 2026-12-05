@@ -4,11 +4,11 @@
 //   /hooks/github     GitHub's webhook, checked with GITHUB_WEBHOOK_SECRET          (Access lets it through)
 //   /ingest/ship      ship.ps1's progress, with the ingest token                      (Access lets it through)
 //   /ingest/checkin   installed copies of Oxide, with their feed tokens                (Access lets it through)
-//   /api/...          what the page reads                                              (Cloudflare Access)
+//   /api/...          what the page reads: overview, runs, run/<id>, trends, events, changes  (Cloudflare Access)
 //   everything else   the page itself, from ./public                                   (Cloudflare Access)
 
 import { checkAccess } from "./access.js";
-import { changes, overview, runDetail, runs } from "./api.js";
+import { changes, events, overview, runDetail, runs, trends } from "./api.js";
 import { syncFeed } from "./feed.js";
 import { handleWebhook, reconcile } from "./github.js";
 import { handleCheckin, handleShip } from "./ingest.js";
@@ -48,6 +48,8 @@ async function page(request, env, ctx) {
         return overview(env);
     }
     if (url.pathname === "/api/runs") return runs(env, url);
+    if (url.pathname === "/api/trends") return trends(env, url);
+    if (url.pathname === "/api/events") return events(env, url);
     if (url.pathname.startsWith("/api/run/")) return runDetail(env, decodeURIComponent(url.pathname.slice("/api/run/".length)).slice(0, 80));
     if (url.pathname === "/api/changes") {
         const response = await changes(env, url);
@@ -67,7 +69,7 @@ export default {
         const method = request.method;
         let response;
         if (url.pathname === "/hooks/github") {
-            response = method === "POST" ? await handleWebhook(request, env) : text("POST only", 405);
+            response = method === "POST" ? await handleWebhook(request, env, ctx) : text("POST only", 405);
         } else if (url.pathname === "/ingest/ship") {
             response = method === "POST" ? await handleShip(request, env) : text("POST only", 405);
         } else if (url.pathname === "/ingest/checkin") {

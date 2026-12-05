@@ -81,6 +81,37 @@ export function isoOrNull(value) {
     return Number.isNaN(time) ? null : nowIso(time);
 }
 
+// The repository the dashboard watches, as "owner/name".
+export function repositoryOf(env) {
+    const repository = env.GITHUB_REPOSITORY || "4kmal/rust-browser";
+    return /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(repository) ? repository : "4kmal/rust-browser";
+}
+
+// Whether the Worker has its read-only GitHub token.
+export function hasToken(env) {
+    return typeof env.GITHUB_TOKEN === "string" && env.GITHUB_TOKEN.length > 20;
+}
+
+// A response's text, up to `limit` bytes; what comes after is dropped. Answers { text, truncated }.
+export async function readText(response, limit) {
+    if (!response.body) return { text: "", truncated: false };
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let size = 0;
+    let result = "";
+    for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > limit) {
+            await reader.cancel();
+            return { text: result + decoder.decode(), truncated: true };
+        }
+        result += decoder.decode(value, { stream: true });
+    }
+    return { text: result + decoder.decode(), truncated: false };
+}
+
 export function bearer(request) {
     const match = /^Bearer ([A-Za-z0-9_-]{20,200})$/.exec(request.headers.get("Authorization") || "");
     return match ? match[1] : null;

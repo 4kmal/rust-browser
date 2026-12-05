@@ -57,6 +57,12 @@ test("a check-in is stored under the token's label, with a short history", async
     assert.equal(pc.cloud_feed, 1);
     // The repeated report adds nothing to the history; the change of state does.
     assert.equal(JSON.parse(pc.history_json).length, 2);
+    // Nor to the Activity feed: a running Oxide checks in every minute.
+    const events = (await env.DB.prepare("SELECT source, summary FROM event_log ORDER BY id").all()).results.map((row) => ({ ...row }));
+    assert.deepEqual(events, [
+        { source: "pc", summary: "this-pc · idle · runs 20261205-082529-e617419" },
+        { source: "pc", summary: "this-pc · update 20261205-083533-22ff2ba waiting · runs 20261205-082529-e617419" },
+    ]);
 });
 
 test("a check-in without a known token, too large, or not JSON is refused", async () => {
@@ -96,6 +102,14 @@ test("a ship's events make one run with its steps", async () => {
     const steps = JSON.parse(job.steps_json);
     assert.deepEqual(steps.map((step) => [step.name, step.status]), [["Building the browser", "completed"], ["Testing WebGL pages", "in_progress"]]);
     assert.equal(steps[0].started_at, "2026-12-05T09:00:05Z");
+    const events = (await env.DB.prepare("SELECT kind, summary FROM event_log ORDER BY id").all()).results;
+    assert.deepEqual(events.map((event) => event.summary), [
+        "Ship started · Compositor: Leave WebGL extensions disabled",
+        "Building the browser started",
+        "Building the browser success",
+        "Testing WebGL pages started",
+        "Ship success → 20261205-090230-22ff2ba",
+    ]);
 });
 
 test("ship events need the ingest token and a ship id", async () => {

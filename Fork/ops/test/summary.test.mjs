@@ -120,6 +120,34 @@ test("a build where nothing could be cached has a hit rate of 0", () => {
     assert.deepEqual(summary.cache, { cacheable: 0, calls: 3140, uncacheable: 3140, hits: 0, misses: 0, hitRate: 0, sizeGiB: 0 });
 });
 
+// `ccache -sv` adds the lookups and the reasons calls were uncacheable, which push the cache's size further down.
+test("verbose statistics read the same, with the size further down", () => {
+    const summary = parseTestSummary(
+        [
+            "Cacheable calls:      1600 / 3140 (50.96%)",
+            "  Hits:               1500 / 1600 (93.75%)",
+            "    Direct:           1490 / 1500 (99.33%)",
+            "    Preprocessed:       10 / 1500 ( 0.67%)",
+            "  Misses:              100 / 1600 ( 6.25%)",
+            "Successful lookups:",
+            "  Direct:             1490 / 1600 (93.13%)",
+            "  Preprocessed:         10 /  110 ( 9.09%)",
+            "Uncacheable calls:    1540 / 3140 (49.04%)",
+            "  Autoconf compile/link: 20 / 1540 ( 1.30%)",
+            "  Called for linking:   500 / 1540 (32.47%)",
+            "  Called for preprocessing: 20 / 1540 ( 1.30%)",
+            "  Compilation failed:     0 / 1540 ( 0.00%)",
+            "  Unsupported compiler option: 1000 / 1540 (64.94%)",
+            "Local storage:",
+            "  Cache size (GiB):    1.2 / 5.0 (24.00%)",
+            "  Files:              3200",
+            "  Hits:               1500 / 1600 (93.75%)",
+            "  Misses:              100 / 1600 ( 6.25%)",
+        ].join("\n"),
+    );
+    assert.deepEqual(summary.cache, { cacheable: 1600, calls: 3140, uncacheable: 1540, hits: 1500, misses: 100, hitRate: 47.8, sizeGiB: 1.2 });
+});
+
 test("a log without results has no summary", () => {
     assert.equal(parseTestSummary("2026-12-05T10:00:00Z ninja: build stopped: subcommand failed.\n"), null);
     assert.equal(parseTestSummary(""), null);

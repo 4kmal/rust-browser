@@ -90,7 +90,7 @@ function parseWeb(text) {
 //
 // The hit rate is the share of all the build's compiler calls that the cache answered.
 function parseCache(text) {
-    const found = lastMatch(text, "Cacheable calls:", /^\s*Cacheable calls:\s+(\d+) \/ (\d+)/, 14);
+    const found = lastMatch(text, "Cacheable calls:", /^\s*Cacheable calls:\s+(\d+) \/ (\d+)/, 30);
     if (!found) return null;
     let hits = null;
     let misses = null;

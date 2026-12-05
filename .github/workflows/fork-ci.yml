@@ -93,6 +93,34 @@ jobs:
         with:
           path: ${{ steps.setup.outputs.vcpkg_cache_path }}
           key: ${{ steps.cache.outputs.vcpkg_cache_primary_key }}${{ steps.configure.outcome != 'success' && format('-partial-{0}-{1}', github.run_id, github.run_attempt) || '' }}
+      # When ccache refuses Windows compiles, every Windows build compiles everything, and the build job finds out only
+      # after an hour. This finds out in a minute: it compiles one file twice, expects the second time to come from the
+      # cache, and when it doesn't, prints ccache's reasons and warns. It never fails the job.
+      - name: Check that the compiler cache keeps a compile
+        if: steps.configure.outcome == 'success'
+        continue-on-error: true
+        shell: pwsh
+        env:
+          CCACHE_DIR: ${{ runner.temp }}\ccache-check
+          CCACHE_LOGFILE: ${{ runner.temp }}\ccache-check.log
+        run: |
+          $object = 'AK\CMakeFiles\AK.dir\StringView.cpp.obj'
+          $ninja = (Select-String -Path Build\CMakeCache.txt -Pattern '^CMAKE_MAKE_PROGRAM:FILEPATH=(.*)$').Matches[0].Groups[1].Value
+          ccache --version | Select-Object -First 1
+          & $ninja -C Build -t commands $object | Select-Object -Last 1
+          & $ninja -C Build $object
+          Remove-Item "Build\$object"
+          & $ninja -C Build $object
+          ccache -sv
+          $hits = 0
+          foreach ($line in ccache --print-stats) {
+              if ($line -match '^(direct|preprocessed)_cache_hit\t(\d+)$') { $hits += [int]$Matches[2] }
+          }
+          if ($hits -lt 1) {
+              Select-String -Path $env:CCACHE_LOGFILE -Pattern 'unsupported|too hard|fall(ing)? ?back|failed|bad compiler' |
+                  Select-Object -First 30 | ForEach-Object { $_.Line }
+              Write-Output "::warning title=Compiler cache::ccache did not keep a Windows compile, so every Windows build compiles everything. The step 'Check that the compiler cache keeps a compile' says why."
+          }
       - name: Check that a cache saves on this branch
         if: env.MODE == 'probe'
         uses: actions/cache/save@v6.1.0
@@ -138,10 +166,15 @@ jobs:
         timeout-minutes: 300
         shell: pwsh
         run: cmake --build Build
+      # Only a build that finished has used all of the cache it needs. One that failed or was cancelled keeps the whole
+      # cache; otherwise the next run would start from the part it reached.
       - name: Keep only the compiler cache this build used
         if: always()
         shell: pwsh
-        run: ccache --evict-older-than=1d; ccache -s; sccache --stop-server; exit 0
+        env: { BUILD: '${{ steps.build.outcome }}' }
+        run: |
+          if ($env:BUILD -eq 'success') { ccache --evict-older-than=1d }
+          ccache -sv; sccache --stop-server; exit 0
       - name: Save the compiler caches
         if: always() && steps.cache.outputs.ccache_primary_key != ''
         uses: actions/cache/save@v6.1.0
@@ -261,11 +294,15 @@ jobs:
         timeout-minutes: 300
         shell: bash
         run: cmake --build Build
+      # Only a build that finished has used all of the cache it needs. One that failed or was cancelled keeps the whole
+      # cache; otherwise the next run would start from the part it reached.
       - name: Keep only the compiler cache this build used
         if: always()
         shell: bash
-        env: { CCACHE_DIR: '${{ steps.setup.outputs.ccache_path }}' }
-        run: ccache --evict-older-than=1d; ccache -s; sccache --stop-server || true
+        env: { CCACHE_DIR: '${{ steps.setup.outputs.ccache_path }}', BUILD: '${{ steps.build.outcome }}' }
+        run: |
+          if [ "$BUILD" = success ]; then ccache --evict-older-than=1d; fi
+          ccache -sv; sccache --stop-server || true
       - name: Save the compiler caches
         if: always() && steps.cache.outputs.ccache_primary_key != ''
         uses: actions/cache/save@v6.1.0

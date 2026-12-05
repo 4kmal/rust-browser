@@ -75,10 +75,8 @@ jobs:
         id: configure
         if: env.MODE != 'probe'
         timeout-minutes: 325
-        working-directory: 'B:\'
         shell: pwsh
         run: |
-          $env:LADYBIRD_SOURCE_DIR = 'B:\'; $env:VCPKG_ROOT = 'B:\Build\vcpkg-release'
           cmake --preset Release -B Build -DLADYBIRD_BASELINE_CPU_TARGET=ON -DLADYBIRD_ENABLE_UPDATE_CHECK=OFF `
             -DLADYBIRD_PRODUCT_NAME=Oxide -DLADYBIRD_DATA_DIRECTORY_NAME=Oxide `
             -DVCPKG_TARGET_TRIPLET=x64-windows -DVCPKG_HOST_TRIPLET=x64-windows
@@ -123,21 +121,16 @@ jobs:
           sccache_path: ${{ steps.setup.outputs.sccache_path }}
           vcpkg_cache_path: ${{ steps.setup.outputs.vcpkg_cache_path }}
       - name: Configure
-        working-directory: 'B:\'
         shell: pwsh
         run: |
-          $env:LADYBIRD_SOURCE_DIR = 'B:\'; $env:VCPKG_ROOT = 'B:\Build\vcpkg-release'
           cmake --preset Release -B Build -DLADYBIRD_BASELINE_CPU_TARGET=ON -DLADYBIRD_ENABLE_UPDATE_CHECK=OFF `
             -DLADYBIRD_PRODUCT_NAME=Oxide -DLADYBIRD_DATA_DIRECTORY_NAME=Oxide `
             -DVCPKG_TARGET_TRIPLET=x64-windows -DVCPKG_HOST_TRIPLET=x64-windows
       - name: Build
         id: build
         timeout-minutes: 300
-        working-directory: 'B:\'
         shell: pwsh
-        run: |
-          $env:LADYBIRD_SOURCE_DIR = 'B:\'; $env:VCPKG_ROOT = 'B:\Build\vcpkg-release'
-          cmake --build Build
+        run: cmake --build Build
       - name: Keep only the compiler cache this build used
         if: always()
         shell: pwsh
@@ -160,10 +153,8 @@ jobs:
         # The runner has no graphics processor; which tests need one is still to be found, so failures do not fail
         # the run yet (Fork/README.md, "CI").
         continue-on-error: true
-        working-directory: 'B:\'
         shell: pwsh
         run: |
-          $env:LADYBIRD_SOURCE_DIR = 'B:\'
           ctest --test-dir Build --output-on-failure --timeout 1800 -E 'LibWebAccessibilityBridge|AccessibilityBridgeMac'
       - name: Keep the test results
         if: always() && steps.build.outcome == 'success'

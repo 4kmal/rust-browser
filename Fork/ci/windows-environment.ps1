@@ -1,10 +1,12 @@
 # Prepares a GitHub windows-2025 runner for Fork CI (.github/workflows/fork-ci.yml), for the steps that follow:
 #
 # - the Visual Studio x64 build environment, for vcpkg's ports and the build;
-# - LLVM's clang-cl ahead of any other on the PATH;
-# - drive B: for the workspace, because Qt fails to build under long paths (the workspace is D:\a\<repo>\<repo>).
+# - LLVM's clang-cl ahead of any other on the PATH.
 #
-# The workspace's drive, D:, has the room the build needs (about 220 GB free on windows-2025; C: has under 30 GB).
+# The build runs in the workspace itself, D:\a\<repo>\<repo>, as Ladybird's own Windows CI does. Its drive, D:, has the
+# room the build needs (about 220 GB free on windows-2025; C: has under 30 GB). A short drive made with `subst` for it
+# breaks the build: Python resolves such a drive to the folder behind it, and harfbuzz's build script then fails on a
+# path that is on B: next to one that is on D:.
 #
 # Variables it sets go to $GITHUB_ENV and folders to $GITHUB_PATH, as the steps after it need them.
 
@@ -46,8 +48,6 @@ if (Test-Path (Join-Path $llvm 'clang-cl.exe')) {
     Write-Host (& (Join-Path $llvm 'clang-cl.exe') --version | Select-Object -First 1)
 }
 
-subst B: $workspace
-if ($LASTEXITCODE -ne 0) { throw 'subst B: failed' }
-
+Write-Host "Workspace: $workspace"
 Get-PSDrive C, D | ForEach-Object { Write-Host ('{0}: {1:N0} GB free' -f $_.Name, ($_.Free / 1GB)) }
 Write-Host "Logical processors: $([Environment]::ProcessorCount)"

@@ -36,13 +36,17 @@ function ConvertFrom-WranglerJson([string[]] $output) {
     $start = $text.IndexOf('[')
     $end = $text.LastIndexOf(']')
     if ($start -lt 0 -or $end -lt $start) { throw "wrangler did not answer with JSON:`n$text" }
-    return $text.Substring($start, $end - $start + 1) | ConvertFrom-Json
+    # NB: Windows PowerShell's ConvertFrom-Json hands an array on as one object; each item goes on by itself here.
+    $parsed = $text.Substring($start, $end - $start + 1) | ConvertFrom-Json
+    foreach ($item in $parsed) { $item }
 }
 
 function Invoke-Wrangler([string[]] $arguments) {
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    try { $output = & npx @wrangler @arguments 2>&1 | ForEach-Object { "$_" } } finally { $ErrorActionPreference = $previous }
+    # NB: npx.cmd, not npx: npm's PowerShell shim for npx rebuilds its arguments from the line that called it, and
+    #     from inside a function it cuts them wrong (npm then runs "px").
+    try { $output = & npx.cmd @wrangler @arguments 2>&1 | ForEach-Object { "$_" } } finally { $ErrorActionPreference = $previous }
     if ($LASTEXITCODE -ne 0) { throw "wrangler $($arguments[0..1] -join ' ') failed:`n$($output -join "`n")" }
     return $output
 }
@@ -56,9 +60,20 @@ function Invoke-WithInput([string] $file, [string] $arguments, [string] $secret)
     $info.RedirectStandardInput = $true
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
-    $process = [System.Diagnostics.Process]::Start($info)
-    $process.StandardInput.Write($secret)
-    $process.StandardInput.Close()
+    # NB: The process's input writer takes the console's input encoding, and writes its byte-order mark the moment the
+    #     process starts when that is UTF-8; the mark would become part of the secret. So the encoding has no mark
+    #     while the process starts, and the bytes go on the stream itself.
+    $savedEncoding = [Console]::InputEncoding
+    try {
+        [Console]::InputEncoding = New-Object Text.UTF8Encoding $false
+        $process = [System.Diagnostics.Process]::Start($info)
+    } finally {
+        [Console]::InputEncoding = $savedEncoding
+    }
+    $bytes = (New-Object Text.UTF8Encoding $false).GetBytes($secret)
+    $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+    $process.StandardInput.BaseStream.Flush()
+    $process.StandardInput.BaseStream.Close()
     $out = $process.StandardOutput.ReadToEndAsync()
     $err = $process.StandardError.ReadToEndAsync()
     $process.WaitForExit()
@@ -95,6 +110,9 @@ function Get-Sha256([string] $text) {
 }
 
 if (-not (Test-Path $feedConfig)) { throw "$feedConfig does not exist; set up the cloud feed first (Fork/stable/README.md, ""The cloud feed"")." }
+# Wrangler runs from the folder that holds its configuration, as oxide-release runs it.
+Push-Location $publish
+try {
 $accountId = (Select-String -Path $feedConfig -Pattern '^account_id\s*=\s*"([0-9a-f]{32})"' | Select-Object -First 1).Matches[0].Groups[1].Value
 
 Step 'Checking the wrangler login'
@@ -109,6 +127,9 @@ if (-not $database) {
     Write-Host '   made oxide-ops'
 } else {
     Write-Host '   oxide-ops exists'
+}
+if (-not $database -or $database.uuid -notmatch '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') {
+    throw 'Could not find the id of the D1 database oxide-ops.'
 }
 
 Step 'The configuration'
@@ -179,6 +200,10 @@ if ((Test-Path $releaseTool) -and (Test-Path (Join-Path $env:LOCALAPPDATA 'Progr
     Write-Host '   this PC checks in after its next update check (once its launcher is new enough)'
 } else {
     Write-Host '   skipped: no installed Oxide with a cloud feed on this PC'
+}
+
+} finally {
+    Pop-Location
 }
 
 $teamText = if ($AccessTeam) { "$AccessTeam.cloudflareaccess.com" } else { 'not set' }

@@ -1539,10 +1539,12 @@ static FrameTicks frame_ticks()
     return result;
 }
 
+#ifdef USE_DIRECTX
 static bool waits_for_frames_in_flight()
 {
     return frame_ticks() == FrameTicks::BeforeLongWork || frame_ticks() == FrameTicks::BeforeLongWorkWithDrawingGivenToTheGPUFirst;
 }
+#endif
 
 static bool shows_frames_before_long_work()
 {
@@ -1564,7 +1566,9 @@ void CompositorState::take_note_of_finished_gpu_work()
 // The longest that executing a client's WebGL commands waits for the GPU to finish the frame before the one that
 // is ready to be painted. A frame that takes the GPU longer than this is passed over, as it was before there was a
 // wait.
+#ifdef USE_DIRECTX
 static constexpr u32 longest_wait_for_frame_in_flight_ms = 100;
+#endif
 
 // A frame is painted only once the GPU has finished the frame before it. Where frames are ordered behind a client's
 // WebGL drawing, the GPU is given the frame before to finish at the moment it finishes that drawing, which is the

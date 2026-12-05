@@ -74,7 +74,7 @@ WebGL page tests pass on both, without a graphics processor.
 | | Windows (`windows-2025`, 4 cores) | Linux (`ubuntu-24.04`, Ladybird's CI image) |
 |---|---|---|
 | Third-party libraries | 36 min, the last of them; earlier runs had built the rest, cut off or failed | 2 min, from the cache |
-| Build | 65 min with an empty compiler cache; the next builds use it | 9 min, from the compiler cache |
+| Build | 65 min, every time until the compiler cache worked (below) | 9 min, from the compiler cache |
 | Test groups (`ctest`) | 48 of 50 passed | 104 of 105 passed |
 | Page tests | 20,868 passed, 142 skipped, 1 timed out | all passed |
 
@@ -85,6 +85,16 @@ What failed, and what came of it:
 | Linux, `TestRequestServer` (passed the run before) | `FileSystem::remove` followed a link to a directory when it removed a tree recursively, emptying the link's target and then failing to remove the link as a directory. `TestResourceMapSandbox` cleans up a folder that holds such a link, and whether that failed depended on the order the file system listed it in. | Fixed in `Libraries/LibFileSystem/FileSystem.cpp`, with a test in `Tests/LibCore/TestLibCoreDirectory.cpp` |
 | Windows, `test-js-jit` | With the JIT on, two of Ladybird's tests near the call stack's limit (`Runtime/long-environment-chain-lookups.js`, `Runtime/reference-text-near-stack-limit.js`) overflow the stack, on this PC as on the runner. The fork changes nothing in LibJS. | Left out on Windows in `fork-ci.yml`; check again after a rebase |
 | Windows, `Text/input/HTML/render-blocking-resource-cancellation.html` timed out | The runner's load: it passes three times in three on this PC | Watched; not left out |
+
+**The Windows compiler cache.** Every Windows build compiled everything (65 and 67 minutes in runs 6 and 9), while Linux
+answered 99.9% of its compiles from the cache. Oxide Operations, reading the build logs, showed why: ccache counted
+none of the 3,140 Windows compiles as cacheable ("Unsupported compiler option"), the same on this PC. clang-cl hands
+the compiler an option it does not take itself through `/clang:`, and ccache refuses any compile with one; each had
+four: `-clang:-std=c++23` from CMake, and `-ffp-contract=off`, `-fstrict-flex-arrays=2` and
+`-ftrivial-auto-var-init=zero` from `Meta/CMake/compile_options.cmake`. Those now go as `/std:c++23preview`, through
+`-Xclang`, and as clang-cl's own option (a row of the table below): the compiler gets the same options, and the
+machine code of four files compiled both ways is the same. On this PC a rebuilt library then came entirely from the
+cache (44 of 44 compiles). The first Windows run after the change fills the cache; the runs after it use it.
 
 Earlier runs found three more, all fixed: two Direct3D-only helpers that broke the Linux build under `-Werror`
 (commit `011b7b2`), the WebGL extensions Linux enabled from the start (a row of the table below), and `TestProfile`
@@ -113,6 +123,7 @@ are in [bench/results/README.md](bench/results/README.md).
 | A second start with the profile of a browser that runs (a link from another app) hands its URLs over and ends with 0. It failed an assertion after handing them over, as it connected a UI to a Hub that had already stopped. | `UI/Qt/Application.cpp` | |
 | A build can be given another name and data folder (`LADYBIRD_PRODUCT_NAME`, `LADYBIRD_DATA_DIRECTORY_NAME`); this fork builds as Oxide. The browser's side of the stable app (update notices, restarts through its launcher, taskbar identity) does nothing unless Oxide's launcher started it. | `Libraries/LibCore/`, `Libraries/LibWebView/`, `UI/Qt/StableChannel.cpp` | |
 | On Linux, a WebGL context starts with its extensions disabled, as on Windows, and a page enables each with `getExtension()`. Ladybird created Linux contexts with every extension enabled, for the one its drawing buffers need (`GL_OES_EGL_image`), so a shader could use an extension the page had never asked for; Fork CI's Linux run caught it in `Text/input/WebGL/multi-draw.html`. That one extension is now asked for, as on Windows. Not yet tried on a Linux desktop with a GPU. | `Services/Compositor/OpenGLContext.cpp` | |
+| Windows builds compile through ccache. clang-cl took four options through `/clang:` (the C++ standard, from CMake, and three of Ladybird's), and ccache calls any compile with one uncacheable, so every Windows build compiled everything. The C++ standard goes as `/std:c++23preview` with clang-cl 22 or later, two options through `-Xclang`, and one as clang-cl's own; the compiler gets the same options, and the machine code is the same. | `Meta/CMake/compile_options.cmake` | |
 | Removing a folder with everything in it takes a link to a directory away as the link itself. It followed the link, emptied its target, wherever that was, and then failed to remove the link as a directory; Fork CI's Linux run failed `TestRequestServer` on it, depending on the order the file system listed the folder in. | `Libraries/LibFileSystem/FileSystem.cpp` | |
 | On Windows, a profile given with `--profile-path` keeps its socket and lock files in `%TEMP%`, as a named profile does, instead of in the profile's own `runtime` folder. A process of an MSIX-packaged app (anything started from the Claude desktop app) can neither connect to nor remove an AF_UNIX socket under `%LOCALAPPDATA%`: a second start could not hand its URLs over, quitting failed an assertion, and the socket left behind stopped every later start. A socket's path also has to fit in 108 bytes. | `Libraries/LibWebView/Profile.cpp` | |
 

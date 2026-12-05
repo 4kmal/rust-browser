@@ -176,18 +176,27 @@ elseif (MSVC)
     add_cxx_compile_options(/Z7)
 
     # Compiler options
+    # NB: ccache calls any compile with a /clang: option uncacheable, which made every Windows build a cold one. The
+    #     options below that clang-cl does not take itself go through -Xclang, which hands them to the compiler as
+    #     /clang: does; the compiler gets the same options, and the machine code is the same. Each -Xclang pair is one
+    #     SHELL: option, as CMake would otherwise fold the repeated -Xclang into one.
+    if (CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 22)
+        # CMake asks clang-cl for C++23 with -clang:-std=c++23; /std:c++23preview gives the compiler the same -std=c++23.
+        set(CMAKE_CXX23_STANDARD_COMPILE_OPTION "/std:c++23preview")
+        set(CMAKE_CXX23_EXTENSION_COMPILE_OPTION "/std:c++23preview")
+    endif()
     # disable exceptions
     add_cxx_compile_options(/EHs-)
     # disable floating-point expression contraction, which the default /fp:precise allows
-    add_cxx_compile_options(/clang:-ffp-contract=off)
+    add_cxx_compile_options("SHELL:-Xclang -ffp-contract=off")
     # reduces object size
     add_cxx_compile_options(/Zc:inline)
     # equivalent of -fvisibility-inlines-hidden
     add_cxx_compile_options(/Zc:dllexportInlines-)
     # clang-cl has this off by default unlike other clang versions
     add_cxx_compile_options(-fstrict-aliasing)
-    add_cxx_compile_options(/clang:-fstrict-flex-arrays=2)
-    add_cxx_compile_options(/clang:-ftrivial-auto-var-init=zero)
+    add_cxx_compile_options("SHELL:-Xclang -fstrict-flex-arrays=2")
+    add_cxx_compile_options(-ftrivial-auto-var-init=zero)
     # create COMDATs from functions and data, enables deduplication
     add_cxx_compile_options(/Gw)
     add_cxx_compile_options(/Gy)

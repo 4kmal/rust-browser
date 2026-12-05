@@ -763,6 +763,50 @@ fn the_errors_of_the_compositor_are_collected_before_those_of_gl() {
     assert_eq!(errors, [0x0502, 0x0505, 0x0500, 0]);
 }
 
+unsafe extern "system" fn errors_of_two_commands() -> u32 {
+    thread_local! {
+        static ERRORS: core::cell::RefCell<Vec<u32>> = core::cell::RefCell::new(vec![0x0502, 0x0501, 0, 0x0502, 0]);
+    }
+    ERRORS.with_borrow_mut(|errors| if errors.is_empty() { 0 } else { errors.remove(0) })
+}
+
+#[test]
+fn the_errors_that_are_logged_are_kept_for_the_page() {
+    let host = FakeHost::default();
+    reset();
+    let mut gl = recording::functions();
+    gl.get_error = errors_of_two_commands;
+    let mut contexts = WebGLContexts::with_gl_functions(gl);
+    let canvas_id = contexts.create(&host, CLIENT, options(false)).unwrap().canvas_id;
+    let (context, gl) = contexts.context_and_gl(CLIENT, canvas_id).unwrap();
+    let mut replayer = super::replay::Replayer {
+        gl,
+        host: &host,
+        client: CLIENT,
+        canvas_id,
+        webgl2: false,
+        objects: &mut context.objects,
+        stashed_errors: &mut context.stashed_errors,
+        defaults: host.defaults.get(),
+        image_sources: &[],
+        payload_in_shared_memory: None,
+    };
+    assert_eq!(replayer.log_errors_raised_by(&"the first command"), 2);
+    // NB: GL keeps one error of a kind until the page collects it, so the second INVALID_OPERATION is not a third.
+    assert_eq!(replayer.log_errors_raised_by(&"the second command"), 1);
+    let errors: Vec<u32> = (0..3).map(|_| replayer.get_error()).collect();
+    assert_eq!(errors, [0x0502, 0x0501, 0]);
+}
+
+#[test]
+fn gl_is_not_asked_for_its_errors_after_each_command_unless_they_are_logged() {
+    let host = FakeHost::default();
+    let (mut contexts, canvas_id) = contexts_with_one(&host, false);
+    let enable = record_of(&commands::Enable { cap: 1 }, InlineData::NONE);
+    replay(&mut contexts, &host, canvas_id, &[enable.clone(), enable], &[]).unwrap();
+    assert!(!take_calls().contains(&"glGetError()".to_string()));
+}
+
 fn tex_image(bitmap_index: u32, format: u32, explicit_size: Option<(i32, i32)>) -> Vec<u8> {
     record_of(
         &commands::TexImage2DFromBitmap {

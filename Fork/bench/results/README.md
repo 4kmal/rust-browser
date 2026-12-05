@@ -1567,7 +1567,8 @@ The game then had its models in their colours. Held at its highest quality level
 and with a window of one size, the picture of the build and Chromium's agreed to within 9 in 255 at twelve
 points that do not move (a tree's crown (118, 171, 99) and (118, 172, 98), a crate (239, 192, 126) and
 (237, 190, 124)). Left to itself, the game lowers its quality where frames are slow, and looks paler in this browser
-for that.
+for that. With `LADYBIRD_WEBGL_ERROR_LOG=1`, which came two commits later, GL raised no error while the game loaded and
+drew its first frames.
 
 ### The change
 

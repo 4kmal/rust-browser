@@ -8,6 +8,8 @@
 //! struct, span and size is checked before GL sees it, and object ids become the names of GL objects.
 
 use core::ffi::{c_char, c_void};
+use core::fmt::Debug;
+use std::sync::OnceLock;
 
 use libcompositing_rust::display_list::commands::CanvasId;
 use libcompositing_rust::webgl::ImageSource;
@@ -25,6 +27,27 @@ use crate::host::WebContentClientId;
 /// What WebContent sent that it must not send.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReplayError(pub &'static str);
+
+/// LADYBIRD_WEBGL_ERROR_LOG=1 has every error of GL printed with the command or the call that raised it. GL is then
+/// asked for its errors after each of them, which is slow.
+fn logs_the_errors_of_gl() -> bool {
+    static LOGS: OnceLock<bool> = OnceLock::new();
+    *LOGS.get_or_init(|| {
+        std::env::var_os("LADYBIRD_WEBGL_ERROR_LOG").is_some_and(|value| !value.is_empty() && value != "0")
+    })
+}
+
+fn name_of_error(error: u32) -> &'static str {
+    match error {
+        0x0500 => "INVALID_ENUM",
+        0x0501 => "INVALID_VALUE",
+        0x0502 => "INVALID_OPERATION",
+        0x0505 => "OUT_OF_MEMORY",
+        0x0506 => "INVALID_FRAMEBUFFER_OPERATION",
+        0x0507 => "CONTEXT_LOST",
+        _ => "an error without a name",
+    }
+}
 
 /// A buffer that a synchronous call fills is never bigger than this.
 const MAX_OUT_DATA_SIZE: usize = 64 * 1024 * 1024;
@@ -67,14 +90,50 @@ impl<H: WebGLHost> Replayer<'_, H> {
     pub fn replay_commands(&mut self, commands: &[u8]) -> Result<(), ReplayError> {
         for record in records(commands) {
             let (command_type, payload) = record.map_err(ReplayError)?;
-            self.replay_record(command_type, payload)?;
+            self.replay(command_type, payload)?;
         }
         Ok(())
     }
 
+    /// Replays one record, and says which errors of GL it raised if they are logged.
+    pub fn replay(&mut self, command_type: CommandType, payload: &[u8]) -> Result<(), ReplayError> {
+        let result = self.replay_record(command_type, payload);
+        if logs_the_errors_of_gl() {
+            self.log_errors_raised_by(&command_type);
+        }
+        result
+    }
+
     pub fn handle_sync_request(&mut self, request: &[u8]) -> Result<Vec<u8>, ReplayError> {
         let (call_type, payload) = decode_sync_request(request).map_err(ReplayError)?;
-        self.handle_sync_call(call_type, payload)
+        let result = self.handle_sync_call(call_type, payload);
+        // NB: The call that collects an error raises none, and the errors that it left are not its own.
+        if call_type != SyncCallType::GetError && logs_the_errors_of_gl() {
+            self.log_errors_raised_by(&call_type);
+        }
+        result
+    }
+
+    /// Takes the errors that GL has, says for each what raised it, and keeps them for the page, which collects them
+    /// as it would have from GL: each kind of error once. Answers how many GL had.
+    pub fn log_errors_raised_by(&mut self, raised_by: &dyn Debug) -> usize {
+        let mut count = 0;
+        loop {
+            // SAFETY: The context of the replayer is current.
+            let error = unsafe { (self.gl.get_error)() };
+            if error == GL_NO_ERROR {
+                return count;
+            }
+            ak::warnln!(
+                "Compositor: WebGL canvas {}: {raised_by:?} raised {} ({error:#06x})",
+                self.canvas_id.0,
+                name_of_error(error)
+            );
+            if !self.stashed_errors.contains(&error) {
+                self.stashed_errors.push(error);
+            }
+            count += 1;
+        }
     }
 
     /// The errors that the Compositor's own GL work raised are kept apart, for WebGL to collect before those of GL.

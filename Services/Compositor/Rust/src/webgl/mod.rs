@@ -160,7 +160,7 @@ unsafe fn replay_records_in_shared_memory<H: WebGLHost>(
                 start: payload,
                 size: payload_size,
             });
-            let result = replayer.replay_record(command_type, struct_bytes);
+            let result = replayer.replay(command_type, struct_bytes);
             replayer.payload_in_shared_memory = None;
             result?;
             copied_records_start = payload_start + payload_size;

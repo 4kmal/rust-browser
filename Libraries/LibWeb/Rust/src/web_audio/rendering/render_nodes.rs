@@ -879,6 +879,30 @@ struct BiquadFilterState {
     y2: f64,
 }
 
+impl BiquadFilterState {
+    // What is left in a filter that gets no more sound dies away without ever becoming nothing. Below this it is far
+    // less than the smallest sample there is, 1.4e-45, and stays so: every output from here on is a zero.
+    const AT_REST_BELOW: f64 = 1e-60;
+
+    fn is_at_rest(&self) -> bool {
+        self.x1 == 0. && self.x2 == 0. && self.y1.abs() < Self::AT_REST_BELOW && self.y2.abs() < Self::AT_REST_BELOW
+    }
+}
+
+/// LADYBIRD_AUDIO_FILTERS_AT_REST=run has a filter work out every quantum of silence, as before.
+fn filters_at_rest_are_skipped() -> bool {
+    static SKIPPED: OnceLock<bool> = OnceLock::new();
+    *SKIPPED.get_or_init(|| {
+        !std::env::var("LADYBIRD_AUDIO_FILTERS_AT_REST").is_ok_and(|value| value.eq_ignore_ascii_case("run"))
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The quanta that filters on this thread did not work out, being at rest.
+    pub(super) static QUANTA_OF_FILTERS_AT_REST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 // https://webaudio.github.io/web-audio-api/#BiquadFilterNode
 struct BiquadFilterRenderNode {
     frequency: Arc<RenderAudioParam>,
@@ -891,6 +915,7 @@ struct BiquadFilterRenderNode {
     gain_values: Vec<f32>,
     r#type: BiquadFilterType,
     filter_states: Vec<BiquadFilterState>,
+    skips_quanta_at_rest: bool,
 }
 
 impl NodeProcessor for BiquadFilterRenderNode {
@@ -910,14 +935,34 @@ impl NodeProcessor for BiquadFilterRenderNode {
     unsafe fn process(&mut self, data: &RenderNodeData, graph: &RenderGraph, context: &RenderContext) {
         unsafe {
             let input = BusRef(data.pull_input(graph, context, 0).cast_mut());
-            self.frequency.compute(graph, context, &mut self.frequency_values);
-            self.detune.compute(graph, context, &mut self.detune_values);
-            self.q.compute(graph, context, &mut self.q_values);
-            self.gain.compute(graph, context, &mut self.gain_values);
             if self.filter_states.len() != input.channel_count() {
                 self.filter_states
                     .resize_with(input.channel_count(), BiquadFilterState::default);
             }
+            // A filter with nothing coming in and nothing left in it puts out silence whatever its parameters are.
+            // A page that plays notes through a filter each leaves hundreds of these behind, connected and unused,
+            // until the garbage collector takes them: working each one out for every quantum cost more than the
+            // notes that were playing.
+            // NB: What is connected to the parameters is not asked for its sound here. The graph processes every
+            //     node in every quantum, asked or not.
+            if self.skips_quanta_at_rest
+                && input.is_silent()
+                && self.filter_states.iter().all(BiquadFilterState::is_at_rest)
+            {
+                for state in &mut self.filter_states {
+                    *state = BiquadFilterState::default();
+                }
+                let filter_output = BusRef(data.output(0));
+                filter_output.set_channel_count(input.channel_count());
+                filter_output.zero();
+                #[cfg(test)]
+                QUANTA_OF_FILTERS_AT_REST.with(|quanta| quanta.set(quanta.get() + 1));
+                return;
+            }
+            self.frequency.compute(graph, context, &mut self.frequency_values);
+            self.detune.compute(graph, context, &mut self.detune_values);
+            self.q.compute(graph, context, &mut self.q_values);
+            self.gain.compute(graph, context, &mut self.gain_values);
             let nyquist_frequency = context.sample_rate / 2.;
             let compute_coefficients_for_frame = |frame: usize| {
                 let computed_frequency =
@@ -2040,6 +2085,27 @@ pub fn create_biquad_filter_render_node(
     q: Arc<RenderAudioParam>,
     gain: Arc<RenderAudioParam>,
 ) -> Box<NodeHandle> {
+    create_biquad_filter_render_node_that_may_rest(
+        node_id,
+        quantum_size,
+        frequency,
+        detune,
+        q,
+        gain,
+        filters_at_rest_are_skipped(),
+    )
+}
+
+/// `skips_quanta_at_rest` is for tests, which compare a filter that rests with one that works out every quantum.
+pub(super) fn create_biquad_filter_render_node_that_may_rest(
+    node_id: u64,
+    quantum_size: usize,
+    frequency: Arc<RenderAudioParam>,
+    detune: Arc<RenderAudioParam>,
+    q: Arc<RenderAudioParam>,
+    gain: Arc<RenderAudioParam>,
+    skips_quanta_at_rest: bool,
+) -> Box<NodeHandle> {
     let mut data = RenderNodeData::new(node_id, 1, 1, quantum_size, 1);
     data.reserve_output_channels(0, MAX_NUMBER_OF_CHANNELS);
     node_handle(
@@ -2055,6 +2121,7 @@ pub fn create_biquad_filter_render_node(
             gain_values: vec![0.; quantum_size],
             r#type: BiquadFilterType::Lowpass,
             filter_states: Vec::with_capacity(MAX_NUMBER_OF_CHANNELS),
+            skips_quanta_at_rest,
         },
     )
 }

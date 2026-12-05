@@ -1,0 +1,5 @@
+the first burst: as expected
+a burst after two seconds of silence: as expected
+the second before it: silent
+a burst after the frequency changed in the silence: as expected
+a burst while the filter still sounds: added to what is left

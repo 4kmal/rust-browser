@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<script src="../include.js"></script>
+<script>
+    // A filter that has had silence for long enough to have nothing left in it must answer the next sound as a filter
+    // that never had any, with the parameters it has by then, and must put out silence until that sound comes.
+    const sampleRate = 44100;
+    const burstFrames = 64;
+
+    function burst(context) {
+        const buffer = new AudioBuffer({ length: burstFrames, sampleRate });
+        const samples = buffer.getChannelData(0);
+        let state = 20261206;
+        for (let i = 0; i < burstFrames; ++i) {
+            state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+            samples[i] = state / 2147483648 - 1;
+        }
+        return buffer;
+    }
+
+    // Bursts at the given times through one filter, whose frequency is set at given times.
+    async function render(seconds, burstTimes, frequencies) {
+        const context = new OfflineAudioContext(1, Math.round(seconds * sampleRate), sampleRate);
+        const filter = new BiquadFilterNode(context, { type: "lowpass", frequency: 2200, Q: 1 });
+        for (const [time, frequency] of frequencies)
+            filter.frequency.setValueAtTime(frequency, time);
+        const buffer = burst(context);
+        for (const time of burstTimes) {
+            const source = new AudioBufferSourceNode(context, { buffer });
+            source.connect(filter);
+            source.start(time);
+        }
+        filter.connect(context.destination);
+        return (await context.startRendering()).getChannelData(0);
+    }
+
+    function compare(name, samples, firstFrame, expected) {
+        let different = 0;
+        let loudest = 0;
+        for (let i = 0; i < expected.length; ++i) {
+            if (samples[firstFrame + i] !== expected[i])
+                ++different;
+            loudest = Math.max(loudest, Math.abs(expected[i]));
+        }
+        if (loudest < 0.1)
+            println(`${name}: nothing to compare with, the loudest sample is ${loudest}`);
+        else if (different > 0)
+            println(`${name}: ${different} of ${expected.length} samples differ`);
+        else
+            println(`${name}: as expected`);
+    }
+
+    asyncTest(async done => {
+        const second = sampleRate;
+        // What the filter makes of one burst, and of one burst when its frequency is 800 Hz.
+        const once = await render(1, [0], []);
+        const onceLower = await render(1, [0], [[0, 800]]);
+
+        const twice = await render(3, [0, 2], []);
+        compare("the first burst", twice, 0, once);
+        compare("a burst after two seconds of silence", twice, 2 * second, once);
+        const silent = twice.subarray(second, 2 * second).every(sample => sample === 0);
+        println(`the second before it: ${silent ? "silent" : "not silent"}`);
+
+        const changed = await render(3, [0, 2], [[1.5, 800]]);
+        compare("a burst after the frequency changed in the silence", changed, 2 * second, onceLower);
+
+        // NB: A burst that comes before the filter has come to rest is added to what is left in it.
+        const soonAt = 96;
+        const soon = await render(1, [0, soonAt / sampleRate], []);
+        let differs = false;
+        for (let i = 0; i < burstFrames; ++i)
+            differs ||= soon[soonAt + i] !== once[i];
+        println(`a burst while the filter still sounds: ${differs ? "added to what is left" : "as if nothing were left"}`);
+        done();
+    });
+</script>

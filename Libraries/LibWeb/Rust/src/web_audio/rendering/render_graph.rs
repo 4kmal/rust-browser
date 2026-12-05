@@ -347,10 +347,105 @@ mod tests {
         RenderAudioParam,
     };
     use crate::web_audio::rendering::render_nodes::{
-        create_channel_merger_render_node, create_constant_source_render_node, create_destination_render_node,
-        create_gain_render_node,
+        QUANTA_OF_FILTERS_AT_REST, create_biquad_filter_render_node_that_may_rest, create_channel_merger_render_node,
+        create_constant_source_render_node, create_destination_render_node, create_gain_render_node,
     };
     use std::sync::Arc;
+
+    /// A burst into a low-pass filter, a long silence, and a second burst: every quantum that reaches the destination.
+    fn two_bursts_through_a_filter(filter_rests: bool) -> Vec<Vec<f32>> {
+        const QUANTUM_SIZE: usize = 4;
+        const SECOND_BURST_AT_FRAME: u64 = 1600;
+        let param = |value: f32| {
+            let timeline = Arc::new(AudioParamTimeline::new(value));
+            Arc::new(RenderAudioParam::new(
+                timeline,
+                -1e6,
+                1e6,
+                AutomationRate::KRate,
+                QUANTUM_SIZE,
+            ))
+        };
+        let queue = ControlMessageQueue::default();
+        let filter = create_biquad_filter_render_node_that_may_rest(
+            3,
+            QUANTUM_SIZE,
+            param(2200.),
+            param(0.),
+            param(1.),
+            param(0.),
+            filter_rests,
+        );
+        queue.enqueue(ControlMessage::AddNode(AddNode { node: filter }));
+        let destination = create_destination_render_node(2, QUANTUM_SIZE, 1);
+        queue.enqueue(ControlMessage::AddNode(AddNode { node: destination }));
+        for (id, first_frame) in [(1, 0), (4, SECOND_BURST_AT_FRAME)] {
+            let node = create_constant_source_render_node(id, QUANTUM_SIZE, param(0.75));
+            queue.enqueue(ControlMessage::AddNode(AddNode { node }));
+            queue.enqueue(ControlMessage::NodeMessage(NodeMessage::StartSource(StartSource {
+                node_id: id,
+                when: first_frame as f64 / 48000.,
+            })));
+            queue.enqueue(ControlMessage::NodeMessage(NodeMessage::StopSource(StopSource {
+                node_id: id,
+                when: (first_frame + 2) as f64 / 48000.,
+            })));
+        }
+        for (source, destination) in [(1, 3), (4, 3), (3, 2)] {
+            queue.enqueue(ControlMessage::ReplaceConnections(ReplaceConnections {
+                source,
+                node_connections: vec![OutgoingNodeConnection {
+                    destination,
+                    output_index: 0,
+                    input_index: 0,
+                }],
+                param_connections: Vec::new(),
+            }));
+        }
+        let mut graph = RenderGraph::default();
+        graph.set_destination(2);
+        graph.apply_control_messages(queue.drain());
+
+        let mut quanta = Vec::new();
+        let mut context = RenderContext {
+            sample_rate: 48000.,
+            quantum_size: QUANTUM_SIZE,
+            quantum_start_frame: 0,
+        };
+        while context.quantum_start_frame < 2 * SECOND_BURST_AT_FRAME {
+            graph.render_quantum(&context);
+            quanta.push(
+                unsafe { &*graph.destination().unwrap().data().output(0) }
+                    .channel(0)
+                    .to_vec(),
+            );
+            graph.take_ended_nodes();
+            context.quantum_start_frame += QUANTUM_SIZE as u64;
+        }
+        quanta
+    }
+
+    #[test]
+    fn a_filter_at_rest_is_not_worked_out_and_sounds_as_one_that_is() {
+        let quanta_at_rest = || QUANTA_OF_FILTERS_AT_REST.with(|quanta| quanta.get());
+
+        let before = quanta_at_rest();
+        let worked_out = two_bursts_through_a_filter(false);
+        assert_eq!(quanta_at_rest(), before);
+
+        let rested = two_bursts_through_a_filter(true);
+        // The filter needs some 1,000 frames to come to rest after a burst, and has 1,600 after each.
+        let rested_for = quanta_at_rest() - before;
+        assert!((200..=400).contains(&rested_for), "rested for {rested_for} quanta");
+
+        assert_eq!(rested.len(), 800);
+        // NB: A zero with a minus sign is a zero.
+        assert_eq!(rested, worked_out);
+        // Both bursts are heard, the second as the first, and there is silence at the end of each.
+        assert!(rested[0].iter().any(|&sample| sample != 0.));
+        assert_eq!(rested[..400], rested[400..]);
+        assert!(rested[399].iter().all(|&sample| sample == 0.));
+    }
 
     #[test]
     fn control_queue_rendering_and_ended_node_retirement() {

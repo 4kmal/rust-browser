@@ -1704,6 +1704,32 @@ cannot hold a processor with it. Where the service refuses the thread, it gets t
 instead. `LADYBIRD_THREAD_PRIORITIES=off` is the first row. Without `load.py` the two measured alike, with no
 silence either way.
 
+### Filters that have nothing to do
+
+Over 90 seconds the scene got worse. The time that the pump needed for a second of sound, as the mean and the most
+of each ten seconds in turn, and the silence played in all:
+
+| | 0 to 10 s | 10 to 20 | 20 to 30 | 30 to 40 | 40 to 50 | 50 to 60 | 60 to 70 | 70 to 80 | 80 to 90 | Silence | Behind at the end |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Before (`audiograph-90s-run`) | 421, 481 | 525, 580 | 652, 740 | 849, 969 | 967, 996 | 545, 983 | 561, 631 | 494, 564 | 516, 632 | 830 ms | 832 ms |
+| Filters at rest skipped (`audiograph-90s-rest`) | 388, 417 | 417, 507 | 531, 574 | 529, 618 | 575, 655 | 454, 624 | 454, 485 | 422, 454 | 499, 612 | none | 2 ms |
+
+The scene plays eight notes a second, each through a low-pass filter, a gain and a panner of its own, and leaves
+those connected when the note is over, as pages do. The graph works out every node in every block of 128 samples.
+A gain or a panner with silence coming in puts out silence at once, but a filter worked out its four parameters,
+its coefficients and 128 samples each time, on and on: after 50 seconds, 400 such filters cost as much as everything
+that was sounding, until the garbage collector took the nodes away and it began again.
+
+A `BiquadFilterNode` whose input is silent and which has nothing left in it (less than 1e-60 in either of the two
+outputs it remembers, where the smallest sample there is is 1.4e-45) now puts out silence without being worked
+out. What is left of the rise is the gains, the panners, and the adding up of hundreds of silent inputs.
+
+Tests: `Text/input/WebAudio/BiquadFilterNode-after-silence.html` has a filter answer a burst after two seconds of
+silence as one that never had any, also when its frequency changed in the silence, and add a burst that comes at
+once to what is left in it; the test passes with `LADYBIRD_AUDIO_FILTERS_AT_REST=run` as well, which is the point. A
+test in Rust renders two bursts through a filter that rests and one that does not, and has the same samples from
+both, with 200 to 400 blocks not worked out. The 117 page tests for Web Audio pass.
+
 ### The game
 
 The three.js game that this began with was then played for 99 seconds in the build, its output turned down by a

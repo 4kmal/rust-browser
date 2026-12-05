@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>audiograph</title>
+<link rel="stylesheet" href="../bench.css">
+</head>
+<body class="scene">
+<script type="module">
+// Web Audio as a game with synthesised sound uses it, next to a spinning cube: whether the browser renders the graph
+// in real time, and how evenly.
+//
+// The graph: looping noise through band-pass filters (wind, surf), slow oscillators that move gains (swell), noise
+// gated by square oscillators at a few hertz and at a few dozen (insects), a convolver with a generated impulse of
+// 2.8 seconds (room), and short notes of two detuned oscillators each, scheduled 150 ms ahead from a timer every
+// 25 ms (music). Everything ends in one gain and a compressor, and is then turned down until it can hardly be heard:
+// the scene measures the rendering, and is run while people sleep.
+//
+// What the result has (details):
+//   behindMs          how far the context's clock fell behind the wall clock while the scene was measured. A browser
+//                     that renders in real time stays within a few milliseconds. One that cannot keep up plays
+//                     silence in between, and its clock falls behind by the time it could not render.
+//   longestStallMs    the longest time the context's clock stood still
+//   schedulerLateMs   how late the 25 ms timer fired: median, 99% and longest
+//   offline           the same graph rendered by an OfflineAudioContext: wallMs for audioMs of sound, and their
+//                     ratio. Above 1, the graph costs more than real time on one thread.
+//   sampleRate, baseLatency, outputLatency, state
+//
+// Parameters: wave=sine|triangle|square|sawtooth (the slow and the gating oscillators; square by default),
+// voice=sawtooth (the notes), noise=7, lfos=10, gates=4, notes=8 (a second), ir=2.8 (seconds of impulse, 0 for no
+// convolver), offline=1 (seconds to render offline, 0 to skip), volume=0.002 (what reaches the loudspeakers).
+//
+// A browser may hold the context back until the page is clicked. The scene resumes it on any click, and says in
+// details.state whether it ran.
+
+import { THREE, createRenderer, numberParam, stringParam, run } from '../harness.js';
+
+const wave = stringParam('wave', 'square');
+const voiceWave = stringParam('voice', 'sawtooth');
+const noiseCount = numberParam('noise', 7);
+const lfoCount = numberParam('lfos', 10);
+const gateCount = numberParam('gates', 4);
+const notesPerSecond = numberParam('notes', 8);
+const impulseSeconds = numberParam('ir', 2.8);
+const offlineSeconds = numberParam('offline', 1);
+const volume = numberParam('volume', 0.002);
+
+// A small generator of its own, so that every run builds the same graph.
+function random(seed) {
+    let state = seed >>> 0;
+    return () => {
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        return state / 4294967296;
+    };
+}
+
+function noiseBuffer(context, seconds, next) {
+    const buffer = context.createBuffer(1, Math.floor(context.sampleRate * seconds), context.sampleRate);
+    const samples = buffer.getChannelData(0);
+    for (let i = 0; i < samples.length; ++i)
+        samples[i] = next() * 2 - 1;
+    return buffer;
+}
+
+function impulse(context, seconds, next) {
+    const length = Math.floor(context.sampleRate * seconds);
+    const buffer = context.createBuffer(2, length, context.sampleRate);
+    for (let channel = 0; channel < 2; ++channel) {
+        const samples = buffer.getChannelData(channel);
+        for (let i = 0; i < length; ++i)
+            samples[i] = (next() * 2 - 1) * Math.pow(1 - i / length, 2.4);
+    }
+    return buffer;
+}
+
+// Builds the graph in a context, realtime or offline, and returns what schedules its notes.
+function build(context) {
+    const next = random(20261206);
+    const master = context.createGain();
+    master.gain.value = 0.35;
+    const compressor = context.createDynamicsCompressor();
+    const output = context.createGain();
+    output.gain.value = volume;
+    master.connect(compressor).connect(output).connect(context.destination);
+
+    let room = master;
+    if (impulseSeconds > 0) {
+        const convolver = context.createConvolver();
+        convolver.buffer = impulse(context, impulseSeconds, next);
+        const wet = context.createGain();
+        wet.gain.value = 0.25;
+        convolver.connect(wet).connect(master);
+        room = convolver;
+    }
+
+    const noise = noiseBuffer(context, 2, next);
+    const layers = [];
+    for (let i = 0; i < noiseCount; ++i) {
+        const source = context.createBufferSource();
+        source.buffer = noise;
+        source.loop = true;
+        const filter = context.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.value = 200 + 900 * i;
+        filter.Q.value = 0.8 + i;
+        const gain = context.createGain();
+        gain.gain.value = 0.12;
+        const panner = context.createStereoPanner();
+        panner.pan.value = (i / Math.max(1, noiseCount - 1)) * 1.6 - 0.8;
+        source.connect(filter).connect(gain).connect(panner).connect(master);
+        if (i % 3 === 0)
+            panner.connect(room);
+        source.start(0, next());
+        layers.push({ filter, gain });
+    }
+
+    // Swell: slow oscillators that move the gains of the noise layers.
+    for (let i = 0; i < lfoCount && layers.length > 0; ++i) {
+        const oscillator = context.createOscillator();
+        oscillator.type = wave;
+        oscillator.frequency.value = 0.07 + 0.11 * i;
+        const depth = context.createGain();
+        depth.gain.value = 0.05;
+        oscillator.connect(depth).connect(layers[i % layers.length].gain.gain);
+        oscillator.start();
+    }
+
+    // Insects: a noise layer gated by one oscillator at a few dozen hertz and another at a few.
+    for (let i = 0; i < gateCount && layers.length > 0; ++i) {
+        const fast = i % 2 === 0;
+        const oscillator = context.createOscillator();
+        oscillator.type = wave;
+        oscillator.frequency.value = fast ? 37 + 9 * i : 1.9 + 0.5 * i;
+        const depth = context.createGain();
+        depth.gain.value = 0.06;
+        oscillator.connect(depth).connect(layers[(i + 1) % layers.length].gain.gain);
+        oscillator.start();
+    }
+
+    const scale = [146.83, 164.81, 196.0, 220.0, 246.94, 293.66, 329.63, 392.0];
+    let noteIndex = 0;
+    function note(at) {
+        const frequency = scale[noteIndex++ % scale.length];
+        const filter = context.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.value = 2200;
+        const envelope = context.createGain();
+        envelope.gain.setValueAtTime(0, at);
+        envelope.gain.linearRampToValueAtTime(0.16, at + 0.03);
+        envelope.gain.setTargetAtTime(0, at + 0.12, 0.08);
+        const panner = context.createStereoPanner();
+        panner.pan.value = (noteIndex % 5) / 2.5 - 0.8;
+        filter.connect(envelope).connect(panner).connect(master);
+        panner.connect(room);
+        for (const detune of [-4, 5]) {
+            const oscillator = context.createOscillator();
+            oscillator.type = voiceWave;
+            oscillator.frequency.value = frequency;
+            oscillator.detune.value = detune;
+            oscillator.connect(filter);
+            oscillator.start(at);
+            oscillator.stop(at + 0.6);
+            oscillator.onended = () => oscillator.disconnect();
+        }
+    }
+
+    // The weather changes: every layer's gain and filter are sent somewhere new, as a game does a few times a second.
+    function drift(at) {
+        for (const [i, layer] of layers.entries()) {
+            layer.gain.gain.setTargetAtTime(0.08 + 0.08 * next(), at, 0.3);
+            layer.filter.frequency.setTargetAtTime(200 + 900 * i * (0.8 + 0.4 * next()), at, 0.3);
+        }
+    }
+
+    return { note, drift };
+}
+
+const details = { wave, voice: voiceWave };
+
+// The cost of the graph by itself, away from timers and the sound device.
+if (offlineSeconds > 0) {
+    try {
+        const sampleRate = 44100;
+        const offline = new OfflineAudioContext(2, Math.floor(sampleRate * offlineSeconds), sampleRate);
+        const { note, drift } = build(offline);
+        for (let at = 0; at < offlineSeconds; at += 1 / Math.max(1, notesPerSecond))
+            note(at);
+        for (let at = 0; at < offlineSeconds; at += 0.25)
+            drift(at);
+        const before = performance.now();
+        await offline.startRendering();
+        const wallMs = performance.now() - before;
+        details.offline = { audioMs: offlineSeconds * 1000, wallMs: Math.round(wallMs), ratio: Math.round(wallMs / offlineSeconds) / 1000 };
+    } catch (error) {
+        details.offline = { error: String(error) };
+    }
+}
+
+const context = new AudioContext({ latencyHint: 'interactive' });
+addEventListener('pointerdown', () => context.resume());
+context.resume();
+const { note, drift } = build(context);
+
+// The scheduler of a game: a timer every 25 ms that schedules what falls into the next 150 ms.
+const lateness = [];
+let nextNoteAt = context.currentTime + 0.1;
+let nextDriftAt = context.currentTime + 0.25;
+let lastTick = performance.now();
+setInterval(() => {
+    const now = performance.now();
+    lateness.push(now - lastTick - 25);
+    lastTick = now;
+    const horizon = context.currentTime + 0.15;
+    while (notesPerSecond > 0 && nextNoteAt < horizon) {
+        note(Math.max(nextNoteAt, context.currentTime));
+        nextNoteAt += 1 / notesPerSecond;
+    }
+    while (nextDriftAt < horizon) {
+        drift(Math.max(nextDriftAt, context.currentTime));
+        nextDriftAt += 0.25;
+    }
+}, 25);
+
+const renderer = createRenderer();
+const size = renderer.getSize(new THREE.Vector2());
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x101418);
+const camera = new THREE.PerspectiveCamera(50, size.x / size.y, 0.1, 50);
+camera.position.set(0, 0, 4);
+const cube = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.4, 1.4), new THREE.MeshNormalMaterial());
+scene.add(cube);
+
+const warmupSeconds = numberParam('warmup', 3);
+let measuredFrom = null;
+let previous = null;
+let longestStallMs = 0;
+let stoodStillSince = null;
+
+function percentile(sorted, fraction) {
+    return sorted.length === 0 ? 0 : sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * fraction))];
+}
+
+function measure(seconds) {
+    const wall = performance.now();
+    const audio = context.currentTime * 1000;
+    if (seconds < warmupSeconds)
+        return;
+    if (measuredFrom === null) {
+        measuredFrom = { wall, audio };
+        lateness.length = 0;
+    }
+    if (previous !== null && audio === previous.audio) {
+        stoodStillSince ??= previous.wall;
+        longestStallMs = Math.max(longestStallMs, wall - stoodStillSince);
+    } else {
+        stoodStillSince = null;
+    }
+    previous = { wall, audio };
+
+    const sorted = lateness.slice().sort((a, b) => a - b);
+    details.behindMs = Math.round((wall - measuredFrom.wall) - (audio - measuredFrom.audio));
+    details.longestStallMs = Math.round(longestStallMs);
+    details.schedulerLateMs = { median: Math.round(percentile(sorted, 0.5)), p99: Math.round(percentile(sorted, 0.99)), longest: Math.round(sorted.at(-1) ?? 0) };
+    details.sampleRate = context.sampleRate;
+    details.baseLatency = context.baseLatency;
+    details.outputLatency = context.outputLatency;
+    details.state = context.state;
+}
+
+run({
+    name: 'audiograph',
+    renderer,
+    details,
+    frame(seconds) {
+        cube.rotation.x = seconds * 0.9;
+        cube.rotation.y = seconds * 1.3;
+        renderer.render(scene, camera);
+        measure(seconds);
+    },
+});
+</script>
+</body>
+</html>

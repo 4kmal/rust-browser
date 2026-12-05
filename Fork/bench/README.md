@@ -164,6 +164,13 @@ the suite; run it for each browser, then compare:
 python Fork\bench\capabilities.py capabilities-ladybird capabilities-chrome
 ```
 
+To see what one extension is worth to a scene, hide it from pages with `LADYBIRD_WEBGL_HIDDEN_EXTENSIONS` (names
+separated by commas) and measure the scene both ways:
+
+```powershell
+.\Fork\bench\run-suite.ps1 -Label batched-without-multi-draw -Scenes batched -Environment 'LADYBIRD_WEBGL_HIDDEN_EXTENSIONS=WEBGL_multi_draw'
+```
+
 ## Checking that a canvas without alpha is opaque
 
 A page that creates its WebGL canvas with `alpha: false` may write anything into the alpha channel: nothing is kept
@@ -180,12 +187,24 @@ buffer without alpha, and `details.bands` has the pixels read. On the screen the
 where the buffer has alpha, the middle one is nearly white and the right one pale. `-Loads 'alpha=1'` asks for a
 drawing buffer with alpha, where the bands are meant to differ.
 
-To see what one extension is worth to a scene, hide it from pages with `LADYBIRD_WEBGL_HIDDEN_EXTENSIONS` (names
-separated by commas) and measure the scene both ways:
+## Checking that Web Audio keeps up
+
+A game with synthesised sound runs a graph of a few dozen nodes all the time. `scenes/audiograph.html` builds one of
+its own: looping noise through band-pass filters, slow oscillators that move gains, noise gated by oscillators at a
+few hertz, a convolver with 2.8 seconds of impulse, and short notes that a timer schedules every 25 ms, next to a
+spinning cube. It first renders one second of the graph in an `OfflineAudioContext`, then plays it. It is not part of
+the suite, and it needs the browser to let a page play sound that nobody clicked for:
 
 ```powershell
-.\Fork\bench\run-suite.ps1 -Label batched-without-multi-draw -Scenes batched -Environment 'LADYBIRD_WEBGL_HIDDEN_EXTENSIONS=WEBGL_multi_draw'
+.\Fork\bench\run-suite.ps1 -Label audiograph -Scenes audiograph -Runs 1 -Seconds 8 -Warmup 2 -Monitor DISPLAY1 -BrowserArgs '--enable-autoplay'
 ```
+
+In the result, `details.offline.ratio` is the time that one second of the graph took to render, in seconds: above 1,
+no thread can play it. `details.behindMs` is how far the context's clock fell behind the wall clock while the scene
+was measured. A context that renders in time stays within a few milliseconds; one that does not plays silence in
+between, and its clock falls behind by what it could not render. `details.longestStallMs` is the longest time the
+clock stood still. `-Loads 'wave=sine', 'voice=sine'` takes the cost of the other wave shapes out of the graph, and
+`ir=0` the convolver. What reaches the loudspeakers is turned down until it can hardly be heard (`volume=0.002`).
 
 ## Looking at stalls
 

@@ -311,7 +311,7 @@ finally {
     if (-not $KeepRoot -and $completed -and $failures.Count -eq 0) {
         Start-Sleep -Seconds 1
         Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue
-        Get-ChildItem $env:TEMP -Directory -Filter 'Oxide-profile-*' -ErrorAction SilentlyContinue | Where-Object { $runtimeFoldersBefore -notcontains $_.FullName } |
+        Get-ChildItem $env:TEMP -Directory -Filter 'Oxide-profile-*' -ErrorAction SilentlyContinue | Where-Object { $runtimeFoldersBefore -notcontains $_.FullName -and -not (Get-ChildItem -Force $_.FullName | Where-Object Name -ne 'startup.lock') } |
             Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     } else {
         Write-Host "the install is kept at $root"

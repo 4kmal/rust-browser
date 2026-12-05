@@ -127,6 +127,9 @@ $packed = Invoke-Tool $packArguments
 Write-Host ("   {0} files, {1:N0} MB" -f $packed.files, ($packed.size / 1MB))
 
 Step 'Starting the packed copy on its own'
+# NB: On Windows the browser keeps a profile's sockets in %TEMP%\Oxide-profile-<hash>. The smoke run's goes once it is
+#     done; a folder that still has files besides startup.lock belongs to a browser that runs.
+$runtimeFoldersBefore = @(Get-ChildItem $env:TEMP -Directory -Filter 'Oxide-profile-*' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
 $smoke = Join-Path $work 'smoke'
 New-Item -ItemType Directory $smoke | Out-Null
 Invoke-Native 'Unpacking the package' { tar.exe -xf $package -C $smoke }
@@ -172,5 +175,8 @@ if (-not $SkipR2 -and (Test-Path $cloudConfig)) {
 
 # The feed has the package now; the log, the notes and the test results stay with this ship.
 Remove-Item -Recurse -Force $smoke, (Join-Path $work 'smoke-profile'), $package -ErrorAction SilentlyContinue
+Get-ChildItem $env:TEMP -Directory -Filter 'Oxide-profile-*' -ErrorAction SilentlyContinue |
+    Where-Object { $runtimeFoldersBefore -notcontains $_.FullName -and -not (Get-ChildItem -Force $_.FullName | Where-Object Name -ne 'startup.lock') } |
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 $state = if ($dirty) { ', with uncommitted changes' } else { '' }
 Write-Host ("Shipped {0} ({1} on {2}{3}) to {4} in {5:N1} min." -f $release.id, $commit.Substring(0, 7), $branch, $state, $where, ((Get-Date) - $started).TotalMinutes) -ForegroundColor Green

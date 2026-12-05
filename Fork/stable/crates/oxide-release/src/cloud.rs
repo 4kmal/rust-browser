@@ -165,12 +165,16 @@ fn tokens_file() -> Result<PathBuf> {
 /// kept in `%USERPROFILE%\.oxide\publish\feed-tokens.txt`, as the Worker's secrets cannot be read back. A token itself
 /// is never stored on this side: it is printed once, or, with `store_locally`, put straight into this PC's install
 /// (`stable\cloud-feed.json`, encrypted with DPAPI) with the feed's address, before the Worker learns of it.
+///
+/// The operations dashboard (Fork/ops) checks installs' check-ins against the same list, so when its configuration
+/// exists (`%USERPROFILE%\.oxide\publish\ops-wrangler.toml`) its Worker gets the list too.
 pub fn feed_token(
     layout: &Layout,
     label: &str,
     revoke: bool,
     store_locally: bool,
     feed_url: Option<&str>,
+    checkin_url: Option<&str>,
     config: &Path,
 ) -> Result<()> {
     if label.is_empty()
@@ -209,7 +213,7 @@ pub fn feed_token(
     }
     // Kept before the Worker learns of it, so that a token the Worker accepts is never lost.
     match (&token, store_locally) {
-        (Some(token), true) => oxide_core::cloud::save(layout, feed_url.expect("checked above"), token)?,
+        (Some(token), true) => oxide_core::cloud::save(layout, feed_url.expect("checked above"), token, checkin_url)?,
         (None, true) => oxide_core::cloud::remove(layout)?,
         _ => {}
     }
@@ -221,6 +225,11 @@ pub fn feed_token(
     let config_text = config.to_string_lossy();
     wrangler(&["secret", "put", "FEED_TOKENS", "--config", &config_text], Some(&list))?;
     files::write_atomic(&path, format!("{}\n", list.replace(',', "\n")).as_bytes())?;
+    let ops_config = path.with_file_name("ops-wrangler.toml");
+    if ops_config.exists() {
+        let ops_text = ops_config.to_string_lossy();
+        wrangler(&["secret", "put", "FEED_TOKENS", "--config", &ops_text], Some(&list))?;
+    }
 
     let stored = oxide_core::cloud::settings_file(layout).display().to_string();
     match (token, store_locally) {

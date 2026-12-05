@@ -109,6 +109,29 @@ impl Client {
         &self,
         url: &str,
         headers: &[(&str, &str)],
+        sink: impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> Result<Response> {
+        self.send("GET", url, headers, None, sink)
+    }
+
+    /// Sends a POST request with `body`, and reads (and drops) at most 64 KB of the answer.
+    pub fn post(&self, url: &str, headers: &[(&str, &str)], body: &[u8]) -> Result<Response> {
+        let mut size = 0usize;
+        self.send("POST", url, headers, Some(body), |block| {
+            size += block.len();
+            if size > 64 << 10 {
+                return Err(io::Error::other("the answer is larger than 64 KB"));
+            }
+            Ok(())
+        })
+    }
+
+    fn send(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: Option<&[u8]>,
         mut sink: impl FnMut(&[u8]) -> io::Result<()>,
     ) -> Result<Response> {
         let target = parse_url(url)?;
@@ -130,7 +153,7 @@ impl Client {
         let request = Handle(unsafe {
             WinHttpOpenRequest(
                 connection.0,
-                &windows::core::HSTRING::from("GET"),
+                &windows::core::HSTRING::from(method),
                 PCWSTR(path.as_ptr()),
                 PCWSTR::null(),
                 PCWSTR::null(),
@@ -149,8 +172,12 @@ impl Client {
             let text: Vec<u16> = text.encode_utf16().collect();
             unsafe { WinHttpAddRequestHeaders(request.0, &text, WINHTTP_ADDREQ_FLAG_ADD) }.context("adding headers")?;
         }
+        let (optional, length) = match body {
+            Some(body) => (Some(body.as_ptr().cast()), body.len() as u32),
+            None => (None, 0),
+        };
         unsafe {
-            WinHttpSendRequest(request.0, None, None, 0, 0, 0).context(format!("requesting {url}"))?;
+            WinHttpSendRequest(request.0, None, optional, length, length, 0).context(format!("requesting {url}"))?;
             WinHttpReceiveResponse(request.0, std::ptr::null_mut()).context(format!("waiting for {url}"))?;
         }
 

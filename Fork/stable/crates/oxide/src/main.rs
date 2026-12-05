@@ -10,6 +10,8 @@ mod app;
 #[cfg(windows)]
 mod browser;
 #[cfg(windows)]
+mod checkin;
+#[cfg(windows)]
 mod cloud;
 #[cfg(windows)]
 mod cmdline;

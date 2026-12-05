@@ -3,6 +3,7 @@
 //! fifteen minutes. Either way, a release is offered once it is installed whole and checked: its signature against the
 //! keys compiled into this program, its package against the signed size and SHA-256.
 
+use crate::checkin::Checkin;
 use crate::cloud::CloudFeed;
 use crate::instance::Event;
 use crate::log::{info, warning};
@@ -47,6 +48,15 @@ pub fn run(shared: Arc<Shared>, check_now: Event) {
     }
     shared.update(|status| status.cloud_feed = cloud.is_some());
 
+    let mut checkin = Checkin::configured(
+        &shared.layout,
+        if fast {
+            Duration::from_secs(1)
+        } else {
+            Duration::from_secs(60)
+        },
+    );
+
     let mut updater = Updater {
         feed: LocalFeed::new(shared.layout.feed()),
         shared,
@@ -85,7 +95,9 @@ pub fn run(shared: Arc<Shared>, check_now: Event) {
             updater.consider(latest, Source::Local);
         }
 
+        let mut cloud_checked = false;
         if updater.cloud.is_some() && (asked || Instant::now() >= next_cloud_check) {
+            cloud_checked = true;
             let latest = updater
                 .cloud
                 .as_mut()
@@ -101,6 +113,10 @@ pub fn run(shared: Arc<Shared>, check_now: Event) {
                 Duration::ZERO
             };
             next_cloud_check = Instant::now() + if failed { cloud_backoff } else { cloud_interval };
+        }
+
+        if let Some(checkin) = checkin.as_mut() {
+            checkin.note(&updater.shared.status(), cloud_checked);
         }
     }
 }

@@ -583,24 +583,29 @@ fn keeps_its_launcher_when_the_new_one_cannot_start() {
 }
 
 /// A cloud feed on this PC, as the Worker serves one: files of a feed folder, to requests with the token only, with
-/// ETags and ranges. It can cut its first answer for a package short, to make the launcher resume.
+/// ETags and ranges. It can cut its first answer for a package short, to make the launcher resume. It also takes
+/// check-ins (`POST /ingest/checkin`), as the operations dashboard does, and keeps them.
 struct FeedServer {
     port: u16,
     requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    checkins: std::sync::Arc<std::sync::Mutex<Vec<(bool, String)>>>,
 }
 
 impl FeedServer {
     fn start(folder: PathBuf, token: &'static str, cut_first_package_at: Option<usize>) -> Self {
-        use std::io::{BufRead, BufReader};
+        use std::io::{BufRead, BufReader, Read};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let checkins = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let log = requests.clone();
+        let checkin_log = checkins.clone();
         let cut = std::sync::Arc::new(std::sync::Mutex::new(cut_first_package_at));
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let folder = folder.clone();
                 let log = log.clone();
+                let checkin_log = checkin_log.clone();
                 let cut = cut.clone();
                 std::thread::spawn(move || {
                     let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -638,6 +643,18 @@ impl FeedServer {
                             );
                             let _ = stream.write_all(body);
                         };
+                    if lines.first().is_some_and(|line| line.starts_with("POST ")) && path == "/ingest/checkin" {
+                        let length: usize = header("Content-Length")
+                            .and_then(|value| value.parse().ok())
+                            .unwrap_or(0);
+                        let mut body = vec![0u8; length];
+                        let _ = reader.read_exact(&mut body);
+                        checkin_log
+                            .lock()
+                            .unwrap()
+                            .push((authorized, String::from_utf8_lossy(&body).into_owned()));
+                        return respond(&mut stream, "204 No Content", "", b"", 0);
+                    }
                     if !authorized {
                         return respond(&mut stream, "401 Unauthorized", "", b"", 0);
                     }
@@ -683,7 +700,11 @@ impl FeedServer {
                 });
             }
         });
-        Self { port, requests }
+        Self {
+            port,
+            requests,
+            checkins,
+        }
     }
 
     fn url(&self) -> String {
@@ -692,6 +713,10 @@ impl FeedServer {
 
     fn requests(&self) -> Vec<String> {
         self.requests.lock().unwrap().clone()
+    }
+
+    fn checkins(&self) -> Vec<(bool, String)> {
+        self.checkins.lock().unwrap().clone()
     }
 }
 
@@ -706,13 +731,26 @@ fn installs_an_update_from_the_cloud_feed() {
     let cloud = LocalFeed::new(install.folder.join("cloud"));
     let b = install.publish_into(&cloud, json!({ "runs": [{ "aliveMs": 100 }] }), None);
     let server = FeedServer::start(cloud.folder().to_path_buf(), TOKEN, Some(1000));
-    oxide_core::cloud::save(&install.layout, &server.url(), TOKEN).unwrap();
+    let checkin_url = format!("{}/ingest/checkin", server.url());
+    oxide_core::cloud::save(&install.layout, &server.url(), TOKEN, Some(&checkin_url)).unwrap();
 
     let child = install.command(&[]).spawn().unwrap();
     assert_eq!(install.finish(child, Duration::from_secs(60)), 0, "{}", install.log());
     assert_eq!(install.runs(&b).len(), 1, "{}", install.log());
     assert_eq!(install.current(), b);
     assert_eq!(install.status()["cloudFeed"], true);
+
+    // It checked in, with its token, saying which release it ran and what it found.
+    let checkins = server.checkins();
+    assert!(!checkins.is_empty(), "{}", install.log());
+    assert!(checkins.iter().all(|(authorized, _)| *authorized), "{checkins:?}");
+    let first: serde_json::Value = serde_json::from_str(&checkins[0].1).unwrap();
+    assert_eq!(first["current"]["id"], a.as_str(), "{checkins:?}");
+    assert!(first["launcherVersion"].is_string());
+    assert!(
+        ["idle", "staging", "ready", "error"].contains(&first["state"].as_str().unwrap()),
+        "{checkins:?}"
+    );
 
     let requests = server.requests();
     let package = format!("/releases/{b}/oxide.zip");

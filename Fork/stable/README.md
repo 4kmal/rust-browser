@@ -169,6 +169,19 @@ Worker itself never writes. Uploads follow the local feed's order (a release's f
 `latest.json`), and releases the local feed has pruned are deleted from the bucket too. A release from the cloud is
 checked exactly as one from the local feed, so even a feed that was tampered with cannot install anything unsigned.
 
+## Oxide Operations
+
+The dashboard in `Fork/ops` ([its README](../ops/README.md)) shows what this loop does. Two pieces of it live here:
+
+- **Check-ins.** An install whose `stable\cloud-feed.json` has a `checkinUrl` tells the dashboard which release it runs,
+  an update waiting, its state and its launcher's version: after each check of the cloud feed and whenever its state
+  changes, at most once a minute, on a thread of its own, with its feed token. A failed check-in is logged and nothing
+  more. `oxide-release checkin-url --set <address>/ingest/checkin` sets the address for an install that has a token;
+  `feed-token --checkin-url` stores it with a new one, and `feed-token` sets the token list on the dashboard's Worker
+  too, when `%USERPROFILE%\.oxide\publish\ops-wrangler.toml` exists.
+- **Ship reports.** `ship.ps1` reports each step to the dashboard, through `Fork/ops/report.ps1`, once
+  `Fork/ops/setup.ps1` has stored the dashboard's address and an ingest token. Reporting never fails a ship.
+
 ## Install
 
 On the publishing PC, after a first ship, with Oxide closed:

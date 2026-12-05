@@ -17,12 +17,13 @@ struct Options {
     switches: HashSet<String>,
 }
 
-const SWITCHES: [&str; 5] = [
+const SWITCHES: [&str; 6] = [
     "--dirty",
     "--no-shortcuts",
     "--no-launch",
     "--revoke",
     "--store-locally",
+    "--clear",
 ];
 
 impl Options {
@@ -130,10 +131,28 @@ pub fn run(arguments: &[String]) -> Result<()> {
             options.switch("--revoke"),
             options.switch("--store-locally"),
             options.value("--feed-url"),
+            options.value("--checkin-url"),
             &options.path("--wrangler-config")?,
         ),
+        "checkin-url" => checkin_url(&options),
         other => fail!("unknown command {other:?}"),
     }
+}
+
+/// Sets (`--set URL`) or clears (`--clear`) where this install checks in at the operations dashboard (Fork/ops).
+fn checkin_url(options: &Options) -> Result<()> {
+    let layout = options.layout()?;
+    let url = match (options.value("--set"), options.switch("--clear")) {
+        (Some(url), false) => Some(url),
+        (None, true) => None,
+        _ => fail!("checkin-url needs either --set URL or --clear"),
+    };
+    oxide_core::cloud::set_checkin_url(&layout, url)?;
+    println!(
+        "{}",
+        json!({ "checkinUrl": url, "settings": oxide_core::cloud::settings_file(&layout).display().to_string() })
+    );
+    Ok(())
 }
 
 const KEY_FILE_NAME: &str = "ed25519.key.dpapi";

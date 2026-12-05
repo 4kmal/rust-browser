@@ -38,7 +38,17 @@ $work = Join-Path $repo "Build\stable-ship\$(Get-Date -Format 'yyyyMMdd-HHmmss')
 New-Item -ItemType Directory -Force $work | Out-Null
 $started = Get-Date
 
-function Step([string] $what) { Write-Host "== $what" }
+# Each step is also reported to Oxide Operations, when that is set up (Fork/ops/report.ps1); a failure ends the report.
+. (Join-Path $repo 'Fork\ops\report.ps1')
+trap {
+    Complete-OxideShipReport -Conclusion 'failure' -Message "$($_.Exception.Message)"
+    break
+}
+
+function Step([string] $what) {
+    Write-Host "== $what"
+    Write-OxideShipStep ($what -replace ' \(\d+ jobs\)$', '')
+}
 
 # Native tools report progress on the error stream; they are judged by their exit code.
 function Invoke-Native([string] $what, [scriptblock] $command) {
@@ -87,6 +97,7 @@ if (-not $Notes) {
     if ($dirty) { $Notes = @('With changes that were not committed') + $Notes }
 }
 [IO.File]::WriteAllLines($notesFile, [string[]]($Notes | Select-Object -First 50), (New-Object Text.UTF8Encoding $false))
+Start-OxideShipReport -Commit $commit -Branch $branch -Dirty $dirty -Notes $Notes
 
 # 4. Build the browser and the launcher.
 if (-not $SkipBuild) {
@@ -178,5 +189,6 @@ Remove-Item -Recurse -Force $smoke, (Join-Path $work 'smoke-profile'), $package 
 Get-ChildItem $env:TEMP -Directory -Filter 'Oxide-profile-*' -ErrorAction SilentlyContinue |
     Where-Object { $runtimeFoldersBefore -notcontains $_.FullName -and -not (Get-ChildItem -Force $_.FullName | Where-Object Name -ne 'startup.lock') } |
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+Complete-OxideShipReport -Conclusion 'success' -ReleaseId $release.id -Where ($where -replace ' \([^)]*\)', '')
 $state = if ($dirty) { ', with uncommitted changes' } else { '' }
 Write-Host ("Shipped {0} ({1} on {2}{3}) to {4} in {5:N1} min." -f $release.id, $commit.Substring(0, 7), $branch, $state, $where, ((Get-Date) - $started).TotalMinutes) -ForegroundColor Green

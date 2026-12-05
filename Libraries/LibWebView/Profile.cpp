@@ -110,11 +110,21 @@ ErrorOr<Profile> Profile::create(ProfileSelection const& selection, ProfileRoots
         TRY(Core::Directory::create(root, Core::Directory::CreateDirectories::Yes, 0700));
         root = LexicalPath { TRY(FileSystem::real_path(root.string())) };
         auto canonical_root = root.string();
+#if defined(AK_OS_WINDOWS)
+        // NB: On Windows, the profile's socket and lock files go in the platform's runtime directory (%TEMP%), as a named
+        //     profile's do, in a folder named after the profile's path. AF_UNIX sockets do not work in every folder: a
+        //     process of an MSIX-packaged app can neither connect to nor remove one in %LOCALAPPDATA%, and a socket's
+        //     path has to fit in sockaddr_un, which a deep profile path does not.
+        auto runtime_name = ByteString::formatted("{}-profile-{}", BROWSER_DATA_DIRECTORY_NAME ""sv, routing_identifier(canonical_root.to_lowercase()).substring(0, 16));
+        auto runtime = LexicalPath::join(roots.runtime, runtime_name).string();
+#else
+        auto runtime = root.append("runtime"sv).string();
+#endif
         ProfilePaths paths {
             .config = root.append("config"sv).string(),
             .data = root.append("data"sv).string(),
             .cache = root.append("cache"sv).string(),
-            .runtime = root.append("runtime"sv).string(),
+            .runtime = move(runtime),
             .identity = canonical_root,
         };
         TRY(create_profile_directories(paths));

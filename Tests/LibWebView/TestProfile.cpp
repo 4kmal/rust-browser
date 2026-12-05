@@ -45,6 +45,12 @@ static WebView::ProfileRoots roots()
     };
 }
 
+// NB: A build may name its data directory something other than Ladybird (LADYBIRD_DATA_DIRECTORY_NAME).
+static ByteString profiles_path(StringView identifier)
+{
+    return LexicalPath::join(BROWSER_DATA_DIRECTORY_NAME ""sv, "Profiles"sv, identifier).string();
+}
+
 static void remove_test_root()
 {
     if (FileSystem::exists(test_root()))
@@ -81,13 +87,13 @@ TEST_CASE(named_and_default_layouts)
 
     auto named = MUST(WebView::Profile::create({ .name = "work" }, profile_roots));
     EXPECT_EQ(named.identifier(), "work"sv);
-    EXPECT_EQ(named.paths().config, LexicalPath::join(profile_roots.config, "Ladybird/Profiles/work"sv).string());
-    EXPECT_EQ(named.paths().data, LexicalPath::join(profile_roots.data, "Ladybird/Profiles/work"sv).string());
-    EXPECT_EQ(named.paths().cache, LexicalPath::join(profile_roots.cache, "Ladybird/Profiles/work"sv).string());
-    EXPECT_EQ(named.paths().runtime, LexicalPath::join(profile_roots.runtime, "Ladybird/Profiles/work"sv).string());
+    EXPECT_EQ(named.paths().config, LexicalPath::join(profile_roots.config, profiles_path("work"sv)).string());
+    EXPECT_EQ(named.paths().data, LexicalPath::join(profile_roots.data, profiles_path("work"sv)).string());
+    EXPECT_EQ(named.paths().cache, LexicalPath::join(profile_roots.cache, profiles_path("work"sv)).string());
+    EXPECT_EQ(named.paths().runtime, LexicalPath::join(profile_roots.runtime, profiles_path("work"sv)).string());
 
     auto default_profile = MUST(WebView::Profile::create({}, profile_roots));
-    auto default_profile_path = LexicalPath::join("Ladybird/Profiles"sv, WebView::DEFAULT_PROFILE_NAME).string();
+    auto default_profile_path = profiles_path(WebView::DEFAULT_PROFILE_NAME);
     EXPECT_EQ(default_profile.identifier(), WebView::DEFAULT_PROFILE_NAME);
     EXPECT_EQ(default_profile.paths().config, LexicalPath::join(profile_roots.config, default_profile_path).string());
     EXPECT_EQ(default_profile.paths().data, LexicalPath::join(profile_roots.data, default_profile_path).string());
@@ -113,10 +119,29 @@ TEST_CASE(custom_layout)
     EXPECT_EQ(profile.paths().config, LexicalPath::join(canonical_root, "config"sv).string());
     EXPECT_EQ(profile.paths().data, LexicalPath::join(canonical_root, "data"sv).string());
     EXPECT_EQ(profile.paths().cache, LexicalPath::join(canonical_root, "cache"sv).string());
+#if defined(AK_OS_WINDOWS)
+    // NB: On Windows, the sockets go in the runtime root, apart from the profile (see Profile::create).
+    EXPECT(profile.paths().runtime.starts_with(roots().runtime));
+    EXPECT(FileSystem::is_directory(profile.paths().runtime));
+#else
     EXPECT_EQ(profile.paths().runtime, LexicalPath::join(canonical_root, "runtime"sv).string());
+#endif
     EXPECT_EQ(profile.paths().identity, canonical_root);
     remove_test_root();
 }
+
+#if defined(AK_OS_WINDOWS)
+TEST_CASE(custom_layouts_have_runtime_folders_of_their_own)
+{
+    remove_test_root();
+    auto first = MUST(WebView::Profile::create({ .path = LexicalPath::join(test_root(), "first"sv).string() }, roots()));
+    auto first_again = MUST(WebView::Profile::create({ .path = LexicalPath::join(test_root(), "FIRST"sv).string() }, roots()));
+    auto second = MUST(WebView::Profile::create({ .path = LexicalPath::join(test_root(), "second"sv).string() }, roots()));
+    EXPECT_EQ(first.paths().runtime, first_again.paths().runtime);
+    EXPECT_NE(first.paths().runtime, second.paths().runtime);
+    remove_test_root();
+}
+#endif
 
 TEST_CASE(legacy_layout)
 {

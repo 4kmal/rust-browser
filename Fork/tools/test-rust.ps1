@@ -57,6 +57,11 @@ if ($command.Contains('%')) { throw 'The command has a percent sign, which a bat
 $batchFile = Join-Path ([IO.Path]::GetTempPath()) "ladybird-test-rust-$Crate.cmd"
 Set-Content -Path $batchFile -Value @('@echo off', $command) -Encoding Ascii
 
+# A crate may name a library of the browser for the linker (libweb_rust names lagom-gc.lib). The linker finds it in the
+# build's lib folder, and the test program loads its DLL from the build's bin folder.
+$env:LIB = (Join-Path $buildDir 'lib') + ';' + $env:LIB
+$env:PATH = (Join-Path $buildDir 'bin') + ';' + $env:PATH
+
 $env:CARGO_BUILD_JOBS = "$Jobs"
 # Cargo reports its progress on the error stream, which must not stop this script when its output is redirected.
 $ErrorActionPreference = 'Continue'

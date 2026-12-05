@@ -59,6 +59,10 @@ pub(crate) struct ContextCreation {
     pub(crate) depth: bool,
     pub(crate) stencil: bool,
     pub(crate) antialias: bool,
+    /// Whether the drawing buffer keeps the alpha that the page writes. Without it, every pixel is opaque.
+    pub(crate) alpha: bool,
+    /// Whether the page writes colors that are already multiplied by their alpha. Always true without alpha.
+    pub(crate) premultiplied_alpha: bool,
 }
 
 pub(crate) struct RemoteContext {
@@ -88,6 +92,8 @@ impl RemoteContext {
             depth: creation.depth,
             stencil: creation.stencil,
             antialias: creation.antialias,
+            alpha: creation.alpha,
+            premultiplied_alpha: creation.premultiplied_alpha,
         })?;
         if !response.success {
             return None;

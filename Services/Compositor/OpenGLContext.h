@@ -37,6 +37,10 @@ public:
         bool depth;
         bool stencil;
         bool antialias;
+        // Whether the drawing buffer keeps the alpha that the page writes. Without it, every pixel is opaque.
+        bool alpha { true };
+        // Whether the page writes colors that are already multiplied by their alpha. Always true without alpha.
+        bool premultiplied_alpha { true };
     };
 
     static OwnPtr<OpenGLContext> create(RefPtr<Gfx::SkiaBackendContext>, WebGLVersion, DrawingBufferOptions);

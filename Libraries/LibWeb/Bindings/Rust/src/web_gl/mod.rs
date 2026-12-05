@@ -10,6 +10,7 @@
 pub(crate) mod buffer_kind;
 pub(crate) mod byte_ranges;
 pub(crate) mod constants;
+pub(crate) mod drawing_buffer_alpha;
 pub(crate) mod pixel_unpacking;
 pub(crate) mod proxy;
 

@@ -34,6 +34,8 @@ fn options(webgl2: bool) -> ContextOptions {
         depth: true,
         stencil: false,
         antialias: true,
+        alpha: true,
+        premultiplied_alpha: true,
         size: IntSize {
             width: 300,
             height: 150,
@@ -80,6 +82,28 @@ fn gen_buffers(ids_bytes: &[u8], count: i32) -> Vec<u8> {
         },
         data,
     )
+}
+
+#[test]
+fn the_host_creates_the_drawing_buffer_with_the_alpha_that_the_page_asked_for() {
+    reset();
+    let host = FakeHost::default();
+    let mut contexts = WebGLContexts::with_gl_functions(recording::functions());
+    for (alpha, premultiplied_alpha) in [(true, true), (false, true), (true, false)] {
+        let asked_for = ContextOptions {
+            alpha,
+            premultiplied_alpha,
+            ..options(true)
+        };
+        contexts
+            .create(&host, CLIENT, asked_for)
+            .expect("the context is created");
+        let created_with = host.created_with.get().expect("the host created a context");
+        assert_eq!(
+            (created_with.alpha, created_with.premultiplied_alpha),
+            (alpha, premultiplied_alpha)
+        );
+    }
 }
 
 #[test]

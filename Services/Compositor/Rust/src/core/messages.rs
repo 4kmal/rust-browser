@@ -380,6 +380,8 @@ impl compositor_web_content_server::Stub for MessagesFromWebContent<'_> {
             depth: message.depth,
             stencil: message.stencil,
             antialias: message.antialias,
+            alpha: message.alpha,
+            premultiplied_alpha: message.premultiplied_alpha,
             size: message.size,
         };
         let created = self

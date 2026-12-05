@@ -141,7 +141,7 @@ fn restore_context_if_wanted(vm: &Vm, context: ContextRef) {
         return;
     }
     let Some((remote_context, supported_opengl_extensions)) =
-        create_remote_context(state.canvas(), state.is_webgl2(), &state.actual_context_parameters)
+        create_remote_context(state.canvas(), state.is_webgl2(), &state.context_creation_parameters)
     else {
         return;
     };

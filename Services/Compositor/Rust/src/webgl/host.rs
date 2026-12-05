@@ -30,6 +30,10 @@ pub struct ContextOptions {
     pub depth: bool,
     pub stencil: bool,
     pub antialias: bool,
+    /// Whether the drawing buffer keeps the alpha that the page writes. Without it, every pixel is opaque.
+    pub alpha: bool,
+    /// Whether the page writes colors that are already multiplied by their alpha. Always true without alpha.
+    pub premultiplied_alpha: bool,
     pub size: IntSize,
 }
 

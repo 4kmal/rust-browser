@@ -82,6 +82,8 @@ pub struct FakeHost {
     pub copy_succeeds: Cell<bool>,
     pub conversion: RefCell<Option<ImageConversionOutcome<Vec<u8>>>>,
     pub has_presented_frame: Cell<bool>,
+    /// The options of the context created last.
+    pub created_with: Cell<Option<ContextOptions>>,
 }
 
 impl Default for FakeHost {
@@ -97,6 +99,7 @@ impl Default for FakeHost {
             copy_succeeds: Cell::new(true),
             conversion: RefCell::new(None),
             has_presented_frame: Cell::new(false),
+            created_with: Cell::new(None),
         }
     }
 }
@@ -119,6 +122,7 @@ impl WebGLHost for FakeHost {
             "host.create({}, {}, {}x{})",
             client.0, canvas_id.0, options.size.width, options.size.height
         ));
+        self.created_with.set(Some(options));
         true
     }
 

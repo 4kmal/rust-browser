@@ -17,6 +17,7 @@ use super::context_loss::{
     fire_webgl_context_event, lose_contexts_of_this_thread, register_context, restore_contexts_of_this_thread,
     unexecuted_frames_of_this_thread,
 };
+use super::drawing_buffer_alpha::DrawingBufferAlpha;
 use super::host::{ContextCreation, RemoteContext};
 use super::proxy::recorder::Proxy;
 use super::state::{
@@ -101,6 +102,10 @@ pub(super) fn create_remote_context(
     context_attributes: &WebGLContextAttributes,
 ) -> Option<(RemoteContext, Vec<Vec<u8>>)> {
     let (width, height) = canvas.bitmap_size();
+    let DrawingBufferAlpha {
+        alpha,
+        premultiplied_alpha,
+    } = DrawingBufferAlpha::of_context_attributes(context_attributes.alpha, context_attributes.premultiplied_alpha);
     let creation = ContextCreation {
         webgl2,
         size: libgfx_rust::IntSize {
@@ -110,6 +115,8 @@ pub(super) fn create_remote_context(
         depth: context_attributes.depth,
         stencil: context_attributes.stencil,
         antialias: context_attributes.antialias,
+        alpha,
+        premultiplied_alpha,
     };
     let connection = canvas.compositor_connection()?;
     // SAFETY: The canvas handed over a reference to the connection.

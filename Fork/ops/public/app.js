@@ -169,7 +169,10 @@ function testsHtml(tests, checked) {
             ${w.failedNames?.length ? `<ul class="fails">${w.failedNames.slice(0, 6).map((f) => `<li title="${esc(f.name)}">${esc(f.name)}</li>`).join("")}</ul>` : ""}</div>`);
     }
     if (tests.cache?.hitRate != null) {
-        parts.push(`<div class="small muted">Compiler cache: ${esc(percent(tests.cache.hitRate))} hits (${number(tests.cache.hits)} of ${number(tests.cache.hits + tests.cache.misses)})</div>`);
+        const c = tests.cache;
+        const calls = c.calls ?? c.hits + c.misses;
+        const uncacheable = c.uncacheable ? ` · <span class="bad-text">${number(c.uncacheable)} could not be cached</span>` : "";
+        parts.push(`<div class="small muted">Compiler cache: ${esc(percent(c.hitRate))} of ${number(calls)} compiles answered${uncacheable}</div>`);
     }
     return `<div class="tests">${parts.join("")}</div>`;
 }

@@ -98,9 +98,26 @@ const cacheLog = [
 
 test("the compiler cache's statistics are the build's own, the last in the log", () => {
     const summary = parseTestSummary(cacheLog);
-    assert.deepEqual(summary.cache, { cacheable: 3301, hits: 3003, misses: 298, hitRate: 91, sizeGiB: 0.3 });
+    assert.deepEqual(summary.cache, { cacheable: 3301, calls: 3301, uncacheable: 0, hits: 3003, misses: 298, hitRate: 91, sizeGiB: 0.3 });
     assert.equal(summary.ctest, null);
     assert.equal(parseTestSummary(linuxLog).cache, null);
+});
+
+// As run 6's Windows job printed them: no compile could be cached.
+test("a build where nothing could be cached has a hit rate of 0", () => {
+    const summary = parseTestSummary(
+        [
+            "2026-12-05T10:20:43.5706593Z Cacheable calls:       0 / 3140 ( 0.00%)",
+            "2026-12-05T10:20:43.5706600Z   Hits:                0",
+            "2026-12-05T10:20:43.5706700Z     Direct:            0",
+            "2026-12-05T10:20:43.5706800Z     Preprocessed:      0",
+            "2026-12-05T10:20:43.5706900Z   Misses:              0",
+            "2026-12-05T10:20:43.5707000Z Uncacheable calls:  3140 / 3140 (100.0%)",
+            "2026-12-05T10:20:43.5711558Z Local storage:",
+            "2026-12-05T10:20:43.5712023Z   Cache size (GiB):  0.0",
+        ].join("\n"),
+    );
+    assert.deepEqual(summary.cache, { cacheable: 0, calls: 3140, uncacheable: 3140, hits: 0, misses: 0, hitRate: 0, sizeGiB: 0 });
 });
 
 test("a log without results has no summary", () => {

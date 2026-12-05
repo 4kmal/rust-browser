@@ -369,7 +369,7 @@ export function trendsFrom(runs, jobs, ships, now = Date.now()) {
                     : null,
                 testsFailed: testsFailedOf(summary),
                 testsChecked: Boolean(buildAndTest?.tests_checked),
-                cache: summary?.cache ? { hitRate: summary.cache.hitRate, hits: summary.cache.hits, misses: summary.cache.misses } : null,
+                cache: summary?.cache ? { hitRate: summary.cache.hitRate, hits: summary.cache.hits, misses: summary.cache.misses, uncacheable: summary.cache.uncacheable ?? 0 } : null,
             };
         }
         const finished = run.status === "completed";

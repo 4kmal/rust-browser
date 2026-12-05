@@ -80,6 +80,15 @@ function parseWeb(text) {
 //     Misses:            587 / 3279 (17.90%)
 //   Local storage:
 //     Cache size (GiB):  0.2
+//
+// With nothing cacheable (Fork CI's Windows builds, 2026-12-05), the hits and misses come without a total:
+//
+//   Cacheable calls:       0 / 3140 ( 0.00%)
+//     Hits:                0
+//     Misses:              0
+//   Uncacheable calls:  3140 / 3140 (100.0%)
+//
+// The hit rate is the share of all the build's compiler calls that the cache answered.
 function parseCache(text) {
     const found = lastMatch(text, "Cacheable calls:", /^\s*Cacheable calls:\s+(\d+) \/ (\d+)/, 14);
     if (!found) return null;
@@ -88,16 +97,25 @@ function parseCache(text) {
     let sizeGiB = null;
     for (const line of found.lines.slice(1)) {
         if (/^\s*Cacheable calls:/.test(line)) break;
-        const hit = /^\s*Hits:\s+(\d+) \/ (\d+)/.exec(line);
+        const hit = /^\s*Hits:\s+(\d+)/.exec(line);
         if (hit && hits === null) hits = Number(hit[1]);
-        const miss = /^\s*Misses:\s+(\d+) \/ (\d+)/.exec(line);
+        const miss = /^\s*Misses:\s+(\d+)/.exec(line);
         if (miss && misses === null) misses = Number(miss[1]);
         const size = /^\s*Cache size \((GiB|GB)\):\s+([\d.]+)/.exec(line);
         if (size && sizeGiB === null) sizeGiB = Number(size[2]);
     }
     if (hits === null || misses === null) return null;
-    const calls = hits + misses;
-    return { cacheable: Number(found.match[1]), hits, misses, hitRate: calls ? Math.round((hits / calls) * 1000) / 10 : null, sizeGiB };
+    const cacheable = Number(found.match[1]);
+    const calls = Number(found.match[2]);
+    return {
+        cacheable,
+        calls,
+        uncacheable: calls - cacheable,
+        hits,
+        misses,
+        hitRate: calls ? Math.round((hits / calls) * 1000) / 10 : null,
+        sizeGiB,
+    };
 }
 
 // The page tests run as ctest's LibWeb group, and `ctest --output-on-failure` prints their totals only when one fails.

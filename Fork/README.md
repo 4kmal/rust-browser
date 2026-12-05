@@ -39,7 +39,7 @@ installed Ladybird's folder.
 
 ## Oxide, the stable app
 
-Oxide is this fork's browser installed as an app of its own (`%LOCALAPPDATA%\Oxide`, Start menu "Oxide"), for daily
+Oxide is this fork's browser installed as an app of its own (`%LOCALAPPDATA%\Programs\Oxide`, Start menu "Oxide"), for daily
 use beside the dev builds. It updates itself from signed releases: `.\Fork\stable\ship.ps1` builds, tests, packs,
 signs and publishes one, and Oxide then offers **Restart to update**. See [stable/README.md](stable/README.md).
 
@@ -82,6 +82,7 @@ are in [bench/results/README.md](bench/results/README.md).
 | Closing the last window ends the browser with 0. It crashed on its way out (an access violation): an event still queued held the Hub's UI connection, whose destructor then used the application after it was gone. | `Services/Hub/ConnectionFromUI.cpp` | |
 | A second start with the profile of a browser that runs (a link from another app) hands its URLs over and ends with 0. It failed an assertion after handing them over, as it connected a UI to a Hub that had already stopped. | `UI/Qt/Application.cpp` | |
 | A build can be given another name and data folder (`LADYBIRD_PRODUCT_NAME`, `LADYBIRD_DATA_DIRECTORY_NAME`); this fork builds as Oxide. The browser's side of the stable app (update notices, restarts through its launcher, taskbar identity) does nothing unless Oxide's launcher started it. | `Libraries/LibCore/`, `Libraries/LibWebView/`, `UI/Qt/StableChannel.cpp` | |
+| On Windows, a profile given with `--profile-path` keeps its socket and lock files in `%TEMP%`, as a named profile does, instead of in the profile's own `runtime` folder. A process of an MSIX-packaged app (anything started from the Claude desktop app) can neither connect to nor remove an AF_UNIX socket under `%LOCALAPPDATA%`: a second start could not hand its URLs over, quitting failed an assertion, and the socket left behind stopped every later start. A socket's path also has to fit in 108 bytes. | `Libraries/LibWebView/Profile.cpp` | |
 
 Frames handed to Windows are not yet pictures on the monitor. The fourth to sixth rows count the first. The second
 was first counted for the seventh, with `bench/on-screen.py`.

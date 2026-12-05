@@ -1,14 +1,14 @@
 # Oxide, the stable app
 
 Oxide is this fork's browser installed as an app of its own, for daily use, beside the dev builds that are rebuilt all
-the time. Dev builds run from `Build\release`; Oxide runs from `%LOCALAPPDATA%\Oxide` and changes only when you choose
+the time. Dev builds run from `Build\release`; Oxide runs from `%LOCALAPPDATA%\Programs\Oxide` and changes only when you choose
 **Restart to update**.
 
 | | Oxide (stable) | Dev builds |
 |---|---|---|
-| Runs from | `%LOCALAPPDATA%\Oxide\stable\app\versions\<release>\` | `Build\release\bin\` |
+| Runs from | `%LOCALAPPDATA%\Programs\Oxide\stable\app\versions\<release>\` | `Build\release\bin\` |
 | Started by | the Start menu or Desktop shortcut "Oxide" | `Fork\run.ps1` |
-| Profile | `%LOCALAPPDATA%\Oxide\profile` | `C:\lb-profile` (`run.ps1`), or `%LOCALAPPDATA%\Oxide\Profiles\developer` |
+| Profile | `%LOCALAPPDATA%\Programs\Oxide\profile` | `C:\lb-profile` (`run.ps1`), or `%LOCALAPPDATA%\Oxide\Profiles\developer` |
 | Window icon | Oxide's | Ladybird's |
 | Updates itself | yes, from the local feed and the cloud feed | never |
 
@@ -40,7 +40,7 @@ An installed Ladybird is a third, separate browser: neither of these reads or ch
 | 4. Build | `Fork\build.ps1`, then the launcher and `oxide-release` (`cargo build --release` in `Fork\stable`). |
 | 5. Checks | The launcher's tests, the 41 WebGL page tests and the compositor's Rust tests; `-Full` adds every page test. |
 | 6. Pack | `oxide-release pack`, then the packed copy is started on its own (another folder, a bare `PATH`) on a local page and on one over HTTPS. |
-| 7. Publish | `oxide-release publish-local` signs the release and writes it to `%LOCALAPPDATA%\Oxide\feed`; then `publish-r2` uploads it to the cloud feed, when `%USERPROFILE%\.oxide\publish\wrangler.toml` exists. |
+| 7. Publish | `oxide-release publish-local` signs the release and writes it to `%LOCALAPPDATA%\Programs\Oxide\feed`; then `publish-r2` uploads it to the cloud feed, when `%USERPROFILE%\.oxide\publish\wrangler.toml` exists. |
 
 It prints one line at the end: the release id, the commit and where it went. A ship takes about four minutes after a
 small change. Its log and test results stay in `Build\stable-ship\<time>\`.
@@ -99,14 +99,25 @@ and stays its parent; the browser's side is `UI/Qt/StableChannel.cpp`, which doe
 
 | What | Where |
 |---|---|
-| Launcher | `%LOCALAPPDATA%\Oxide\stable\app\Oxide.exe` |
-| Releases | `%LOCALAPPDATA%\Oxide\stable\app\versions\<id>\` (`bin\`, `share\`, `launcher\`, `licenses\`, `release.json`) |
-| Records | `%LOCALAPPDATA%\Oxide\stable\current.json`, `previous.json`, `skipped.json`, `status.json`, `prefs.json` |
-| Local feed | `%LOCALAPPDATA%\Oxide\feed\` (`releases\<id>\`, `releases.json`, `latest.json`) |
-| Profile | `%LOCALAPPDATA%\Oxide\profile\` |
+| Launcher | `%LOCALAPPDATA%\Programs\Oxide\stable\app\Oxide.exe` |
+| Releases | `%LOCALAPPDATA%\Programs\Oxide\stable\app\versions\<id>\` (`bin\`, `share\`, `launcher\`, `licenses\`, `release.json`) |
+| Records | `%LOCALAPPDATA%\Programs\Oxide\stable\current.json`, `previous.json`, `skipped.json`, `status.json`, `prefs.json` |
+| Local feed | `%LOCALAPPDATA%\Programs\Oxide\feed\` (`releases\<id>\`, `releases.json`, `latest.json`) |
+| Profile | `%LOCALAPPDATA%\Programs\Oxide\profile\` |
 | Signing key | `%USERPROFILE%\.oxide\update-signing\ed25519.key.dpapi` |
-| This install's cloud feed | `%LOCALAPPDATA%\Oxide\stable\cloud-feed.json` (the token encrypted with DPAPI) |
+| This install's cloud feed | `%LOCALAPPDATA%\Programs\Oxide\stable\cloud-feed.json` (the token encrypted with DPAPI) |
 | Publishing to the cloud feed | `%USERPROFILE%\.oxide\publish\` (`wrangler.toml`, `feed-tokens.txt`, `feed-url.txt`) |
+| The profile's socket and lock files | `%TEMP%\Oxide-profile-<16 hex digits of its path>\` |
+
+**Why `Programs\Oxide`.** "Ship to stable" usually runs from the Claude desktop app, which is an MSIX package, and so is
+everything it starts. Windows redirects a folder that such a process makes directly in `%LOCALAPPDATA%` (or `%APPDATA%`)
+into the package's own storage (`%LOCALAPPDATA%\Packages\Claude_…\LocalCache\Local\…`), where the Oxide that you start
+from the Start menu never sees it. Folders that exist already, such as `%LOCALAPPDATA%\Programs` and the Start menu's,
+are written in place. Oxide first lived in `%LOCALAPPDATA%\Oxide` and was installed into the package's storage that way;
+the release tool now refuses to make a root that would be redirected. Processes of the package also cannot connect to,
+or remove, an AF_UNIX socket anywhere under `%LOCALAPPDATA%`, so on Windows a profile's sockets live in `%TEMP%`
+(`Libraries/LibWebView/Profile.cpp`). To see the disk as the rest of Windows does from such a process, start a command
+through WMI (`Invoke-CimMethod -ClassName Win32_Process -MethodName Create`), which runs it outside the package.
 
 ## Releases and trust
 
@@ -168,7 +179,7 @@ Build\stable-tools\release\oxide-release.exe install
 
 It installs the newest release of the local feed, puts the launcher in place, and creates the shortcuts "Oxide"
 (Start menu and Desktop) and "Oxide (previous build)" (Start menu). `--no-shortcuts` and `--no-launch` leave those
-out; `--root <folder>` installs elsewhere, as the tests do. Uninstall: close Oxide, delete `%LOCALAPPDATA%\Oxide` and
+out; `--root <folder>` installs elsewhere, as the tests do. Uninstall: close Oxide, delete `%LOCALAPPDATA%\Programs\Oxide` and
 the three shortcuts.
 
 ## Certificates

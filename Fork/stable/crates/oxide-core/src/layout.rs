@@ -1,4 +1,4 @@
-//! Where the stable app keeps everything, under one root (normally `%LOCALAPPDATA%\Oxide`):
+//! Where the stable app keeps everything, under one root (normally `%LOCALAPPDATA%\Programs\Oxide`):
 //!
 //! ```text
 //! stable\app\Oxide.exe                    the launcher, which the shortcuts start
@@ -30,9 +30,21 @@ impl Layout {
         Self { root: root.into() }
     }
 
-    /// `%LOCALAPPDATA%\Oxide`
+    /// `%LOCALAPPDATA%\Programs\Oxide`, where Windows keeps apps installed for one user.
+    ///
+    /// NB: Not a folder of its own directly in `%LOCALAPPDATA%`: "ship to stable" and installs run from the Claude
+    ///     desktop app, an MSIX package, and Windows redirects such a folder into that package's storage when a process
+    ///     of the package makes it. The Oxide that the user starts would never see it. Folders that exist already, such
+    ///     as `Programs`, are written in place.
     pub fn default_root() -> Option<PathBuf> {
-        std::env::var_os("LOCALAPPDATA").map(|local_app_data| PathBuf::from(local_app_data).join("Oxide"))
+        std::env::var_os("LOCALAPPDATA")
+            .map(|local_app_data| PathBuf::from(local_app_data).join("Programs").join("Oxide"))
+    }
+
+    /// The folder that has to exist before a process inside an MSIX package makes the default root, or the root would
+    /// be redirected into the package's storage (see `default_root`).
+    pub fn default_root_parent() -> Option<PathBuf> {
+        Self::default_root().and_then(|root| root.parent().map(Path::to_path_buf))
     }
 
     /// The layout a launcher at `<root>\stable\app\Oxide.exe` belongs to.
@@ -162,11 +174,16 @@ mod tests {
 
     #[test]
     fn finds_its_root_from_the_launcher() {
-        let layout = Layout::of_launcher(Path::new(r"C:\Users\x\AppData\Local\Oxide\stable\app\Oxide.exe")).unwrap();
-        assert_eq!(layout.root(), Path::new(r"C:\Users\x\AppData\Local\Oxide"));
+        let layout = Layout::of_launcher(Path::new(
+            r"C:\Users\x\AppData\Local\Programs\Oxide\stable\app\Oxide.exe",
+        ))
+        .unwrap();
+        assert_eq!(layout.root(), Path::new(r"C:\Users\x\AppData\Local\Programs\Oxide"));
         assert_eq!(
             layout.browser("20261204-093005-abcdef1"),
-            Path::new(r"C:\Users\x\AppData\Local\Oxide\stable\app\versions\20261204-093005-abcdef1\bin\ladybird.exe")
+            Path::new(
+                r"C:\Users\x\AppData\Local\Programs\Oxide\stable\app\versions\20261204-093005-abcdef1\bin\ladybird.exe"
+            )
         );
         assert!(Layout::of_launcher(Path::new(r"C:\elsewhere\Oxide.exe")).is_none());
     }

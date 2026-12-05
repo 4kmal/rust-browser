@@ -28,7 +28,10 @@ $stable = $PSScriptRoot
 $build = Join-Path $repo 'Build\release'
 $tools = Join-Path $repo 'Build\stable-tools\release'
 $releaseTool = Join-Path $tools 'oxide-release.exe'
-if (-not $Root) { $Root = Join-Path $env:LOCALAPPDATA 'Oxide' }
+# NB: Without -Root, the release tool picks the stable app's folder itself, and refuses one that Windows would redirect
+#     into the storage of an MSIX package such as the Claude desktop app (Fork/stable/README.md, "Where things live").
+$rootArguments = @()
+if ($Root) { $rootArguments = @('--root', $Root) } else { $Root = Join-Path $env:LOCALAPPDATA 'Programs\Oxide' }
 # Cargo reads Fork\stable\.cargo\config.toml only when run from there; this holds wherever the script runs from.
 $env:CARGO_TARGET_DIR = Join-Path $repo 'Build\stable-tools'
 $work = Join-Path $repo "Build\stable-ship\$(Get-Date -Format 'yyyyMMdd-HHmmss')"
@@ -153,7 +156,7 @@ try {
 
 # 7. Sign and publish: the local feed first, which this PC's Oxide reads, then the cloud feed.
 Step 'Signing and publishing to the local feed'
-$publishArguments = @('publish-local', '--root', $Root, '--package', $package, '--commit', $commit, '--branch', $branch, '--notes-file', $notesFile, '--version-file', (Join-Path $stable 'VERSION'))
+$publishArguments = @('publish-local') + $rootArguments + @('--package', $package, '--commit', $commit, '--branch', $branch, '--notes-file', $notesFile, '--version-file', (Join-Path $stable 'VERSION'))
 if ($dirty) { $publishArguments += '--dirty' }
 $release = Invoke-Tool $publishArguments
 $where = "the local feed ($($release.feed))"
@@ -161,7 +164,7 @@ $where = "the local feed ($($release.feed))"
 $cloudConfig = Join-Path $env:USERPROFILE '.oxide\publish\wrangler.toml'
 if (-not $SkipR2 -and (Test-Path $cloudConfig)) {
     Step 'Uploading to the cloud feed'
-    Invoke-Tool @('publish-r2', '--root', $Root, '--id', $release.id, '--wrangler-config', $cloudConfig) | Out-Null
+    Invoke-Tool (@('publish-r2') + $rootArguments + @('--id', $release.id, '--wrangler-config', $cloudConfig)) | Out-Null
     $where += ' and the cloud feed'
 } elseif (-not $SkipR2) {
     Write-Host "   (no cloud feed: $cloudConfig does not exist)"

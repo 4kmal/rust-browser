@@ -77,12 +77,23 @@ impl Options {
     }
 
     fn layout(&self) -> Result<Layout> {
-        match self.value("--root") {
-            Some(root) => Ok(Layout::new(root)),
-            None => Layout::default_root()
-                .map(Layout::new)
-                .ok_or_else(|| Error::new("LOCALAPPDATA is not set")),
+        if let Some(root) = self.value("--root") {
+            return Ok(Layout::new(root));
         }
+        let root = Layout::default_root().ok_or_else(|| Error::new("LOCALAPPDATA is not set"))?;
+        // NB: Made from inside an MSIX package, such as the Claude desktop app, the root would end up in the package's
+        //     storage, where the Oxide that the user starts never finds it (see Layout::default_root).
+        if !root.exists()
+            && oxide_core::win::inside_package()
+            && !Layout::default_root_parent().is_some_and(|parent| parent.is_dir())
+        {
+            fail!(
+                "{} does not exist, and this process runs inside an MSIX package, which Windows would redirect the \
+                 install into; create that folder from outside the package (a normal terminal) first",
+                Layout::default_root_parent().unwrap_or_default().display()
+            );
+        }
+        Ok(Layout::new(root))
     }
 
     fn key_folder(&self) -> Result<PathBuf> {

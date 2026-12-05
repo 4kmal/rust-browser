@@ -29,6 +29,8 @@ $testHome = Join-Path $root 'home'
 $downloads = Join-Path $testHome 'Downloads'
 New-Item -ItemType Directory -Force $work, $downloads | Out-Null
 $failures = [System.Collections.Generic.List[string]]::new()
+# NB: On Windows the browser keeps a profile's sockets in %TEMP%\Oxide-profile-<hash>; the test's go with its root.
+$runtimeFoldersBefore = @(Get-ChildItem $env:TEMP -Directory -Filter 'Oxide-profile-*' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
 
 function Test-That([bool] $condition, [string] $what) {
     if ($condition) { Write-Host "ok    $what" } else { Write-Host "FAIL  $what" -ForegroundColor Red; $failures.Add($what) }
@@ -309,6 +311,8 @@ finally {
     if (-not $KeepRoot -and $completed -and $failures.Count -eq 0) {
         Start-Sleep -Seconds 1
         Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue
+        Get-ChildItem $env:TEMP -Directory -Filter 'Oxide-profile-*' -ErrorAction SilentlyContinue | Where-Object { $runtimeFoldersBefore -notcontains $_.FullName } |
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     } else {
         Write-Host "the install is kept at $root"
     }

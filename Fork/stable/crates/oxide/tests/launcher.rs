@@ -50,9 +50,15 @@ fn is_running(pid: u32) -> bool {
     }
 }
 
+/// Reads the lines the stand-in browser has finished writing; a last line without its newline is still being written.
 fn read_lines(path: &Path) -> Vec<Value> {
     fs::read_to_string(path)
-        .map(|text| text.lines().map(|line| serde_json::from_str(line).unwrap()).collect())
+        .map(|text| {
+            text.split_inclusive('\n')
+                .filter(|line| line.ends_with('\n'))
+                .map(|line| serde_json::from_str(line.trim_end()).unwrap())
+                .collect()
+        })
         .unwrap_or_default()
 }
 

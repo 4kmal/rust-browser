@@ -45,9 +45,11 @@ impl Default for Run {
     }
 }
 
+/// Adds a line in one write, since the tests read these files while the stand-in still runs; `writeln!` on a file
+/// writes in pieces, and a test could read half a line.
 fn append(path: &Path, value: serde_json::Value) {
     let mut file = OpenOptions::new().create(true).append(true).open(path).unwrap();
-    writeln!(file, "{value}").unwrap();
+    file.write_all(format!("{value}\n").as_bytes()).unwrap();
 }
 
 fn wait_until(timeout: Duration, mut condition: impl FnMut() -> bool) {

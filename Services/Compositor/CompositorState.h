@@ -182,7 +182,12 @@ private:
         NoUnpaintedSinkRequiresUpdates,
         UnpaintedSinkRequiresUpdates,
     };
-    VideoSinkUpdateResult update_all_video_sinks();
+    // A tick of a display, for the sinks that the contexts shown on that display paint.
+    struct DisplayTickForVideoSinks {
+        Media::DisplayingVideoSinkTick tick;
+        ReadonlySpan<u64> contexts_on_the_display;
+    };
+    VideoSinkUpdateResult update_all_video_sinks(Optional<DisplayTickForVideoSinks> const& = {});
     bool context_video_sinks_require_updates(Web::CompositorContextId);
     void update_unpainted_video_sinks();
     void schedule_unpainted_video_updates();
@@ -305,6 +310,7 @@ private:
     RefPtr<Media::VideoFrame> current_video_frame(ConnectionFromWebContent&, Media::VideoSinkHandle);
     static bool video_sink_updates_are_needed(VideoSinkState const&);
     bool video_sink_is_painted_by_any_context(ConnectionFromWebContent*, Media::VideoSinkHandle) const;
+    bool video_sink_is_painted_by_any_of(ConnectionFromWebContent*, Media::VideoSinkHandle, ReadonlySpan<u64> contexts) const;
     void update_unpainted_video_update_scheduling();
     HashMap<ConnectionFromWebContent*, HashMap<Media::VideoSinkHandle, VideoSinkState>> m_video_sink_states;
 

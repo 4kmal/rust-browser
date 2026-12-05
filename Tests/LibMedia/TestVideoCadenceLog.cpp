@@ -26,6 +26,7 @@ static Media::VideoCadenceUpdate update_at(MonotonicTime now, AK::Duration media
         .shown_frame_timestamp = shown_frame_timestamp,
         .frames_never_shown = frames_never_shown,
         .wanted_a_frame = wanted_a_frame,
+        .tick_came_late_by = {},
     };
 }
 
@@ -70,7 +71,7 @@ TEST_CASE(a_line_has_what_the_updates_of_a_second_did)
     }
     // NB: The first update begins the second.
     EXPECT_EQ(count, 51u);
-    EXPECT_EQ(*line, "1000 ms, 51 updates at most 20.0 ms apart, 51 frames shown 20.0 to 20.0 ms apart and 2.0 to 2.0 ms after they were due, 0 never shown, 0 updates in want of a frame, the video's time went 1000 ms on, by 0.0 to 0.0 ms more than the clock between updates"sv);
+    EXPECT_EQ(*line, "1000 ms, 51 updates at most 20.0 ms apart, 0 of them ticks of its display that came at most 0.0 ms late, 51 frames shown 20.0 to 20.0 ms apart and 2.0 to 2.0 ms after they were due, 0 never shown, 0 updates in want of a frame, the video's time went 1000 ms on, by 0.0 to 0.0 ms more than the clock between updates"sv);
 }
 
 TEST_CASE(a_line_has_the_frames_that_came_unevenly)
@@ -90,7 +91,7 @@ TEST_CASE(a_line_has_the_frames_that_came_unevenly)
     Optional<String> line;
     while (!line.has_value())
         line = updates.next_frame();
-    EXPECT_EQ(*line, "1000 ms, 51 updates at most 36.0 ms apart, 49 frames shown 4.0 to 56.0 ms apart and 1.0 to 19.9 ms after they were due, 1 never shown, 1 updates in want of a frame, the video's time went 1000 ms on, by 0.0 to 0.0 ms more than the clock between updates"sv);
+    EXPECT_EQ(*line, "1000 ms, 51 updates at most 36.0 ms apart, 0 of them ticks of its display that came at most 0.0 ms late, 49 frames shown 4.0 to 56.0 ms apart and 1.0 to 19.9 ms after they were due, 1 never shown, 1 updates in want of a frame, the video's time went 1000 ms on, by 0.0 to 0.0 ms more than the clock between updates"sv);
 }
 
 TEST_CASE(a_line_has_how_far_the_time_of_the_video_went_from_the_clock)
@@ -104,7 +105,26 @@ TEST_CASE(a_line_has_how_far_the_time_of_the_video_went_from_the_clock)
     Optional<String> line;
     while (!line.has_value())
         line = updates.next_frame();
-    EXPECT_EQ(*line, "1000 ms, 51 updates at most 20.0 ms apart, 51 frames shown 20.0 to 20.0 ms apart and 2.0 to 2.0 ms after they were due, 0 never shown, 0 updates in want of a frame, the video's time went 1001 ms on, by -2.0 to 3.0 ms more than the clock between updates"sv);
+    EXPECT_EQ(*line, "1000 ms, 51 updates at most 20.0 ms apart, 0 of them ticks of its display that came at most 0.0 ms late, 51 frames shown 20.0 to 20.0 ms apart and 2.0 to 2.0 ms after they were due, 0 never shown, 0 updates in want of a frame, the video's time went 1001 ms on, by -2.0 to 3.0 ms more than the clock between updates"sv);
+}
+
+TEST_CASE(a_line_has_the_ticks_of_the_display_among_the_updates)
+{
+    Media::VideoCadenceLog log;
+    auto now = MonotonicTime::now();
+    auto media_time = ms(5000);
+    Optional<String> line;
+    // Every 10 ms a tick of the display that shows the video, each later than the one before, and between two ticks
+    // an update for something else.
+    for (i64 tick = 0; !line.has_value(); ++tick) {
+        now += ms(10);
+        media_time += ms(10);
+        auto update = update_at(now, media_time, true, media_time);
+        if (tick % 2 == 0)
+            update.tick_came_late_by = us(100 * (tick / 2));
+        line = log.updated(update);
+    }
+    EXPECT(line->contains(": 1000 ms, 101 updates at most 10.0 ms apart, 51 of them ticks of its display that came at most 5.0 ms late, 101 frames shown"sv));
 }
 
 TEST_CASE(a_line_begins_anew_after_the_one_before)
@@ -125,7 +145,7 @@ TEST_CASE(a_line_begins_anew_after_the_one_before)
         ++count;
     }
     EXPECT_EQ(count, 50u);
-    EXPECT_EQ(*line, "1000 ms, 50 updates at most 20.0 ms apart, 50 frames shown 20.0 to 20.0 ms apart and 2.0 to 2.0 ms after they were due, 0 never shown, 0 updates in want of a frame, the video's time went 1000 ms on, by 0.0 to 0.0 ms more than the clock between updates"sv);
+    EXPECT_EQ(*line, "1000 ms, 50 updates at most 20.0 ms apart, 0 of them ticks of its display that came at most 0.0 ms late, 50 frames shown 20.0 to 20.0 ms apart and 2.0 to 2.0 ms after they were due, 0 never shown, 0 updates in want of a frame, the video's time went 1000 ms on, by 0.0 to 0.0 ms more than the clock between updates"sv);
 }
 
 TEST_CASE(a_video_that_does_not_play_has_no_line)
@@ -148,7 +168,7 @@ TEST_CASE(a_video_that_does_not_play_has_no_line)
         ++count;
     }
     EXPECT_EQ(count, 51u);
-    EXPECT(line->contains(": 1000 ms, 51 updates at most 20.0 ms apart, 51 frames shown 20.0 to 20.0 ms apart"sv));
+    EXPECT(line->contains(": 1000 ms, 51 updates at most 20.0 ms apart, 0 of them ticks of its display that came at most 0.0 ms late, 51 frames shown 20.0 to 20.0 ms apart"sv));
 }
 
 TEST_CASE(every_log_has_a_number_of_its_own)

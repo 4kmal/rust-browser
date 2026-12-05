@@ -1205,10 +1205,32 @@ impl CompositorCore {
     pub fn vsync(&self, display_id: Option<u64>, frame_time: MonotonicTime, now: MonotonicTime) {
         let _entered = self.enter();
 
-        for context_id in self.raster.update_video_sinks() {
+        let context_ids = self.context_ids_nested_before_their_parents();
+
+        // The frames of a video keep pace with the ticks of the display that shows them.
+        let mut refresh_rate_of_tick_display = None;
+        let contexts_on_tick_display: Vec<u64> = context_ids
+            .iter()
+            .filter_map(|&context_id| {
+                let (context_display_id, display_refresh_rate) = self.display_of(context_id);
+                if context_display_id != display_id {
+                    return None;
+                }
+                refresh_rate_of_tick_display.get_or_insert(display_refresh_rate);
+                Some(context_id.0)
+            })
+            .collect();
+        let tick_for_video_sinks = refresh_rate_of_tick_display
+            .filter(|refresh_rate| refresh_rate.is_finite() && *refresh_rate > 0.0)
+            .map(|refresh_rate| crate::raster_host::FfiDisplayTickForVideoSinks {
+                frame_time_nanoseconds: frame_time.nanoseconds(),
+                #[expect(clippy::cast_possible_truncation)]
+                frame_interval_nanoseconds: (1_000_000_000.0 / refresh_rate).round() as i64,
+                contexts_on_the_display: ak::Span::new(&contexts_on_tick_display),
+            });
+        for context_id in self.raster.update_video_sinks(tick_for_video_sinks.as_ref()) {
             self.present_changed_live_content(context_id, now);
         }
-        let context_ids = self.context_ids_nested_before_their_parents();
 
         // Keep this display's vsync ticking while any sink painted on it may require updates.
         for &context_id in &context_ids {

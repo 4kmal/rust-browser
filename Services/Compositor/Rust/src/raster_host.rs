@@ -144,6 +144,15 @@ pub struct FfiImageFrameContent {
     pub pixel_generation: u64,
 }
 
+/// A tick of a display, for the video sinks that the contexts shown on that display draw: the time of the tick on the
+/// display's grid of tick times, the time to the next one, and those contexts.
+#[repr(C)]
+pub struct FfiDisplayTickForVideoSinks<'a> {
+    pub frame_time_nanoseconds: i64,
+    pub frame_interval_nanoseconds: i64,
+    pub contexts_on_the_display: ak::Span<'a, u64>,
+}
+
 /// The live content of a context as it is now: the canvases asked about, every video sink the context draws and every
 /// image frame its resources hold.
 #[repr(C)]
@@ -306,9 +315,14 @@ pub struct FfiRasterHost {
     /// Arguments: whether the display is known, the display, and its refresh rate.
     pub request_vsync: unsafe extern "C" fn(*mut c_void, bool, u64, f64),
     pub most_recent_tick_time: unsafe extern "C" fn(*mut c_void, bool, u64, i64, f64, *mut i64) -> bool,
-    /// Updates every video sink, and hands the receiver the contexts that draw a sink with a new frame.
-    pub update_video_sinks:
-        unsafe extern "C" fn(*mut c_void, *mut c_void, unsafe extern "C" fn(*mut c_void, ak::Span<'_, u64>)),
+    /// Updates every video sink, and hands the receiver the contexts that draw a sink with a new frame. The tick is
+    /// that of the display that ticked, or null where no display did.
+    pub update_video_sinks: unsafe extern "C" fn(
+        *mut c_void,
+        *const FfiDisplayTickForVideoSinks<'_>,
+        *mut c_void,
+        unsafe extern "C" fn(*mut c_void, ak::Span<'_, u64>),
+    ),
     pub context_video_sinks_require_updates: unsafe extern "C" fn(*mut c_void, u64) -> bool,
     pub set_maximum_display_refresh_rate: unsafe extern "C" fn(*mut c_void, f64),
 
@@ -808,7 +822,7 @@ impl RasterHost {
     }
 
     /// Answers the contexts that draw a video sink with a new frame.
-    pub fn update_video_sinks(&self) -> Vec<CompositorContextId> {
+    pub fn update_video_sinks(&self, tick: Option<&FfiDisplayTickForVideoSinks<'_>>) -> Vec<CompositorContextId> {
         unsafe extern "C" fn receive(receiver: *mut c_void, context_ids: ak::Span<'_, u64>) {
             // SAFETY: The receiver is the list below, and the host lends the IDs for the call.
             let receiver = unsafe { &mut *receiver.cast::<Vec<CompositorContextId>>() };
@@ -816,7 +830,14 @@ impl RasterHost {
         }
         let mut context_ids = Vec::new();
         // SAFETY: The host outlives this, and answers synchronously.
-        unsafe { (self.0.update_video_sinks)(self.host(), (&raw mut context_ids).cast(), receive) };
+        unsafe {
+            (self.0.update_video_sinks)(
+                self.host(),
+                tick.map_or(std::ptr::null(), std::ptr::from_ref),
+                (&raw mut context_ids).cast(),
+                receive,
+            );
+        };
         context_ids
     }
 

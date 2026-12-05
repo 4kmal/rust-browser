@@ -35,6 +35,13 @@ struct DisplayingVideoSinkFrameCounts {
     bool is_zero() const { return presented == 0 && dropped == 0; }
 };
 
+// A tick of the display that shows the frames of a sink.
+struct DisplayingVideoSinkTick {
+    // The time of the tick on the display's grid of tick times, and the time from one tick to the next.
+    MonotonicTime frame_time;
+    AK::Duration frame_interval;
+};
+
 class MEDIA_API DisplayingVideoSink final : public VideoSink
     , public ThreadSafeWeakable<DisplayingVideoSink> {
 public:
@@ -64,7 +71,8 @@ public:
     // Whether the frame may change if it is ticked.
     bool frame_is_up_to_date() const { return is_ticking() && m_has_updated_since_ticking_began && !is_catching_up(); }
 
-    DisplayingVideoSinkUpdateResult update(MonotonicTime now);
+    // With a tick where a tick of the display that shows the sink's frames is why it is updated.
+    DisplayingVideoSinkUpdateResult update(MonotonicTime now, Optional<DisplayingVideoSinkTick> const& = {});
     RefPtr<VideoFrame> current_frame() const;
     DisplayingVideoSinkFrameCounts take_frame_counts() { return exchange(m_frame_counts, {}); }
 

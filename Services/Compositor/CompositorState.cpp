@@ -594,6 +594,17 @@ void CompositorState::present_contexts_drawing_video_sink(ConnectionFromWebConte
     }
 }
 
+bool CompositorState::video_sink_is_painted_by_any_of(ConnectionFromWebContent* client, Media::VideoSinkHandle handle, ReadonlySpan<u64> contexts) const
+{
+    for (auto& [context_id, context] : m_presented_contexts) {
+        if (context->web_content_client.web_content_client_id() != client->web_content_client_id() || !context->raster_targets.draws_video_sink(handle))
+            continue;
+        if (contexts.contains_slow(context_id.value()))
+            return true;
+    }
+    return false;
+}
+
 bool CompositorState::video_sink_is_painted_by_any_context(ConnectionFromWebContent* client, Media::VideoSinkHandle handle) const
 {
     for (auto const& [_, context] : m_presented_contexts) {
@@ -634,7 +645,7 @@ void CompositorState::update_unpainted_video_sinks()
         m_unpainted_video_update_timer->stop();
 }
 
-CompositorState::VideoSinkUpdateResult CompositorState::update_all_video_sinks()
+CompositorState::VideoSinkUpdateResult CompositorState::update_all_video_sinks(Optional<DisplayTickForVideoSinks> const& display_tick)
 {
     auto now = MonotonicTime::now();
     auto result = VideoSinkUpdateResult::NoUnpaintedSinkRequiresUpdates;
@@ -642,8 +653,13 @@ CompositorState::VideoSinkUpdateResult CompositorState::update_all_video_sinks()
         for (auto& sink_entry : client_entry.value) {
             auto& sink_state = sink_entry.value;
             auto is_painted = video_sink_is_painted_by_any_context(client_entry.key, sink_entry.key);
+            // NB: Every sink is updated at the tick of any display, and is told which of them are the ticks of the
+            //     display that shows its frames.
+            Optional<Media::DisplayingVideoSinkTick> tick_of_its_display;
+            if (display_tick.has_value() && video_sink_is_painted_by_any_of(client_entry.key, sink_entry.key, display_tick->contexts_on_the_display))
+                tick_of_its_display = display_tick->tick;
             sink_state.requires_updates = video_sink_updates_are_needed(sink_state)
-                && sink_state.sink->update(now).may_require_updates;
+                && sink_state.sink->update(now, tick_of_its_display).may_require_updates;
             Media::DisplayingVideoSinkFrameCounts frame_counts;
             if (sink_state.sink)
                 frame_counts = sink_state.sink->take_frame_counts();
@@ -1893,12 +1909,19 @@ RustFFI::FfiRasterHost CompositorState::raster_host(CompositorState& state)
                 return false;
             *tick_time_nanoseconds = tick_time->nanoseconds();
             return true; },
-        .update_video_sinks = [](void* host, void* receiver, void (*receive)(void*, ReadonlySpan<u64>)) {
+        .update_video_sinks = [](void* host, RustFFI::FfiDisplayTickForVideoSinks const* tick, void* receiver, void (*receive)(void*, ReadonlySpan<u64>)) {
             auto& state = state_of(host);
+            Optional<DisplayTickForVideoSinks> display_tick;
+            if (tick) {
+                display_tick = DisplayTickForVideoSinks {
+                    .tick = { .frame_time = time_of(tick->frame_time_nanoseconds), .frame_interval = AK::Duration::from_nanoseconds(tick->frame_interval_nanoseconds) },
+                    .contexts_on_the_display = tick->contexts_on_the_display,
+                };
+            }
             Vector<u64> contexts_with_new_video_frames;
             {
                 TemporaryChange collecting { state.m_contexts_with_new_video_frames, &contexts_with_new_video_frames };
-                (void)state.update_all_video_sinks();
+                (void)state.update_all_video_sinks(display_tick);
             }
             receive(receiver, contexts_with_new_video_frames.span()); },
         .context_video_sinks_require_updates = [](void* host, u64 context_id) { return state_of(host).context_video_sinks_require_updates(Context { context_id }); },

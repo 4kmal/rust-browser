@@ -201,7 +201,7 @@ void DisplayingVideoSink::defer_latest_status_dispatch()
     });
 }
 
-DisplayingVideoSinkUpdateResult DisplayingVideoSink::update(MonotonicTime now)
+DisplayingVideoSinkUpdateResult DisplayingVideoSink::update(MonotonicTime now, Optional<DisplayingVideoSinkTick> const& tick)
 {
     if (m_input == nullptr || m_ticking == VideoSinkTicking::Undecided)
         return {};
@@ -358,7 +358,10 @@ DisplayingVideoSinkUpdateResult DisplayingVideoSink::update(MonotonicTime now)
             .shown_frame_timestamp = {},
             .frames_never_shown = 0,
             .wanted_a_frame = false,
+            .tick_came_late_by = {},
         };
+        if (tick.has_value())
+            cadence_update.tick_came_late_by = now - tick->frame_time;
         if (shows_another_frame)
             cadence_update.shown_frame_timestamp = m_current_frame->timestamp();
         if (counts_frames_never_shown && frames_taken_as_due > 0)

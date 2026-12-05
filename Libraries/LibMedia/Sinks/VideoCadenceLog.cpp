@@ -35,6 +35,8 @@ void VideoCadenceLog::begin_line(VideoCadenceUpdate const& update)
     m_line_started_at = update.now;
     m_media_time_at_line_start = update.media_time;
     m_updates = 0;
+    m_ticks = 0;
+    m_latest_tick = {};
     m_frames_shown = 0;
     m_frames_never_shown = 0;
     m_updates_in_want_of_a_frame = 0;
@@ -57,6 +59,10 @@ Optional<String> VideoCadenceLog::updated(VideoCadenceUpdate const& update)
     }
 
     ++m_updates;
+    if (update.tick_came_late_by.has_value()) {
+        ++m_ticks;
+        m_latest_tick = max(m_latest_tick, *update.tick_came_late_by);
+    }
     if (m_last_update_at.has_value() && m_updates > 1)
         m_longest_time_between_updates = max(m_longest_time_between_updates, update.now - *m_last_update_at);
     // NB: Only between two updates of a video that plays does its time go on as the clock does.
@@ -84,11 +90,13 @@ Optional<String> VideoCadenceLog::updated(VideoCadenceUpdate const& update)
     Optional<String> line;
     if (m_played) {
         line = MUST(String::formatted(
-            "Video {}: {:.0f} ms, {} updates at most {:.1f} ms apart, {} frames shown {:.1f} to {:.1f} ms apart and {:.1f} to {:.1f} ms after they were due, {} never shown, {} updates in want of a frame, the video's time went {:.0f} ms on, by {:.1f} to {:.1f} ms more than the clock between updates",
+            "Video {}: {:.0f} ms, {} updates at most {:.1f} ms apart, {} of them ticks of its display that came at most {:.1f} ms late, {} frames shown {:.1f} to {:.1f} ms apart and {:.1f} to {:.1f} ms after they were due, {} never shown, {} updates in want of a frame, the video's time went {:.0f} ms on, by {:.1f} to {:.1f} ms more than the clock between updates",
             m_id,
             milliseconds(update.now - *m_line_started_at),
             m_updates,
             milliseconds(m_longest_time_between_updates),
+            m_ticks,
+            milliseconds(m_latest_tick),
             m_frames_shown,
             m_milliseconds_between_frames.least.value_or(0),
             m_milliseconds_between_frames.most.value_or(0),

@@ -164,6 +164,22 @@ the suite; run it for each browser, then compare:
 python Fork\bench\capabilities.py capabilities-ladybird capabilities-chrome
 ```
 
+## Checking that a canvas without alpha is opaque
+
+A page that creates its WebGL canvas with `alpha: false` may write anything into the alpha channel: nothing is kept
+of it, and the canvas hides what is behind it. `scenes/alphacheck.html` makes such a context itself (three.js r187
+always asks for alpha, and keeps its canvas opaque on its own), draws three bands of one green over a pale blue
+page, which write an alpha of 1, of 0 and of 0.5, and reads them back. It is not part of the suite:
+
+```powershell
+.\Fork\bench\run-suite.ps1 -Label alphacheck -Scenes alphacheck -Runs 1 -Seconds 2 -Warmup 1 -Monitor DISPLAY1
+```
+
+In the result, `details.alphaBits` is 0 and `details.opaque` is true where the browser gave the page a drawing
+buffer without alpha, and `details.bands` has the pixels read. On the screen the three bands are the same green;
+where the buffer has alpha, the middle one is nearly white and the right one pale. `-Loads 'alpha=1'` asks for a
+drawing buffer with alpha, where the bands are meant to differ.
+
 To see what one extension is worth to a scene, hide it from pages with `LADYBIRD_WEBGL_HIDDEN_EXTENSIONS` (names
 separated by commas) and measure the scene both ways:
 

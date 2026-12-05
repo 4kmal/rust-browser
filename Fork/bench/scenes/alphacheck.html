@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>alphacheck</title>
+<link rel="stylesheet" href="../bench.css">
+</head>
+<body class="scene">
+<script type="module">
+// Not a benchmark: shows whether a WebGL canvas made with alpha: false is opaque.
+//
+// A page that asks for a drawing buffer without alpha may write anything into the alpha channel, because nothing is
+// kept of it. three.js r128, for one, asks for such a buffer unless told otherwise and passes a fourth vertex-colour
+// component through as alpha. A browser that gives the page a buffer with alpha all the same shows such pixels
+// see-through, tinted by the page behind the canvas.
+//
+// Three bands are drawn in the same green over a pale page. The left one writes alpha 1, the middle one alpha 0 and
+// the right one alpha 0.5. All three must look the same, and read back with alpha 255. The result has what was read
+// (details.bands), the context's alpha bits, and details.opaque, which says whether all of it was right.
+//
+// The context is made here and handed to three.js, whose newer versions always ask for alpha themselves. The same
+// page with alpha=1 asks for a drawing buffer with alpha, where the middle band is meant to be see-through.
+//
+// With preserve=1 the context keeps its drawing buffer from frame to frame, and only the first frame draws all three
+// bands: after it, the middle and the right one are what the browser kept, which it must have kept opaque.
+
+import { THREE, createRenderer, numberParam, run } from '../harness.js';
+
+document.body.style.background = '#a9dff0';
+
+const wantsAlpha = numberParam('alpha', 0) === 1;
+const preserves = numberParam('preserve', 0) === 1;
+const canvas = document.createElement('canvas');
+const gl = canvas.getContext('webgl2', {
+    alpha: wantsAlpha,
+    antialias: false,
+    powerPreference: 'high-performance',
+    preserveDrawingBuffer: preserves,
+});
+const renderer = createRenderer({ canvas, context: gl });
+renderer.setClearColor(0x000000, 0);
+const size = renderer.getSize(new THREE.Vector2());
+
+const scene = new THREE.Scene();
+const camera = new THREE.OrthographicCamera(0, 3, 1, 0, -1, 1);
+const alphas = [1, 0, 0.5];
+const bands = alphas.map((alpha, index) => {
+    const material = new THREE.ShaderMaterial({
+        uniforms: { alpha: { value: alpha } },
+        vertexShader: 'void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+        // NB: The colour is multiplied by nothing: what a page that expects an opaque buffer writes.
+        fragmentShader: 'uniform float alpha; void main() { gl_FragColor = vec4(0.16, 0.47, 0.24, alpha); }',
+    });
+    const band = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), material);
+    band.position.set(index + 0.5, 0.5, 0);
+    scene.add(band);
+    return band;
+});
+
+const details = { asked: { alpha: wantsAlpha, preserveDrawingBuffer: preserves } };
+
+function readBands() {
+    const pixel = new Uint8Array(4);
+    details.bands = alphas.map((alpha, index) => {
+        gl.readPixels(Math.floor(size.x * (index + 0.5) / 3), Math.floor(size.y / 2), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        return { wrote: alpha, read: Array.from(pixel) };
+    });
+    details.alphaBits = gl.getParameter(gl.ALPHA_BITS);
+    details.attributes = { alpha: gl.getContextAttributes().alpha, premultipliedAlpha: gl.getContextAttributes().premultipliedAlpha };
+    details.opaque = details.alphaBits === 0 && details.bands.every((band) => band.read[3] === 255);
+}
+
+let framesRead = 0;
+run({
+    name: 'alphacheck',
+    renderer,
+    details,
+    frame() {
+        renderer.render(scene, camera);
+        // NB: Read in the frame that drew it; the drawing buffer is cleared once the frame is shown, unless it is kept.
+        if (framesRead++ < 3)
+            readBands();
+        if (preserves) {
+            renderer.autoClear = false;
+            bands[1].visible = false;
+            bands[2].visible = false;
+        }
+    },
+});
+</script>
+</body>
+</html>

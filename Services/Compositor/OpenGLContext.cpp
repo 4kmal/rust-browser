@@ -494,7 +494,7 @@ void OpenGLContext::create_texture_from_egl_image(ColorBuffer& color_buffer)
 #endif
 
 #ifdef USE_DIRECTX
-bool OpenGLContext::allocate_d3d_color_buffer(ColorBuffer& color_buffer, Gfx::IntSize size, Gfx::PaintingSurface::Origin origin)
+bool OpenGLContext::allocate_d3d_color_buffer(ColorBuffer& color_buffer, Gfx::IntSize size, Gfx::PaintingSurface::Origin origin, bool has_alpha)
 {
     auto d3d11_device = get_d3d11_device(m_impl->display);
     if (!d3d11_device) {
@@ -517,7 +517,16 @@ bool OpenGLContext::allocate_d3d_color_buffer(ColorBuffer& color_buffer, Gfx::In
         return false;
     }
 
-    color_buffer.egl_image = eglCreateImage(m_impl->display, EGL_NO_CONTEXT, EGL_D3D11_TEXTURE_ANGLE, static_cast<EGLClientBuffer>(d3d11_texture.Get()), nullptr);
+    // For a buffer without alpha, ANGLE is told to take the texture as RGB. It then keeps the texture's alpha channel at
+    // 1 whatever the page clears, draws or copies into it, and tells the page that the buffer has no alpha bits. So
+    // Skia and the window server, which read the texture itself, find every pixel opaque.
+    EGLAttrib const attributes_without_alpha[] = { EGL_TEXTURE_INTERNAL_FORMAT_ANGLE, GL_RGB, EGL_NONE };
+    auto client_buffer = static_cast<EGLClientBuffer>(d3d11_texture.Get());
+    color_buffer.egl_image = eglCreateImage(m_impl->display, EGL_NO_CONTEXT, EGL_D3D11_TEXTURE_ANGLE, client_buffer, has_alpha ? nullptr : attributes_without_alpha);
+    if (color_buffer.egl_image == EGL_NO_IMAGE && !has_alpha) {
+        dbgln("Compositor: ANGLE does not take a shared Direct3D texture as one without alpha ({:#x}), so the drawing buffer keeps its alpha", eglGetError());
+        color_buffer.egl_image = eglCreateImage(m_impl->display, EGL_NO_CONTEXT, EGL_D3D11_TEXTURE_ANGLE, client_buffer, nullptr);
+    }
     if (color_buffer.egl_image == EGL_NO_IMAGE) {
         dbgln("Compositor: eglCreateImage for a shared Direct3D texture failed: {:#x}", eglGetError());
         return false;
@@ -613,9 +622,11 @@ bool OpenGLContext::allocate_vkimage_color_buffer(ColorBuffer& color_buffer, Gfx
 #if defined(ENABLE_WEBGL_CPU_PAINTING_SURFACE)
 void OpenGLContext::allocate_cpu_painting_surface(ColorBuffer& color_buffer)
 {
+    // Without alpha, neither the surface that is composited has any, nor the texture that the page draws into.
+    auto has_alpha = m_drawing_buffer_options.alpha;
     color_buffer.painting_surface = Gfx::PaintingSurface::create_with_size(
         m_size,
-        Gfx::BitmapFormat::BGRA8888,
+        has_alpha ? Gfx::BitmapFormat::BGRA8888 : Gfx::BitmapFormat::BGRx8888,
         Gfx::AlphaType::Premultiplied);
 
     eglMakeCurrent(m_impl->display, EGL_NO_SURFACE, EGL_NO_SURFACE, m_impl->context);
@@ -626,14 +637,21 @@ void OpenGLContext::allocate_cpu_painting_surface(ColorBuffer& color_buffer)
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    });
+    specify_cpu_drawing_texture(color_buffer, has_alpha);
+}
 
+void OpenGLContext::specify_cpu_drawing_texture(ColorBuffer const& color_buffer, bool has_alpha)
+{
+    with_texture_bound(GL_TEXTURE_2D, color_buffer.texture, [&] {
         auto has_pixel_buffer_objects = supports_pixel_buffer_objects();
         GLint original_pixel_unpack_buffer = 0;
         if (has_pixel_buffer_objects) {
             glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &original_pixel_unpack_buffer);
             glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
         }
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, m_size.width(), m_size.height(), 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        GLenum format = has_alpha ? GL_RGBA : GL_RGB;
+        glTexImage2D(GL_TEXTURE_2D, 0, format, m_size.width(), m_size.height(), 0, format, GL_UNSIGNED_BYTE, nullptr);
         if (has_pixel_buffer_objects)
             glBindBuffer(GL_PIXEL_UNPACK_BUFFER, original_pixel_unpack_buffer);
     });
@@ -770,9 +788,68 @@ void OpenGLContext::allocate_painting_surface_if_needed()
         }
     }
 
+#    if defined(ENABLE_WEBGL_CPU_PAINTING_SURFACE)
+    // A GL that cannot draw into a texture without alpha gets one with alpha. What is composited is the painting
+    // surface, which has no alpha either way.
+    if (m_impl->uses_cpu_painting_surface && !m_drawing_buffer_options.alpha && glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        dbgln("Compositor: Cannot draw into a texture without alpha, so the drawing buffer keeps its alpha");
+        specify_cpu_drawing_texture(color_buffer, true);
+    }
+#    endif
     VERIFY(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+
+    if (!m_drawing_buffer_options.alpha)
+        clear_new_drawing_buffer_without_alpha();
 #endif
 }
+
+#ifdef ENABLE_WEBGL
+// A page cannot write the alpha of a drawing buffer without alpha, but the memory behind the buffer has an alpha
+// channel all the same, which starts out as 0 and which whoever composites the buffer reads. A clear makes it opaque:
+// the alpha that ANGLE keeps for such a buffer is cleared to 1. The buffers that presenting moves the page onto later
+// are cleared before the page's next frame, or filled with a copy of the frame before, like any other.
+void OpenGLContext::clear_new_drawing_buffer_without_alpha()
+{
+    GLfloat clear_color[4] {};
+    glGetFloatv(GL_COLOR_CLEAR_VALUE, clear_color);
+    auto scissor_test = glIsEnabled(GL_SCISSOR_TEST);
+    auto rasterizer_discard = m_webgl_version == WebGLVersion::WebGL2 && glIsEnabled(GL_RASTERIZER_DISCARD);
+    // NB: With the extension for it, a page gives every draw buffer a write mask of its own, and glColorMask() would
+    //     replace them all, so only the mask of the draw buffer that is cleared is changed.
+    auto has_write_mask_per_draw_buffer = extension_list_contains(GL_EXTENSIONS, "GL_OES_draw_buffers_indexed"sv);
+    GLboolean write_mask[4] {};
+    if (has_write_mask_per_draw_buffer) {
+        GLint write_mask_of_first_draw_buffer[4] {};
+        glGetIntegeri_v(GL_COLOR_WRITEMASK, 0, write_mask_of_first_draw_buffer);
+        for (size_t i = 0; i < 4; ++i)
+            write_mask[i] = write_mask_of_first_draw_buffer[i] ? GL_TRUE : GL_FALSE;
+    } else {
+        glGetBooleanv(GL_COLOR_WRITEMASK, write_mask);
+    }
+
+    if (scissor_test)
+        glDisable(GL_SCISSOR_TEST);
+    if (rasterizer_discard)
+        glDisable(GL_RASTERIZER_DISCARD);
+    if (has_write_mask_per_draw_buffer)
+        glColorMaskiOES(0, GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    else
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glClearColor(0, 0, 0, 0);
+
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    glClearColor(clear_color[0], clear_color[1], clear_color[2], clear_color[3]);
+    if (has_write_mask_per_draw_buffer)
+        glColorMaskiOES(0, write_mask[0], write_mask[1], write_mask[2], write_mask[3]);
+    else
+        glColorMask(write_mask[0], write_mask[1], write_mask[2], write_mask[3]);
+    if (rasterizer_discard)
+        glEnable(GL_RASTERIZER_DISCARD);
+    if (scissor_test)
+        glEnable(GL_SCISSOR_TEST);
+}
+#endif
 
 void OpenGLContext::set_size(Gfx::IntSize const& size)
 {
@@ -1012,10 +1089,12 @@ size_t OpenGLContext::next_color_buffer_index_after(size_t presented_index) cons
 
 bool OpenGLContext::allocate_color_buffer(ColorBuffer& color_buffer)
 {
-    return allocate_shared_color_buffer(color_buffer, m_size, Gfx::PaintingSurface::Origin::BottomLeft);
+    return allocate_shared_color_buffer(color_buffer, m_size, Gfx::PaintingSurface::Origin::BottomLeft, m_drawing_buffer_options.alpha);
 }
 
-bool OpenGLContext::allocate_shared_color_buffer([[maybe_unused]] ColorBuffer& color_buffer, [[maybe_unused]] Gfx::IntSize size, [[maybe_unused]] Gfx::PaintingSurface::Origin origin)
+// FIXME: Only Direct3D makes a buffer without alpha. With IOSurface and with Vulkan, a context that asked for none
+//        still gets a buffer whose alpha the page writes and the compositor reads.
+bool OpenGLContext::allocate_shared_color_buffer([[maybe_unused]] ColorBuffer& color_buffer, [[maybe_unused]] Gfx::IntSize size, [[maybe_unused]] Gfx::PaintingSurface::Origin origin, [[maybe_unused]] bool has_alpha)
 {
 #    if defined(AK_OS_MACOS)
     allocate_iosurface_color_buffer(color_buffer, size, origin);
@@ -1023,7 +1102,7 @@ bool OpenGLContext::allocate_shared_color_buffer([[maybe_unused]] ColorBuffer& c
 #    elif defined(USE_VULKAN_DMABUF_IMAGES)
     return allocate_vkimage_color_buffer(color_buffer, size, origin);
 #    elif defined(USE_DIRECTX)
-    return allocate_d3d_color_buffer(color_buffer, size, origin);
+    return allocate_d3d_color_buffer(color_buffer, size, origin, has_alpha);
 #    else
     return false;
 #    endif
@@ -1116,7 +1195,8 @@ bool OpenGLContext::copy_image_into_bound_texture([[maybe_unused]] SkImage const
     if (m_impl->upload_color_buffer_size != size) {
         free_color_buffer(upload_color_buffer);
         m_impl->upload_color_buffer_size = {};
-        if (!allocate_shared_color_buffer(upload_color_buffer, size, Gfx::PaintingSurface::Origin::TopLeft))
+        // NB: An upload keeps the alpha of the image that Skia draws for it.
+        if (!allocate_shared_color_buffer(upload_color_buffer, size, Gfx::PaintingSurface::Origin::TopLeft, true))
             return false;
         m_impl->upload_color_buffer_size = size;
     }

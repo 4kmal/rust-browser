@@ -85,14 +85,15 @@ private:
     bool m_drawing_buffer_needs_allocation { true };
     NonnullOwnPtr<Impl> m_impl;
     WebGLVersion m_webgl_version;
-    [[maybe_unused]] DrawingBufferOptions m_drawing_buffer_options;
+    DrawingBufferOptions m_drawing_buffer_options;
 
     void free_surface_resources();
     void free_color_buffer(ColorBuffer&);
     bool allocate_color_buffer(ColorBuffer&);
     size_t next_color_buffer_index_after(size_t presented_index) const;
-    bool allocate_shared_color_buffer(ColorBuffer&, Gfx::IntSize, Gfx::PaintingSurface::Origin);
+    bool allocate_shared_color_buffer(ColorBuffer&, Gfx::IntSize, Gfx::PaintingSurface::Origin, bool has_alpha);
     void attach_color_buffer_to_default_framebuffer(ColorBuffer const&);
+    void clear_new_drawing_buffer_without_alpha();
     u32 color_buffer_texture_target() const;
     bool supports_copy_texture();
     bool is_webgl2_or_has_enabled_extension(StringView) const;
@@ -103,7 +104,7 @@ private:
     bool allocate_vkimage_color_buffer(ColorBuffer&, Gfx::IntSize, Gfx::PaintingSurface::Origin);
 #endif
 #if defined(USE_DIRECTX)
-    bool allocate_d3d_color_buffer(ColorBuffer&, Gfx::IntSize, Gfx::PaintingSurface::Origin);
+    bool allocate_d3d_color_buffer(ColorBuffer&, Gfx::IntSize, Gfx::PaintingSurface::Origin, bool has_alpha);
     bool create_frame_fence();
     bool order_compositing_after_drawing();
     void note_time_spent_on_sync(AK::Duration);
@@ -113,6 +114,7 @@ private:
 #endif
 #if defined(ENABLE_WEBGL_CPU_PAINTING_SURFACE)
     void allocate_cpu_painting_surface(ColorBuffer&);
+    void specify_cpu_drawing_texture(ColorBuffer const&, bool has_alpha);
     void copy_default_framebuffer_to_cpu_painting_surface();
 #endif
 };

@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<link rel="match" href="../expected/webgl-context-without-alpha-is-opaque-ref.html">
+<style>
+    body { margin: 0; background: white; }
+    #behind { width: 100px; height: 100px; background: magenta; }
+    canvas { display: block; }
+</style>
+<!-- The canvas has no alpha, so the green that it is cleared to covers the magenta behind it, although the clear
+     color's own alpha is 0. -->
+<div id="behind"><canvas id="canvas" width="100" height="100"></canvas></div>
+<script>
+    const gl = canvas.getContext("webgl", { alpha: false });
+    gl.clearColor(0, 1, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+            document.documentElement.classList.remove("reftest-wait");
+        });
+    });
+</script>
+</html>

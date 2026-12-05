@@ -1538,3 +1538,60 @@ taken out again.
   more pictures than there were frames, so parts of a frame went up at different times. The same runs have the
   other ways: `late-text-nowait` is the behaviour before, `late-text-inline` is what was kept, and
   `late-text-later` is the showing put off.
+
+## A canvas without alpha is opaque, 6 December 2026
+
+Not a change to speed. A three.js game (r128) had its trees, houses, people and much of its ground in white or a
+pale blue, the colour of the page behind the canvas, where Chrome draws them in their own colours. The game creates
+its WebGL canvas the way that version of three.js does unless told otherwise, with `alpha: false`, and its meshes
+write 0 into alpha, which keeps other data for them. The browser never told the GPU process what a page asked for:
+every drawing buffer had alpha, and the canvas showed the page through those pixels. `getContextAttributes()` said
+`alpha: false` all the while, and `ALPHA_BITS` said 8.
+
+`scenes/alphacheck.html` draws three bands of one green, (41, 120, 61), over a page of (169, 223, 240), in a context
+that it creates with `alpha: false`. What the page read back, and what a picture of the window had:
+
+| | `ALPHA_BITS` | Wrote alpha 1 | Wrote alpha 0 | Wrote alpha 0.5 | In the window |
+|---|---|---|---|---|---|
+| Before (`alphacheck-before`) | 8 | 41, 120, 61, 255 | 41, 120, 61, 0 | 41, 120, 61, 127 | (41, 120, 61), (210, 255, 255), (126, 232, 181) |
+| With the change (`alphacheck-after`) | 0 | 41, 120, 61, 255 | 41, 120, 61, 255 | 41, 120, 61, 255 | (41, 120, 61) three times |
+| Chromium 156 (`alphacheck-chromium`) | 0 | 41, 120, 61, 255 | 41, 120, 61, 255 | 41, 120, 61, 255 | not pictured |
+
+The window's colours before are the band's colour added to the page's, as for a premultiplied pixel that covers
+nothing or half. With `LADYBIRD_WEBGL_CONTEXT_ALPHA=ignore` the build with the change gave the first row again. The
+Chromium is the one inside the Claude desktop app, on the same PC and GPU. With a drawing buffer that the page asked
+to keep (`alphacheck-preserve`), the two bands that were drawn once and kept from then on read the same as the row
+with the change.
+
+The game then had its models in their colours. Held at its highest quality level and at its daytime in both browsers,
+and with a window of one size, the picture of the build and Chromium's agreed to within 9 in 255 at twelve
+points that do not move (a tree's crown (118, 171, 99) and (118, 172, 98), a crate (239, 192, 126) and
+(237, 190, 124)). Left to itself, the game lowers its quality where frames are slow, and looks paler in this browser
+for that.
+
+### The change
+
+The page's `alpha` and `premultipliedAlpha` now reach the GPU process with the rest of what it asks of a context.
+For a context without alpha, the Direct3D texture that the page draws into, and that the window server reads, is
+given to ANGLE as an RGB texture (`EGL_TEXTURE_INTERNAL_FORMAT_ANGLE`). ANGLE then keeps the texture's alpha
+channel at 1 through every clear, draw and copy, and tells the page that the buffer has no alpha bits, so nothing
+that reads the texture needs to know. A new buffer is cleared once, since its memory starts with an alpha of 0 that
+the page can never change. The drawing buffer that page tests use, a texture read back into memory, is made
+without alpha in the same way.
+
+### Tests
+
+`Text/input/WebGL/context-alpha-false.html` reads a drawing buffer without alpha after a clear to alpha 0, after a
+shader wrote 0, after a blit from a framebuffer with alpha 0, after a resize, and through `drawImage()` into a 2D
+canvas, for WebGL 1 and 2, next to a buffer with alpha. `Ref/input/webgl-context-without-alpha-is-opaque.html`
+puts such a canvas, cleared to a green with alpha 0, over magenta. Both run on the buffer in memory: no test here
+runs on Direct3D, which is what the scene above and the game were for. The 44 page tests for WebGL and the WebGL
+tests of the GPU process's core pass.
+
+### What this leaves
+
+- **`premultipliedAlpha: false` is not acted on.** The GPU process is told, and still composites the canvas as
+  premultiplied.
+- **Only Direct3D.** With IOSurface (macOS) and with Vulkan images (Linux with a GPU), a context that asked for no
+  alpha still gets a buffer with it.
+- **`antialias: true` still draws without multisampling**, so edges are more jagged than Chrome's.

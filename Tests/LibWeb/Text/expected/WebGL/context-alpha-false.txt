@@ -1,0 +1,42 @@
+webgl, alpha: false
+    getContextAttributes().alpha: false
+    ALPHA_BITS: 0
+    before anything is drawn: 0,0,0,255
+    cleared to 0,1,0,0: 0,255,0,255
+    a shader wrote 0,0,1,0: 0,0,255,255
+    after a resize: 0,0,0,255
+    cleared to 1,0,0,0 after the resize: 255,0,0,255
+    drawn into a 2D canvas: 255,0,0,255
+    errors: 0
+webgl2, alpha: false
+    getContextAttributes().alpha: false
+    ALPHA_BITS: 0
+    before anything is drawn: 0,0,0,255
+    cleared to 0,1,0,0: 0,255,0,255
+    a shader wrote 0,0,1,0: 0,0,255,255
+    blitted from a framebuffer cleared to 1,1,0,0: 255,255,0,255
+    after a resize: 0,0,0,255
+    cleared to 1,0,0,0 after the resize: 255,0,0,255
+    drawn into a 2D canvas: 255,0,0,255
+    errors: 0
+webgl, alpha: true
+    getContextAttributes().alpha: true
+    ALPHA_BITS: 8
+    before anything is drawn: 0,0,0,0
+    cleared to 0,1,0,0: 0,255,0,0
+    a shader wrote 0,0,1,0: 0,0,255,0
+    after a resize: 0,0,0,0
+    cleared to 1,0,0,0 after the resize: 255,0,0,0
+    drawn into a 2D canvas: 0,0,0,0
+    errors: 0
+webgl2, alpha: true
+    getContextAttributes().alpha: true
+    ALPHA_BITS: 8
+    before anything is drawn: 0,0,0,0
+    cleared to 0,1,0,0: 0,255,0,0
+    a shader wrote 0,0,1,0: 0,0,255,0
+    blitted from a framebuffer cleared to 1,1,0,0: 255,255,0,0
+    after a resize: 0,0,0,0
+    cleared to 1,0,0,0 after the resize: 255,0,0,0
+    drawn into a 2D canvas: 0,0,0,0
+    errors: 0

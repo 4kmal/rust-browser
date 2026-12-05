@@ -67,6 +67,7 @@ set(SOURCES
     Sinks/AudioPlaybackSink.cpp
     Sinks/DisplayingVideoSink.cpp
     Sinks/RemoteVideoSink.cpp
+    Sinks/VideoCadenceLog.cpp
     TimeRanges.cpp
     Track.cpp
     VideoPresentation/VideoPresentationClientConnection.cpp

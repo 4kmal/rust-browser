@@ -44,6 +44,7 @@ set(TEST_SOURCES
     TestRemoteVideoNode.cpp
     TestSourceBufferDemuxer.cpp
     TestTimeRanges.cpp
+    TestVideoCadenceLog.cpp
     TestVideoEncoder.cpp
     TestVideoFramePool.cpp
     TestVorbisDecode.cpp

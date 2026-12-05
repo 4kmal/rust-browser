@@ -251,6 +251,19 @@ start apart, without the pauses between them, and ends when the last is over:
 it showed and how many it left out, and `details.worstStart` the most that one start left out. The frame rates of
 such a run are of no use: they have the pauses in them.
 
+What the browser did with the frames is in its own log. With `-Environment 'LADYBIRD_VIDEO_LOG=1' -KeepLog` a run
+keeps the browser's output in `results/logs/<label>-run<N>.log`, and every video that plays has a line there for
+each second:
+
+```
+Video 1: 1000 ms, 120 updates at most 17.2 ms apart, 57 frames shown 1.4 to 33.8 ms apart and 0.0 to 16.8 ms after they were due, 4 never shown, 0 updates in want of a frame, the video's time went 1000 ms on, by -1.1 to 1.3 ms more than the clock between updates
+```
+
+An update is one look at which frame is due. A frame was never shown when the same update took the one after it as
+well. An update was in want of a frame when the time of the frame on show was over and the decoder had none ready,
+which is a decoder that does not keep up. The last two numbers are how far the video's clock jumped against the wall
+clock from one update to the next; the clock of a video with sound follows the sound device.
+
 | Clip | What it is |
 |---|---|
 | `cadence-720p60` | 30 s, 1280x720 at 60 frames a second, VP9, no sound: the browser's own clock sets the pace |

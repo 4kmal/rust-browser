@@ -23,6 +23,8 @@ DisplayingVideoSink::DisplayingVideoSink(MediaTimeReader time_reader)
     : m_time_reader(move(time_reader))
 {
     m_reported_freshness = freshness();
+    if (VideoCadenceLog::is_wanted())
+        m_cadence_log = VideoCadenceLog {};
 }
 
 DisplayingVideoSink::~DisplayingVideoSink()
@@ -215,6 +217,12 @@ DisplayingVideoSinkUpdateResult DisplayingVideoSink::update(MonotonicTime now)
     if (m_current_frame)
         last_passed_timestamp = m_current_frame->timestamp();
 
+    // For the log: the frames that this update took from the input because their time had come, which it does not
+    // count while it looks for the frame that a seek is to end at.
+    u64 frames_taken_as_due = 0;
+    auto frame_shown_before = m_current_frame;
+    auto counts_frames_never_shown = !m_seek_resolution_is_pending_frame_at_target && m_seek_status == SeekStatus::None;
+
     auto last_status = PipelineStatus::Pending;
     auto seek_resolved_during_this_update = false;
     while (true) {
@@ -273,6 +281,7 @@ DisplayingVideoSinkUpdateResult DisplayingVideoSink::update(MonotonicTime now)
                     m_next_frame = move(next.frame);
                     m_input->consume();
                     m_cached_frames_are_discontinuous = true;
+                    ++frames_taken_as_due;
                     continue;
                 }
                 if (last_status != PipelineStatus::HaveData)
@@ -282,6 +291,7 @@ DisplayingVideoSinkUpdateResult DisplayingVideoSink::update(MonotonicTime now)
         m_current_frame = m_next_frame.release_nonnull();
         m_cached_frames_are_discontinuous = false;
         new_frame_available = true;
+        ++frames_taken_as_due;
         last_passed_timestamp = m_current_frame->timestamp();
         if (m_seek_resolution_is_pending_frame_at_target)
             passed_frame_count = 1;
@@ -338,6 +348,26 @@ DisplayingVideoSinkUpdateResult DisplayingVideoSink::update(MonotonicTime now)
     m_last_update_may_require_updates = may_require_updates;
     if (may_require_updates && updates_were_stopped && !new_frame_available && m_on_present_needed)
         m_on_present_needed();
+
+    if (m_cadence_log.has_value()) {
+        auto shows_another_frame = m_current_frame != nullptr && m_current_frame != frame_shown_before;
+        VideoCadenceUpdate cadence_update {
+            .now = now,
+            .media_time = current_time,
+            .is_advancing = time_state.is_advancing,
+            .shown_frame_timestamp = {},
+            .frames_never_shown = 0,
+            .wanted_a_frame = false,
+        };
+        if (shows_another_frame)
+            cadence_update.shown_frame_timestamp = m_current_frame->timestamp();
+        if (counts_frames_never_shown && frames_taken_as_due > 0)
+            cadence_update.frames_never_shown = frames_taken_as_due - (shows_another_frame ? 1 : 0);
+        cadence_update.wanted_a_frame = time_state.is_advancing && m_seek_status == SeekStatus::None && m_next_frame == nullptr
+            && !is_terminal(last_status) && (m_current_frame == nullptr || current_time >= m_current_frame->end());
+        if (auto line = m_cadence_log->updated(cadence_update); line.has_value())
+            warnln("{}", *line);
+    }
 
     report_freshness_if_changed();
     return {

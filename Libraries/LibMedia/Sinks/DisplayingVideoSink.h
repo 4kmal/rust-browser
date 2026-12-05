@@ -17,6 +17,7 @@
 #include <LibMedia/Forward.h>
 #include <LibMedia/MediaTime.h>
 #include <LibMedia/PipelineStatus.h>
+#include <LibMedia/Sinks/VideoCadenceLog.h>
 #include <LibMedia/Sinks/VideoSink.h>
 #include <LibMedia/Sinks/VideoSinkTicking.h>
 
@@ -117,6 +118,9 @@ private:
     Freshness freshness() const;
     Freshness m_reported_freshness;
     bool m_last_update_may_require_updates { false };
+
+    // What LADYBIRD_VIDEO_LOG=1 prints of this sink.
+    Optional<VideoCadenceLog> m_cadence_log;
 };
 
 }

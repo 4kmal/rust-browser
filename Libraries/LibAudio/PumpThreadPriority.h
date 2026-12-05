@@ -45,8 +45,9 @@ public:
 
 private:
     Kind m_kind { Kind::Unchanged };
-    void* m_task { nullptr };
-    int m_priority_before { 0 };
+    // NB: Only Windows has anything to give back, and a compiler elsewhere would say that these are never used.
+    [[maybe_unused]] void* m_task { nullptr };
+    [[maybe_unused]] int m_priority_before { 0 };
 };
 
 }

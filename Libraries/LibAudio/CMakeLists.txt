@@ -7,6 +7,7 @@ set(SOURCES
     PlaybackStream.cpp
     PumpLog.cpp
     PumpPacing.cpp
+    PumpThreadPriority.cpp
     RecordStream.cpp
     RemotePlaybackStream.cpp
     RemoteRecordStream.cpp
@@ -43,6 +44,6 @@ if (APPLE)
 endif()
 
 if (WIN32)
-    # timeBeginPeriod(), for the pump's waits.
-    target_link_libraries(LibAudio PRIVATE winmm)
+    # timeBeginPeriod(), for the pump's waits, and the multimedia class scheduler, for its priority.
+    target_link_libraries(LibAudio PRIVATE winmm avrt)
 endif()

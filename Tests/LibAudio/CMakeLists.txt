@@ -4,6 +4,7 @@ set(TEST_SOURCES
     TestPlaybackStream.cpp
     TestPumpLog.cpp
     TestPumpPacing.cpp
+    TestPumpThreadPriority.cpp
     TestSharedAudioFrameRing.cpp
     TestSpscAudioFrameRing.cpp
 )

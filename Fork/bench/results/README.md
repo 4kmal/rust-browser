@@ -1680,8 +1680,44 @@ With `LADYBIRD_AUDIO_PUMP_WAIT=coarse` the build with the change was 160 ms behi
 of silence in most seconds.
 
 The sound of a second takes the pump about half a second to make, on a PC whose other programs keep it at 80%:
-more than the 0.3 s that the same graph takes offline, and with little room left. That is the next thing to look at.
+more than the 0.3 s that the same graph takes offline.
 
 Tests: `TestLibAudio` has when rounds are due (after a short round, a long one, and one that something woke the pump
 for), the lines of the log, and the count of silence as the page's side of a ring sees it; `TestAudioServer` has that
 the mixer counts what a playing stream lacks.
+
+### The thread that makes the sound runs ahead of ordinary threads
+
+The pump ran at the priority of every other thread. On a PC whose processors all have work, it waited its turn like
+the rest. `load.py` keeps every logical processor busy (32 here) at normal priority; with it running, 15 seconds of
+the scene:
+
+| | Silence played | Rounds at most apart | A wait at most late | A second of sound made in | Behind after 12 s |
+|---|---:|---:|---:|---:|---:|
+| At normal priority (`audiograph-load-noprio`) | 1230 ms | 108.6 ms | 27.4 ms | 757 ms (at most 864) | 959 ms |
+| As a "Pro Audio" task (`audiograph-load-prio`) | none | 20.9 ms | 1.9 ms | 492 ms (at most 573) | -2 ms |
+
+The pump now joins the "Pro Audio" task of Windows' Multimedia Class Scheduler Service, as the thread that plays the
+sound in the audio process does. The service runs such a thread ahead of ordinary ones, and takes the priority away
+for a while from one that uses a processor without pause, so a page whose sound costs more to make than it lasts
+cannot hold a processor with it. Where the service refuses the thread, it gets the highest priority of its process
+instead. `LADYBIRD_THREAD_PRIORITIES=off` is the first row. Without `load.py` the two measured alike, with no
+silence either way.
+
+### The game
+
+The three.js game that this began with was then played for 99 seconds in the build, its output turned down by a
+script: after the first second, which has the 32 ms before the first sound is made, the log has no silence, rounds
+at most 16 to 22 ms apart, and a second of sound made in 430 to 580 ms; the clock of its context was never behind
+the wall clock, and never stood still for more than 10 ms. In 50 seconds the game made 1,626 oscillators, 2,056
+gains, 408 buffer sources, 284 filters and one convolver.
+
+### What this leaves
+
+- **A second of sound still takes about half a second to make** for such a graph, which leaves less than half of
+  one processor to spare. Most of it is the convolver: with `ir=0` the scene's second takes 0.09 s offline and 110
+  to 150 ms played. The convolver multiplies every block of 128 samples with each of the 965 blocks of a 2.8 second
+  impulse; Chromium's works in blocks that grow along the impulse.
+- **The context's sample rate is 44,100 Hz whatever the device plays**, and its sound is stretched to the device's
+  rate with a straight line between samples.
+- **`baseLatency` and `outputLatency` are 0.**

@@ -9,6 +9,7 @@
 #include <LibAudio/ClientConnection.h>
 #include <LibAudio/PumpLog.h>
 #include <LibAudio/PumpPacing.h>
+#include <LibAudio/PumpThreadPriority.h>
 #include <LibAudio/RemotePlaybackStream.h>
 #include <LibAudio/RemoteRecordStream.h>
 
@@ -429,6 +430,10 @@ void ClientConnection::pump_thread_main()
     Optional<PumpLog> log;
     if (PumpLog::is_wanted())
         log = PumpLog {};
+    // The pump's work is due within milliseconds; see PumpThreadPriority.
+    PumpThreadPriority priority;
+    if (log.has_value())
+        warnln("Audio pump: runs {}", priority.description());
     AK::Duration waited;
     AK::Duration meant_to_wait;
     // Rounds a period apart, with timeouts that end when they are meant to; see PumpPacing.

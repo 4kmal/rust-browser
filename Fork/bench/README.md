@@ -206,6 +206,16 @@ between, and its clock falls behind by what it could not render. `details.longes
 clock stood still. `-Loads 'wave=sine', 'voice=sine'` takes the cost of the other wave shapes out of the graph, and
 `ir=0` the convolver. What reaches the loudspeakers is turned down until it can hardly be heard (`volume=0.002`).
 
+With `-Environment 'LADYBIRD_AUDIO_LOG=1' -KeepLog` the thread that makes the sound prints once a second how it kept
+up, into `results/logs/<label>-run1.log`: how often it came round, how late, how long it took to make the sound, and
+how much the loudspeakers got as silence. To see how it does on a PC with no processor to spare, start
+
+```powershell
+python Fork\bench\load.py 45
+```
+
+in another terminal first: it keeps every logical processor busy for 45 seconds.
+
 ## Looking at stalls
 
 An average hides a page that runs smoothly for a second and then stands still for half of one. With `series=1` a
@@ -316,6 +326,7 @@ python Fork\bench\drawn.py drawn
 | `capabilities.py` | Compares what the WebGL of two browsers, or of two builds, offers a page |
 | `stalls.py` | Lists the long frames of runs that recorded the time of every frame |
 | `drawn.py` | Shows how many WebGL frames the GPU process executed, and how far ahead of it the page was |
+| `load.py` | Keeps every logical processor busy for a while, to measure against |
 | `window-manager.py` | Times the passes of Windows' window manager, the most frames a second that anything can show |
 | `on-screen.py` | Counts how often the picture on one monitor changes, without looking at the picture |
 | `results/` | Recorded results; see [results/README.md](results/README.md) |

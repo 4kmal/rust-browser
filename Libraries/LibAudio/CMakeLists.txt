@@ -5,6 +5,7 @@ set(SOURCES
     NullPlaybackStream.cpp
     OutputSession.cpp
     PlaybackStream.cpp
+    PumpLog.cpp
     RecordStream.cpp
     RemotePlaybackStream.cpp
     RemoteRecordStream.cpp

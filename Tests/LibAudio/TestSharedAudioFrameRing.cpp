@@ -119,6 +119,27 @@ TEST_CASE(mixing_pop_scales_and_accumulates)
     EXPECT_EQ(consumer.frames_available(), 0u);
 }
 
+TEST_CASE(the_producer_sees_the_frames_that_the_consumer_missed)
+{
+    auto producer = MUST(Audio::SharedAudioFrameRing::create(SAMPLE_RATE, CHANNEL_COUNT, 8));
+    auto consumer = map_consumer_side(producer);
+    EXPECT_EQ(producer.frames_missed(), 0u);
+
+    consumer.count_frames_missed(5);
+    consumer.count_frames_missed(7);
+    EXPECT_EQ(producer.frames_missed(), 12u);
+
+    // The count is not part of the ring's frames, which it leaves alone.
+    EXPECT_EQ(producer.try_push(make_frames(0, 6)), 6u);
+    Vector<float> output;
+    output.resize(6 * CHANNEL_COUNT);
+    EXPECT_EQ(consumer.try_pop(output), 6u);
+    for (u64 frame = 0; frame < 6; ++frame)
+        for (u32 channel = 0; channel < CHANNEL_COUNT; ++channel)
+            EXPECT_EQ(output[frame * CHANNEL_COUNT + channel], sample_for_frame(frame, channel));
+    EXPECT_EQ(producer.frames_missed(), 12u);
+}
+
 TEST_CASE(mixing_pop_wraps_with_six_channels)
 {
     // Eight frames of six channels hold 48 samples, which is not a power of two.

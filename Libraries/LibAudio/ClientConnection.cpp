@@ -7,6 +7,7 @@
 #include <AK/AnyOf.h>
 #include <AK/NeverDestroyed.h>
 #include <LibAudio/ClientConnection.h>
+#include <LibAudio/PumpLog.h>
 #include <LibAudio/RemotePlaybackStream.h>
 #include <LibAudio/RemoteRecordStream.h>
 
@@ -423,6 +424,12 @@ void ClientConnection::pump_thread_main()
     Vector<NonnullRefPtr<RemotePlaybackStream>> streams;
     Vector<NonnullRefPtr<RemoteRecordStream>> record_streams;
     Vector<CaptureRing> capture_rings;
+    // What LADYBIRD_AUDIO_LOG=1 asks for; see PumpLog.
+    Optional<PumpLog> log;
+    if (PumpLog::is_wanted())
+        log = PumpLog {};
+    AK::Duration waited;
+    AK::Duration meant_to_wait;
     MutexLocker locker(m_pump_mutex);
     while (!m_pump_should_exit) {
         streams.clear_with_capacity();
@@ -437,13 +444,31 @@ void ClientConnection::pump_thread_main()
 
         if (streams.is_empty() && m_record_streams.is_empty()) {
             m_pump_condition.wait();
+            // NB: The time without streams is not a round that came late.
+            if (log.has_value())
+                log = PumpLog {};
+            waited = {};
+            meant_to_wait = {};
             continue;
         }
 
         auto period = m_pump_period;
         locker.unlock();
-        for (auto& stream : streams)
-            stream->fill(scratch);
+        if (log.has_value())
+            log->begin_round(MonotonicTime::now(), waited, meant_to_wait);
+        for (auto& stream : streams) {
+            if (!log.has_value()) {
+                (void)stream->fill(scratch);
+                continue;
+            }
+            auto fill_began_at = MonotonicTime::now();
+            auto report = stream->fill(scratch);
+            log->filled(report, MonotonicTime::now() - fill_began_at);
+        }
+        if (log.has_value()) {
+            if (auto line = log->end_round(MonotonicTime::now()); line.has_value())
+                warnln("{}", *line);
+        }
         for (auto& [stream_id, ring] : capture_rings) {
             auto frames_available = ring.frames_available();
             if (frames_available == 0)
@@ -469,8 +494,20 @@ void ClientConnection::pump_thread_main()
         capture_rings.clear_with_capacity();
         locker.lock();
 
-        if (!m_pump_woken && !m_pump_should_exit)
-            (void)m_pump_condition.wait_for(period);
+        waited = {};
+        meant_to_wait = {};
+        if (!m_pump_woken && !m_pump_should_exit) {
+            if (!log.has_value()) {
+                (void)m_pump_condition.wait_for(period);
+                continue;
+            }
+            auto wait_began_at = MonotonicTime::now();
+            // NB: A wait that was ended by a wake is not measured against the period: it was not meant to last it.
+            if (!m_pump_condition.wait_for(period)) {
+                waited = MonotonicTime::now() - wait_began_at;
+                meant_to_wait = period;
+            }
+        }
     }
 }
 

@@ -13,6 +13,7 @@
 #include <LibAudio/Export.h>
 #include <LibAudio/OutputSession.h>
 #include <LibAudio/PlaybackStream.h>
+#include <LibAudio/PumpLog.h>
 #include <LibAudio/SharedAudioFrameRing.h>
 #include <LibCore/Forward.h>
 
@@ -38,7 +39,7 @@ public:
     u64 stream_id() const { return m_stream_id; }
 
     // Pump thread. Tops the ring up to the target latency; stops asking after an empty return until notified.
-    void fill(Vector<float>& scratch);
+    PumpFillReport fill(Vector<float>& scratch);
 
     // Control thread. The server has played this stream's ring out, or abandoned the drain for a resume or discard.
     void drain_completed();

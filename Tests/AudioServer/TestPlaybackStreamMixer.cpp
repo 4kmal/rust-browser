@@ -736,3 +736,43 @@ TEST_CASE(letting_go_of_the_mixer_reports_every_audible_group_inaudible)
     fixture.mixer->report_every_group_inaudible();
     EXPECT(fixture.audibility_reports == (Vector<AudibilityReport> { { AUTHORIZED_GROUP, AUDIBLE }, { AUTHORIZED_GROUP, INAUDIBLE } }));
 }
+
+TEST_CASE(what_a_playing_client_did_not_write_in_time_is_counted_as_missed)
+{
+    MixerFixture fixture;
+    auto client = fixture.add_client(1);
+    EXPECT_EQ(client.try_push(constant_frames(16, 1.0f)), 16u);
+    fixture.mixer->resume_client(1);
+    EXPECT_EQ(client.frames_missed(), 0u);
+
+    // The device wants 32 frames and finds 16, then none.
+    (void)fixture.device->render(32);
+    EXPECT_EQ(client.frames_missed(), 16u);
+    (void)fixture.device->render(32);
+    EXPECT_EQ(client.frames_missed(), 48u);
+
+    // A client that has all the device wants misses nothing.
+    EXPECT_EQ(client.try_push(constant_frames(32, 1.0f)), 32u);
+    (void)fixture.device->render(32);
+    EXPECT_EQ(client.frames_missed(), 48u);
+}
+
+TEST_CASE(only_a_client_that_plays_is_counted_as_missing_frames)
+{
+    MixerFixture fixture;
+    auto drained_client = fixture.add_client(1);
+    auto suspended_client = fixture.add_client(2);
+    auto unheard_client = fixture.add_client(3, 1.0f, OTHER_GROUP);
+    EXPECT_EQ(drained_client.try_push(constant_frames(16, 1.0f)), 16u);
+    fixture.mixer->resume_client(1);
+    fixture.mixer->resume_client(3);
+    fixture.mixer->drain_client(1, [] { });
+    fixture.pump();
+
+    (void)fixture.device->render(32);
+    // A client that drains is meant to run out, and one that is suspended is not asked.
+    EXPECT_EQ(drained_client.frames_missed(), 0u);
+    EXPECT_EQ(suspended_client.frames_missed(), 0u);
+    // A client that plays without being heard is asked like any other.
+    EXPECT_EQ(unheard_client.frames_missed(), 32u);
+}

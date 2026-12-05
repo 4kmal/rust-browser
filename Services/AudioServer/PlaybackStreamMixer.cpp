@@ -403,6 +403,11 @@ ReadonlySpan<float> PlaybackStreamMixer::MixState::mix_into(Span<float> buffer, 
             } else {
                 consumed_frames = client.ring.discard(buffer.size() / client.ring.channel_count());
             }
+            // What a playing client did not write in time is silence in what the device plays. A client that drains is
+            // meant to run out.
+            auto wanted_frames = buffer.size() / client.ring.channel_count();
+            if (client.state == ClientState::Playing && consumed_frames < wanted_frames)
+                client.ring.count_frames_missed(wanted_frames - consumed_frames);
             if (consumed_frames > 0)
                 client.played_at_ns = (buffer_starts_playing_at + AK::Duration::from_time_units(static_cast<i64>(consumed_frames), 1, client.ring.sample_rate())).nanoseconds();
             if (client.state == ClientState::Draining && client.ring.frames_available() == 0) {

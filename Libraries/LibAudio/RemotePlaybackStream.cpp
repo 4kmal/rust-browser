@@ -159,8 +159,9 @@ NonnullRefPtr<Core::ThreadedPromise<void>> RemotePlaybackStream::set_volume(doub
     return promise;
 }
 
-void RemotePlaybackStream::fill(Vector<float>& scratch)
+PumpFillReport RemotePlaybackStream::fill(Vector<float>& scratch)
 {
+    PumpFillReport report;
     size_t room_frames = 0;
     u32 channel_count = 0;
     u64 notifications_before_request = 0;
@@ -169,11 +170,15 @@ void RemotePlaybackStream::fill(Vector<float>& scratch)
     {
         MutexLocker locker(m_mutex);
         if (m_state != State::Playing || m_waiting_for_data)
-            return;
+            return report;
         VERIFY(m_ring.has_value());
         auto buffered_frames = m_ring->frame_capacity() - m_ring->frames_free();
+        report.asked = true;
+        report.sample_rate = m_sample_specification.sample_rate();
+        report.buffered_frames = buffered_frames;
+        report.missed_frames = m_ring->frames_missed();
         if (buffered_frames >= m_fill_target_frames)
-            return;
+            return report;
         room_frames = m_fill_target_frames - buffered_frames;
         channel_count = m_ring->channel_count();
         notifications_before_request = m_data_notification_count;
@@ -191,14 +196,16 @@ void RemotePlaybackStream::fill(Vector<float>& scratch)
         // notification that already came.
         if (m_state == State::Playing && m_data_notification_count == notifications_before_request)
             m_waiting_for_data = true;
-        return;
+        return report;
     }
     MutexLocker locker(m_mutex);
     // A discard that landed while the callback ran means these frames were never wanted.
     if (m_state != State::Playing)
-        return;
+        return report;
     auto pushed_frames = m_ring->try_push(written);
     VERIFY(pushed_frames * channel_count == written.size());
+    report.written_frames = pushed_frames;
+    return report;
 }
 
 void RemotePlaybackStream::drain_completed()

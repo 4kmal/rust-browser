@@ -81,6 +81,8 @@ public:
     u64 frames_written() const { return m_header->tail.load(AK::MemoryOrder::memory_order_relaxed); }
     // Monotonic and never past what was written; extrapolates from the anchor while the consumer was playing. Any thread.
     u64 estimate_frames_played(i64 monotonic_ns) const;
+    // The frames the consumer wanted while it played and found unwritten, which the device played as silence. Any thread.
+    u64 frames_missed() const { return m_shared_header->frames_missed.load(AK::MemoryOrder::memory_order_relaxed); }
 
     // Consumer only.
     // Adds this ring's next frames, scaled by gain, into `mix` and returns how many frames it added.
@@ -90,12 +92,15 @@ public:
     void discard_all();
     // `played_at_ns` is when the device will have played everything consumed so far.
     void publish_consumption(i64 played_at_ns, bool playing);
+    void count_frames_missed(u64 frame_count) { m_shared_header->frames_missed.fetch_add(frame_count, AK::MemoryOrder::memory_order_relaxed); }
 
 private:
     struct Header {
         AudioFrameRingHeader ring;
         u32 sample_rate { 0 };
         AK_CACHE_ALIGNED SeqLock<PlaybackStreamConsumptionAnchor> consumption;
+        // Written by the consumer only, next to its anchor.
+        Atomic<u64> frames_missed { 0 };
     };
     static constexpr size_t SAMPLES_OFFSET = (sizeof(Header) + AK_SYSTEM_CACHE_ALIGNMENT_SIZE - 1) & ~(AK_SYSTEM_CACHE_ALIGNMENT_SIZE - 1);
 

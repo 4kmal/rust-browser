@@ -182,6 +182,7 @@ once it is more than 60 days old; to refresh it, download both files, check the 
 ```powershell
 cargo test --manifest-path Fork\stable\Cargo.toml          # the library, and the launcher run against a stand-in browser
 .\Fork\stable\tests\real-browser.ps1                       # the real browser in a temporary install, on DISPLAY2
+.\Fork\stable\tests\cancelled-quit.ps1                     # Restart to update, called off by a page and by downloads
 ```
 
 `real-browser.ps1` packs `Build\release`, installs it into a temporary folder, and checks: the browser is the
@@ -189,6 +190,13 @@ launcher's child and runs from its release's folder; no console opens; the AppUs
 over; a newer release is installed beside the running one and the card shows; **Restart to update** (pressed through
 UI Automation) restarts on it with the tabs back and says so; closing the window ends everything. It reads window
 metadata only, never what is on screen.
+
+`cancelled-quit.ps1` does the same with a page that asks before it is left and a download that cannot be resumed. It
+checks that the card comes back, and the browser stays on its build, when the page's prompt is answered **Stay**, and
+again when the page is left but the downloads prompt is cancelled; then that the restart goes through once both agree.
+Pages ask before they are left only once they have been clicked, so it clicks the page once with the mouse, after
+checking that the test's window is the one under the pointer, and puts the pointer back. Both take `-Package` to use a
+package made already, and `-Monitor` (default `DISPLAY2`).
 
 ## Limits
 

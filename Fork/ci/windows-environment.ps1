@@ -35,12 +35,15 @@ Write-Host "Visual Studio: $vs"
 $before = @{}
 Get-ChildItem env: | ForEach-Object { $before[$_.Name] = $_.Value }
 & (Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
-$changed = @(Get-ChildItem env: | Where-Object { $before[$_.Name] -ne $_.Value })
+# NB: The shell also sets VCPKG_ROOT, to the vcpkg that comes with Visual Studio. The build has to use Ladybird's own,
+#     which Meta/ladybird.py installs into Build\vcpkg-release (Meta/CMake/environment.cmake goes by VCPKG_ROOT).
+$changed = @(Get-ChildItem env: | Where-Object { $before[$_.Name] -ne $_.Value -and $_.Name -ne 'VCPKG_ROOT' })
 foreach ($variable in $changed) {
     if ($variable.Value.Contains("`n")) { continue }
     Add-Content -Path $env:GITHUB_ENV -Value "$($variable.Name)=$($variable.Value)" -Encoding utf8
 }
-Write-Host "Visual Studio environment: $($changed.Count) variables"
+Add-Content -Path $env:GITHUB_ENV -Value "VCPKG_ROOT=$(Join-Path $workspace 'Build\vcpkg-release')" -Encoding utf8
+Write-Host "Visual Studio environment: $($changed.Count) variables; VCPKG_ROOT is Ladybird's"
 
 $llvm = 'C:\Program Files\LLVM\bin'
 if (Test-Path (Join-Path $llvm 'clang-cl.exe')) {

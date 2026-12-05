@@ -9,6 +9,7 @@
 //! takes its pixels from.
 
 use core::ffi::{CStr, c_char, c_void};
+use std::sync::OnceLock;
 
 use libcompositing_rust::webgl::ImageSource;
 use libcompositing_rust::webgl::texture_upload::texture_export_format;
@@ -110,9 +111,92 @@ fn extension_is_enabled(gl: &GlFunctions, extension: &[u8]) -> bool {
             .any(|name| name == extension)
 }
 
+/// What a page sets that keeps a clear from part of the drawing buffer: the scissor, the write masks, and the discarding
+/// of everything before it is rasterized.
+struct ClearLimits {
+    scissor_test: bool,
+    rasterizer_discard: bool,
+    color_mask: [i32; 4],
+    depth_mask: i32,
+    stencil_front_mask: i32,
+    stencil_back_mask: i32,
+}
+
+impl ClearLimits {
+    /// Takes the limits of the page away, and answers what they were.
+    fn lift(gl: &GlFunctions, webgl2: bool) -> Self {
+        let mut limits = Self {
+            scissor_test: false,
+            rasterizer_discard: false,
+            color_mask: [1; 4],
+            depth_mask: 1,
+            stencil_front_mask: -1,
+            stencil_back_mask: -1,
+        };
+        // SAFETY: A context is current, and every pointer is room for what GL writes.
+        unsafe {
+            limits.scissor_test = (gl.is_enabled)(GL_SCISSOR_TEST) != 0;
+            // NB: WebGL 1 has no such thing, and asking it would leave an error for the page to find.
+            limits.rasterizer_discard = webgl2 && (gl.is_enabled)(GL_RASTERIZER_DISCARD) != 0;
+            (gl.get_integerv)(GL_COLOR_WRITEMASK, limits.color_mask.as_mut_ptr());
+            (gl.get_integerv)(GL_DEPTH_WRITEMASK, &raw mut limits.depth_mask);
+            (gl.get_integerv)(GL_STENCIL_WRITEMASK, &raw mut limits.stencil_front_mask);
+            (gl.get_integerv)(GL_STENCIL_BACK_WRITEMASK, &raw mut limits.stencil_back_mask);
+            if limits.scissor_test {
+                (gl.disable)(GL_SCISSOR_TEST);
+            }
+            if limits.rasterizer_discard {
+                (gl.disable)(GL_RASTERIZER_DISCARD);
+            }
+            (gl.color_mask)(1, 1, 1, 1);
+            (gl.depth_mask)(1);
+            (gl.stencil_mask)(u32::MAX);
+        }
+        limits
+    }
+
+    fn restore(&self, gl: &GlFunctions) {
+        let [red, green, blue, alpha] = self.color_mask.map(|component| u8::from(component != 0));
+        // SAFETY: A context is current.
+        unsafe {
+            (gl.stencil_mask_separate)(GL_FRONT, self.stencil_front_mask as u32);
+            (gl.stencil_mask_separate)(GL_BACK, self.stencil_back_mask as u32);
+            (gl.depth_mask)(u8::from(self.depth_mask != 0));
+            (gl.color_mask)(red, green, blue, alpha);
+            if self.rasterizer_discard {
+                (gl.enable)(GL_RASTERIZER_DISCARD);
+            }
+            if self.scissor_test {
+                (gl.enable)(GL_SCISSOR_TEST);
+            }
+        }
+    }
+}
+
+/// LADYBIRD_WEBGL_FRAME_CLEAR=limited leaves the page's scissor and write masks in force for the clear between frames,
+/// as they were before.
+fn clear_between_frames_is_limited_by_the_page() -> bool {
+    static IS_LIMITED: OnceLock<bool> = OnceLock::new();
+    *IS_LIMITED.get_or_init(|| {
+        std::env::var("LADYBIRD_WEBGL_FRAME_CLEAR").is_ok_and(|value| value.eq_ignore_ascii_case("limited"))
+    })
+}
+
 /// Clears the drawing buffer to the values that WebGL clears it to between frames, and restores the clear values and the
 /// bindings of the page.
 pub fn clear_buffer_to_default_values(gl: &GlFunctions, webgl2: bool, defaults: DefaultBuffers) {
+    clear_buffer_to_default_values_within(gl, webgl2, defaults, clear_between_frames_is_limited_by_the_page());
+}
+
+/// The clear between frames is of the whole drawing buffer, whatever the page has set: a scissor, a write mask that is
+/// off or the discarding of everything before it is rasterized would each leave part of the frame before in the buffer.
+/// So they are taken away for the clear, unless the clear is to stay within the limits of the page.
+pub fn clear_buffer_to_default_values_within(
+    gl: &GlFunctions,
+    webgl2: bool,
+    defaults: DefaultBuffers,
+    stays_within_the_limits_of_the_page: bool,
+) {
     let (framebuffer_target, framebuffer_binding) = if webgl2 {
         (GL_DRAW_FRAMEBUFFER, GL_DRAW_FRAMEBUFFER_BINDING)
     } else {
@@ -135,7 +219,17 @@ pub fn clear_buffer_to_default_values(gl: &GlFunctions, webgl2: bool, defaults: 
         (gl.clear_color)(0.0, 0.0, 0.0, 0.0);
         (gl.clear_depthf)(1.0);
         (gl.clear_stencil)(0);
+    }
+    let limits = (!stays_within_the_limits_of_the_page).then(|| ClearLimits::lift(gl, webgl2));
+    // SAFETY: A context is current.
+    unsafe {
         (gl.clear)(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    }
+    if let Some(limits) = limits {
+        limits.restore(gl);
+    }
+    // SAFETY: A context is current.
+    unsafe {
         (gl.clear_color)(clear_color[0], clear_color[1], clear_color[2], clear_color[3]);
         (gl.clear_depthf)(clear_depth);
         (gl.clear_stencil)(clear_stencil);

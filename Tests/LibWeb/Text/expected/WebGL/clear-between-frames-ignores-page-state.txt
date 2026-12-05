@@ -1,0 +1,21 @@
+[webgl] drawn: 255,0,0,255
+[webgl] in the next frame, outside the scissor: 0,0,0,0
+[webgl] in the next frame, inside the scissor: 0,0,0,0
+[webgl] scissor test: true
+[webgl] scissor box: 0,0,1,1
+[webgl] colour mask: false,true,false,true
+[webgl] depth mask: false
+[webgl] stencil masks: 15,240
+[webgl] drawn where the stencil is 0: 0,255,0,255
+[webgl] error: 0
+[webgl2] drawn: 255,0,0,255
+[webgl2] in the next frame, outside the scissor: 0,0,0,0
+[webgl2] in the next frame, inside the scissor: 0,0,0,0
+[webgl2] scissor test: true
+[webgl2] scissor box: 0,0,1,1
+[webgl2] colour mask: false,true,false,true
+[webgl2] depth mask: false
+[webgl2] stencil masks: 15,240
+[webgl2] rasterizer discard: true
+[webgl2] drawn where the stencil is 0: 0,255,0,255
+[webgl2] error: 0

@@ -23,6 +23,15 @@ pub const GL_COLOR_BUFFER_BIT: u32 = 0x4000;
 pub const GL_DEPTH_BUFFER_BIT: u32 = 0x0100;
 pub const GL_STENCIL_BUFFER_BIT: u32 = 0x0400;
 
+pub const GL_SCISSOR_TEST: u32 = 0x0C11;
+pub const GL_RASTERIZER_DISCARD: u32 = 0x8C89;
+pub const GL_COLOR_WRITEMASK: u32 = 0x0C23;
+pub const GL_DEPTH_WRITEMASK: u32 = 0x0B72;
+pub const GL_STENCIL_WRITEMASK: u32 = 0x0B98;
+pub const GL_STENCIL_BACK_WRITEMASK: u32 = 0x8CA5;
+pub const GL_FRONT: u32 = 0x0404;
+pub const GL_BACK: u32 = 0x0405;
+
 pub const GL_UNPACK_ALIGNMENT: u32 = 0x0CF5;
 pub const GL_UNPACK_ROW_LENGTH: u32 = 0x0CF2;
 pub const GL_UNPACK_SKIP_PIXELS: u32 = 0x0CF4;

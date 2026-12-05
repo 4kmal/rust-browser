@@ -13,8 +13,9 @@ use libcompositing_rust::webgl::wire::{
 };
 use libgfx_rust::{IntRect, IntSize};
 
+use super::custom::clear_buffer_to_default_values_within;
 use super::gl::recording;
-use super::host::{ContextOptions, ImageConversionOutcome};
+use super::host::{ContextOptions, DefaultBuffers, ImageConversionOutcome};
 use super::replay::{ReplayError, split_lists_of_draws};
 use super::testing::{FakeHost, TestMemory, record, reset, take_calls};
 use super::{WebGLContexts, gl_constants::*};
@@ -924,6 +925,105 @@ fn a_drawing_buffer_that_is_not_preserved_is_cleared_before_the_next_frame() {
     assert!(calls.contains(&"glClear(17664)".to_string()));
     assert_eq!(calls[calls.len() - 2], "glFlush()");
     assert_eq!(calls[calls.len() - 1], "host.read_back(false)");
+}
+
+unsafe extern "system" fn everything_is_enabled(cap: u32) -> u8 {
+    record(format!("glIsEnabled({cap})"));
+    1
+}
+
+unsafe extern "system" fn write_masks_that_a_page_has_set(pname: u32, data: *mut i32) {
+    record(format!("glGetIntegerv({pname})"));
+    let values: &[i32] = match pname {
+        GL_COLOR_WRITEMASK => &[1, 0, 1, 0],
+        GL_DEPTH_WRITEMASK => &[0],
+        GL_STENCIL_WRITEMASK => &[0x0F],
+        GL_STENCIL_BACK_WRITEMASK => &[0xF0],
+        _ => &[],
+    };
+    for (index, value) in values.iter().enumerate() {
+        // SAFETY: The caller passes room for as many values as GL writes for the name.
+        unsafe { data.add(index).write(*value) };
+    }
+}
+
+fn calls_of_a_clear_between_frames(
+    webgl2: bool,
+    stays_within_the_limits_of_the_page: bool,
+) -> (Vec<String>, Vec<String>) {
+    reset();
+    let mut gl = recording::functions();
+    gl.is_enabled = everything_is_enabled;
+    gl.get_integerv = write_masks_that_a_page_has_set;
+    let defaults = DefaultBuffers {
+        framebuffer: 100,
+        renderbuffer: 200,
+    };
+    clear_buffer_to_default_values_within(&gl, webgl2, defaults, stays_within_the_limits_of_the_page);
+    let mut before = take_calls();
+    let clear = before
+        .iter()
+        .position(|call| call == "glClear(17664)")
+        .expect("the drawing buffer is cleared");
+    let after = before.split_off(clear + 1);
+    (before, after)
+}
+
+#[test]
+fn the_clear_between_frames_ignores_the_scissor_and_the_write_masks_of_the_page() {
+    let (before, after) = calls_of_a_clear_between_frames(true, false);
+    for lifted in [
+        "glDisable(3089)",
+        "glDisable(35977)",
+        "glColorMask(1, 1, 1, 1)",
+        "glDepthMask(1)",
+        "glStencilMask(4294967295)",
+    ] {
+        assert!(
+            before.contains(&lifted.to_string()),
+            "{lifted} comes before the clear: {before:?}"
+        );
+    }
+    assert_eq!(
+        after[..6],
+        [
+            "glStencilMaskSeparate(1028, 15)",
+            "glStencilMaskSeparate(1029, 240)",
+            "glDepthMask(0)",
+            "glColorMask(1, 0, 1, 0)",
+            "glEnable(35977)",
+            "glEnable(3089)",
+        ]
+    );
+}
+
+#[test]
+fn the_clear_between_frames_asks_webgl_1_for_nothing_that_it_lacks() {
+    let (before, after) = calls_of_a_clear_between_frames(false, false);
+    let rasterizer_discard = |call: &String| call.contains("35977");
+    assert!(!before.iter().any(rasterizer_discard), "{before:?}");
+    assert!(!after.iter().any(rasterizer_discard), "{after:?}");
+    assert!(before.contains(&"glDisable(3089)".to_string()));
+    assert!(after.contains(&"glEnable(3089)".to_string()));
+}
+
+#[test]
+fn the_clear_between_frames_can_stay_within_the_limits_of_the_page() {
+    let (before, after) = calls_of_a_clear_between_frames(true, true);
+    let changes_a_limit = |call: &String| {
+        [
+            "glDisable",
+            "glEnable",
+            "glColorMask",
+            "glDepthMask",
+            "glStencilMask",
+            "glIsEnabled",
+        ]
+        .iter()
+        .any(|name| call.starts_with(name))
+    };
+    assert!(!before.iter().any(changes_a_limit), "{before:?}");
+    assert!(!after.iter().any(changes_a_limit), "{after:?}");
 }
 
 #[test]

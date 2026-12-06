@@ -1936,3 +1936,118 @@ into sight.
   ms apart and one frame never shown.
 - **Rates that do not fit the display** are as before.
 - **A video that plays in a loop** stands for 50 ms where it begins again.
+
+## A wait for the GPU that goes on until its own frame is done, 6 December 2026
+
+Changes 7, 8 and 10 have the GPU process wait for the GPU before it gives the GPU a page's next WebGL frame: for the
+frame that is on its way to the window, and for the copies that show it. Each wait asks the GPU's queue to set an
+event once the queue has reached a mark, and waits for the event for 100 ms at most. All waits share the one event.
+
+A wait that gives up leaves its request behind. The event is set when the queue reaches that mark after all, and it
+ended whichever wait went on by then, although that wait was for a later mark. That wait left its own request behind
+in turn, for the wait after it. So from the first wait that gave up, a wait ended as soon as the frame before its
+own was done, which was before the wait began as a rule: the GPU process waited for nothing, for every page it
+showed from then on. It came right again only where the queue reached two marks at once.
+
+A wait gives up where the GPU takes more than 100 ms over one frame, and the first frame of a heavy WebGL page can
+take that long.
+
+### How it was found
+
+`instanced` (2,000,000 boxes) on the 60 Hz monitor ran at one of two rates, with nothing between them. These are
+runs of several scenes in one start of the browser, on a quiet PC (the window manager at 185 passes a second or
+more, the browser's window in front), with the build of the next section's change and without this one:
+
+| Runs | Frames shown a second |
+|---|---|
+| the suite, two rounds, run twice | 60.06, **48.52**, 60.12, **48.36** |
+| four scenes, 6 runs | **49.10**, 59.91, 60.02, **48.83**, 59.96, 59.99 |
+| four scenes with every step written down (below), 3 runs | 60.01, **46.92**, 59.91 |
+| four scenes with the browser's log kept, 11 runs | 59.81 to 60.07 |
+| the suite with the old timer (`LADYBIRD_VSYNC_SOURCE=timer`), 4 runs | 60.01, 59.99, 59.90, 59.87 |
+
+A slow run was slow from the scene's first frame to its last, at 20.3 to 21.1 ms a frame against 14.9 to 15.8, and
+the next start of the browser was as likely to be fast as any other.
+
+Ten starts were then run with every step of the GPU process written down with its time. Seven of them had another
+window in front for part of the time (all but the third to fifth), so their rates count for less. The first wait
+of a start is for the scene's first frame:
+
+| Start | The first wait | The wait that gave up | Waits after it that ended within 0.5 ms | Frames shown a second | A frame of the page |
+|---|---|---|---|---|---|
+| 1 | 79.5 ms | the second | 0 of 666 | 57.91 | 16.5 ms |
+| 2 | 85.6 ms | none | | 59.67 | 16.1 ms |
+| 3 | 89.3 ms | none | | 60.01 | 15.4 ms |
+| 4 | 101.5 ms | the first | 550 of 550 | **46.92** | 21.1 ms |
+| 5 | 80.0 ms | none | | 59.91 | 15.6 ms |
+| 6 | 94.7 ms | none | | 57.82 | 17.2 ms |
+| 7 | 66.2 ms | none | | 55.32 | 17.9 ms |
+| 8 | 52.6 ms | none | | 56.03 | 17.9 ms |
+| 9 | 94.3 ms | the second | 711 of 714 | 58.91 | 16.6 ms |
+| 10 | 101.9 ms | the first | 528 of 528 | **45.70** | 21.8 ms |
+
+- **The two starts whose first wait gave up are the two slow ones.** Every wait after it ended at once. Each frame
+  was then given to the GPU with the frame before it still in flight, the page's next WebGL frame reached the GPU
+  while the one before was being drawn, and a frame took a third longer for all of the scene's ten seconds. The GPU
+  did the same drawing as in the other starts. In start 10, 1 frame of 529 could be handed over early as change 10
+  has it, against 622 to 660 of 644 to 684 in starts 6 to 8.
+- **Waits that end at once do not always cost frames.** In start 9 the second wait gave up, 711 of the 714 after it
+  ended at once, 6 frames of 716 could be handed over early, and the scene still ran at 59 frames a second. What
+  made the difference between that start and the two slow ones is not known. In start 1 the waits were right again
+  from the next one on: the queue had reached both marks at once.
+- **No start without a wait that gave up fell to the slow rate**: the six ran at 55 to 60 frames a second, the
+  lowest of them with another window in front.
+- **Whether the first wait gives up is a matter of a few milliseconds.** The scene's first frame took the GPU 53 to
+  102 ms in the ten starts.
+
+Two things about the first table are not explained. None of the 11 runs that kept the browser's log was slow,
+against 5 of the 13 that did not keep it. And the four runs with the old timer were all fast: that is too few to
+say that the timer kept the first wait under its 100 ms more often than the new ticks do, and the waits are older
+than the ticks. Change 8's section has `fillrate` lose its 60 in two runs of four, with the timer; `fillrate` comes
+after `instanced` in the same start of the browser, so that may have been this. It was not looked into.
+
+### The change
+
+A wait now goes on until its own mark is reached or its time is up: an event that was set for another mark is
+passed over. `LADYBIRD_GPU_MARK_WAIT=first` has the first setting of the event end the wait again.
+
+`TestWaitForMark.cpp` (9 tests) has a queue that reaches each mark at a time the test names, with the shared event
+and a clock that only the waits move: a wait ends at its own mark with one request of a wait before it still to
+come, with the event already set, and with both marks reached together; requests for other marks do not make a
+wait longer than its time; and with the first setting ending the wait, every wait after one that gave up ends at
+the mark before its own, which is how it was. `TestDirect3DContext.cpp` (2 tests, Windows) does the same with a
+queue of the graphics processor of this PC, held back by a fence that the test signals: a wait of 20 ms gives up,
+and each of the four waits after it ends 60 ms later, when its own mark is reached. With
+`LADYBIRD_GPU_MARK_WAIT=first` all four end at once with their marks not reached, and the test fails. On a PC
+with no adapter that Direct3D 12 takes, that test has nothing to wait for and passes.
+
+### What the waits do now
+
+`instanced` with 4,000,000 boxes has a first frame that takes the GPU more than 100 ms in about every other start.
+Six starts of it were run with every step written down, three with the change and three with
+`LADYBIRD_GPU_MARK_WAIT=first`, in turns. The first wait gave up in three of the six:
+
+| | The first wait | Waits after it | Reached their marks | Ended within 0.5 ms, mark not reached | Frames that could be handed over early |
+|---|---|---|---|---|---|
+| `LADYBIRD_GPU_MARK_WAIT=first`, second start | gave up at 110.2 ms | 303 | 0 | 292 | 4 of 305 |
+| **the change**, first start | gave up at 101.6 ms | 275 | 275 | 0 | 258 of 278 |
+| **the change**, second start | gave up at 109.9 ms | 306 | 306 | 0 | 298 of 320 |
+
+With the change, the waits after the one that gave up took 31 and 29 ms at the median, most of the 35 and 33 ms
+that a frame of that scene took. The three starts in which no wait gave up (the first wait took 61 to 97 ms) had
+298 to 334 frames that could be handed over early, with either setting.
+
+The PC was in use during these six starts (the window manager made 17 to 24 passes a second), so their rates say
+nothing: a frame of the page took 32 to 36 ms in all six.
+
+### What this leaves
+
+- **The rates are still owed.** That `instanced` no longer falls to 47 frames a second with the change has to be
+  counted on a quiet PC, in runs that take turns with `LADYBIRD_GPU_MARK_WAIT=first`. The PC has been in use since
+  the hour the cause was found, and no rate taken since then can be trusted. What is shown until then: the waits
+  wait, in the tests and in the starts above, and both slow starts that were looked at step by step had their
+  waits ending at once from the scene's first frame.
+- **A first frame of more than 100 ms is still not waited for.** The wait gives up as before, and that one frame
+  goes to the GPU with the one before it in flight. The frames after it wait again.
+- **Why two WebGL frames on the GPU at a time took a third longer in two starts and nothing longer in a third** is
+  not known.

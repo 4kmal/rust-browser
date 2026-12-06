@@ -8,12 +8,18 @@ set(TEST_SOURCES
     TestImageWriter.cpp
     TestRect.cpp
     TestSharedFontProvider.cpp
+    TestWaitForMark.cpp
     TestWOFF.cpp
     TestWOFF2.cpp
     TestYUVData.cpp
 )
 
 list(APPEND TEST_SOURCES TestBitmapSequence.cpp TestShareableBitmap.cpp)
+
+# Waits for a queue of Direct3D 12, which only Windows has.
+if (WIN32)
+    list(APPEND TEST_SOURCES TestDirect3DContext.cpp)
+endif()
 
 # Imports images through IOSurfaces, which only macOS has.
 if (APPLE)

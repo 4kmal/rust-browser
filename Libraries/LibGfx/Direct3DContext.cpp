@@ -12,8 +12,10 @@
 
 #ifdef USE_DIRECTX
 
+#    include <AK/Time.h>
 #    include <AK/Windows.h>
 #    include <LibCore/Environment.h>
+#    include <LibGfx/WaitForMark.h>
 #    include <d3d12.h>
 #    include <dxgi1_4.h>
 
@@ -108,6 +110,16 @@ Optional<u64> Direct3DContext::mark_end_of_queued_work()
     return mark;
 }
 
+// LADYBIRD_GPU_MARK_WAIT=first has the first setting of the event end a wait again, whichever mark it was set for.
+static WakeForAnotherMark wake_for_another_mark()
+{
+    static auto const result = [] {
+        auto value = Core::Environment::get("LADYBIRD_GPU_MARK_WAIT"sv);
+        return value.has_value() && *value == "first"sv ? WakeForAnotherMark::EndsTheWait : WakeForAnotherMark::IsPassedOver;
+    }();
+    return result;
+}
+
 bool Direct3DContext::wait_for_work_before(u64 mark, u32 timeout_in_milliseconds)
 {
     if (!m_impl->mark_fence || mark > m_impl->last_mark)
@@ -116,10 +128,16 @@ bool Direct3DContext::wait_for_work_before(u64 mark, u32 timeout_in_milliseconds
         return true;
     if (FAILED(m_impl->mark_fence->SetEventOnCompletion(mark, m_impl->mark_reached_event)))
         return false;
-    if (WaitForSingleObject(m_impl->mark_reached_event, timeout_in_milliseconds) != WAIT_OBJECT_0)
-        return false;
-    // NB: The event may have been left set by a wait that gave up, for a mark before this one.
-    return m_impl->mark_fence->GetCompletedValue() >= mark;
+    // NB: The event is set for the mark of a wait that gave up as well, once the queue reaches that mark. That is no
+    //     end to this wait. Taken for one, it ended every wait after one that gave up as soon as the wait began, until
+    //     the queue happened to reach two marks at once: each such wait left the setting for its own mark to come,
+    //     for the next.
+    auto began = MonotonicTime::now();
+    return wait_for_mark_by_shared_event(
+        [&](u32 milliseconds) { return WaitForSingleObject(m_impl->mark_reached_event, milliseconds) == WAIT_OBJECT_0; },
+        [&] { return m_impl->mark_fence->GetCompletedValue() >= mark; },
+        [&] { return static_cast<u64>((MonotonicTime::now() - began).to_milliseconds()); },
+        timeout_in_milliseconds, wake_for_another_mark());
 }
 
 bool Direct3DContext::has_done_work_before(u64 mark) const

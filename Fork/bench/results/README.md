@@ -2040,15 +2040,31 @@ that a frame of that scene took. The three starts in which no wait gave up (the 
 The PC was in use during these six starts (the window manager made 17 to 24 passes a second), so their rates say
 nothing: a frame of the page took 32 to 36 ms in all six.
 
+### A scene whose every frame takes more than 100 ms
+
+`fillrate` with 256 steps a pixel takes this GPU 130 ms a frame, so every wait for a frame of it gives up, with
+either setting. Three runs of ten seconds with each, in turns. The PC was in use (the window manager made 63 to 85
+passes a second), but the GPU is what bounds this scene, and the three runs of each agree:
+
+| | Frames drawn a second | Frames handed to Windows a second | 99% of hand-overs within | Slowest hundredth of the page's frames |
+|---|---|---|---|---|
+| `LADYBIRD_GPU_MARK_WAIT=first` | 7.58, 7.57, 7.58 | 7.38, 7.47, 7.38 | 231, 233, 233 ms | 6.06, 5.93, 6.12 a second |
+| **the change** | 7.54, 7.51, 7.51 | 7.54, 7.51, 7.51 | 135, 136, 136 ms | 7.38, 7.27, 7.29 a second |
+
+With the change every frame that the page draws is handed over, 133 ms after the one before it. The old way, one
+or two of the 77 frames of a run were never handed over, and the frame before stayed for 232 ms. The page draws
+under a hundredth fewer frames with the change.
+
 ### What this leaves
 
 - **The rates are still owed.** That `instanced` no longer falls to 47 frames a second with the change has to be
   counted on a quiet PC, in runs that take turns with `LADYBIRD_GPU_MARK_WAIT=first`. The PC has been in use since
-  the hour the cause was found, and no rate taken since then can be trusted. What is shown until then: the waits
-  wait, in the tests and in the starts above, and both slow starts that were looked at step by step had their
-  waits ending at once from the scene's first frame.
-- **A first frame of more than 100 ms is still not waited for.** The wait gives up as before, and that one frame
-  goes to the GPU with the one before it in flight. The frames after it wait again.
+  the hour the cause was found, and no rate of a scene that depends on the window manager can be trusted since
+  then. What is shown until then: the waits wait, in the tests and in the starts above; both slow starts that were
+  looked at step by step had their waits ending at once from the scene's first frame; and a scene of 130 ms a
+  frame has all its frames shown.
+- **A frame of more than 100 ms is still not waited for to its end.** The wait gives up as before, and the next
+  frame goes to the GPU with that one in flight. The frames after it wait again.
 - **Why two WebGL frames on the GPU at a time took a third longer in two starts and nothing longer in a third** is
   not known.
 

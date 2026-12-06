@@ -35,6 +35,13 @@ public:
     void notify_compositor_lost();
     void set_on_death(Function<void(ConnectionFromWebContent&)> handler) { m_on_death = move(handler); }
 
+    // Called with what the page process did, before the connection is cut for it. A connection that the page process
+    // closed itself, or that was cut before, calls nothing.
+    void set_on_misbehavior(Function<void(ConnectionFromWebContent&, ByteString what_the_process_did)> handler) { m_on_misbehavior = move(handler); }
+    // Cuts the connection as LibIPC's does, which this one hides, and tells of the cut first.
+    using IPC::ConnectionFromClient<CompositorWebContentClientEndpoint, CompositorWebContentServerEndpoint>::did_misbehave;
+    void did_misbehave(char const* what_the_process_did);
+
     // The Browser makes these channels and hands each end to the process it belongs to.
     void install_video_presentation_channel(IPC::TransportHandle);
     void install_render_clock_channel(IPC::TransportHandle);
@@ -96,6 +103,7 @@ private:
     Compositing::RegisteredImageFrames m_registered_image_frames;
 
     Function<void(ConnectionFromWebContent&)> m_on_death;
+    Function<void(ConnectionFromWebContent&, ByteString)> m_on_misbehavior;
 
     // The presentation client end of this WebContent's video presentation channel (connect-only for now).
     RefPtr<Media::VideoPresentationClientConnection> m_video_presentation_connection;

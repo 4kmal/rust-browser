@@ -26,12 +26,15 @@ public:
     Function<void()> on_death;
     Function<void(Optional<Gfx::GpuDeviceIdentity>)> on_gpu_device_identity_reported;
     Function<void()> on_gpu_device_was_lost;
+    // Called with the id of the connection that the Compositor cut, and what the page process at its end did.
+    Function<void(i32 web_content_connection_id, ByteString const& what_the_process_did)> on_web_content_was_cut_off;
 
 private:
     virtual void die() override;
 
     virtual void gpu_device_identity_reported(Optional<Gfx::GpuDeviceIdentity>) override;
     virtual void gpu_device_was_lost() override;
+    virtual void web_content_was_cut_off(i32 web_content_connection_id, ByteString what_the_process_did) override;
 };
 
 }

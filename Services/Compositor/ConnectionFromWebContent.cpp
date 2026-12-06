@@ -28,6 +28,14 @@ void ConnectionFromWebContent::die()
         m_on_death(*this);
 }
 
+void ConnectionFromWebContent::did_misbehave(char const* what_the_process_did)
+{
+    // NB: Cutting the connection can take this away, so the cut is told of first.
+    if (is_open() && m_on_misbehavior)
+        m_on_misbehavior(*this, ByteString { what_the_process_did });
+    IPC::ConnectionFromClient<CompositorWebContentClientEndpoint, CompositorWebContentServerEndpoint>::did_misbehave(what_the_process_did);
+}
+
 void ConnectionFromWebContent::install_video_presentation_channel(IPC::TransportHandle handle)
 {
     auto transport_or_error = handle.create_transport();

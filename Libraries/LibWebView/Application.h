@@ -501,6 +501,7 @@ private:
 #endif
     void compositor_reported_gpu_device_identity(Optional<Gfx::GpuDeviceIdentity>);
     void compositor_lost_gpu_device();
+    void compositor_cut_off_web_content(i32 web_content_connection_id, StringView what_the_process_did);
     void handle_compositor_process_death();
     void recover_compositor_process();
     void relaunch_compositor_process(bool counts_as_crash);

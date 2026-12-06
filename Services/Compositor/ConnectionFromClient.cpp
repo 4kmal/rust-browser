@@ -44,6 +44,11 @@ Messages::CompositorControlServer::ConnectWebContentResponse ConnectionFromClien
         m_web_content_connections.remove(client_id);
         s_web_content_connection_ids.deallocate(client_id);
     });
+    // The page process takes the cut for the loss of this process and waits for another, so the browser is told, which
+    // alone can end the wait.
+    connection->set_on_misbehavior([this](ConnectionFromWebContent& cut_off, ByteString what_the_process_did) {
+        async_web_content_was_cut_off(cut_off.client_id(), move(what_the_process_did));
+    });
     m_web_content_connections.set(web_content_connection_id, move(connection));
     return { move(paired_transport.remote_handle), web_content_connection_id };
 }

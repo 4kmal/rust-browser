@@ -463,6 +463,7 @@ impl compositor_web_content_server::Stub for MessagesFromWebContent<'_> {
     }
 
     fn webgl_present_canvas(&mut self, message: WebglPresentCanvas) -> Result<(), Misbehavior> {
+        super::rejection_on_request::count_presented_webgl_frame()?;
         // NB: Presenting gives the frame's drawing to the GPU, which runs it ahead of the frame that shows the WebGL
         //     frame before it. That frame is finished and handed off first.
         self.core.raster().finish_frame_in_flight_before_webgl_frame();

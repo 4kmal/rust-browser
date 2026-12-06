@@ -10,6 +10,7 @@ mod frame_pace_log;
 mod input;
 pub mod messages;
 pub mod presenting;
+mod rejection_on_request;
 mod remote_layers;
 mod testing;
 mod wheel;

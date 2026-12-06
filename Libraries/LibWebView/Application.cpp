@@ -2258,6 +2258,9 @@ ErrorOr<void> Application::launch_compositor_process()
     m_compositor_client->on_gpu_device_was_lost = [this] {
         compositor_lost_gpu_device();
     };
+    m_compositor_client->on_web_content_was_cut_off = [this](i32 web_content_connection_id, ByteString const& what_the_process_did) {
+        compositor_cut_off_web_content(web_content_connection_id, what_the_process_did);
+    };
 
     update_compositor_high_dynamic_range_surfaces();
 
@@ -2313,6 +2316,37 @@ void Application::compositor_lost_gpu_device()
     dbgln("Compositor process lost a GPU device, restarting it");
     m_compositor_relaunch_is_planned = true;
     m_compositor_client->shutdown();
+}
+
+// The Compositor cut the connection of a page process for what the process sent it. The process cannot tell that from
+// the loss of the Compositor, so it waits for the next one to connect to, which does not come while this one runs: its
+// tabs keep their last frame and take no input, for good. Only the Compositor knows of the cut, and it tells of it
+// here. The process is ended as one whose message this process rejected, so its tabs show that the page crashed, and
+// the user can load it again.
+void Application::compositor_cut_off_web_content(i32 web_content_connection_id, StringView what_the_process_did)
+{
+    // LADYBIRD_PAGE_CUT_OFF_BY_COMPOSITOR=wait leaves the page process waiting, as before the cut was told of.
+    static bool const leaves_process_waiting = [] {
+        auto value = Core::Environment::get("LADYBIRD_PAGE_CUT_OFF_BY_COMPOSITOR"sv);
+        return value.has_value() && *value == "wait"sv;
+    }();
+    if (leaves_process_waiting)
+        return;
+
+    RefPtr<WebContentClient> cut_off;
+    WebContentClient::for_each_client([&](WebContentClient& client) {
+        if (!client.is_open() || client.compositor_connection_id({}) != web_content_connection_id)
+            return IterationDecision::Continue;
+        cut_off = client;
+        return IterationDecision::Break;
+    });
+    // NB: A connection that no process is known by is a worker's, which only draws canvases through it, or that of a
+    //     process that has gone since or has connected to a newer Compositor.
+    if (!cut_off) {
+        dbgln("Compositor cut a connection that no page process is known by: {}", what_the_process_did);
+        return;
+    }
+    cut_off->was_cut_off_by_compositor({}, what_the_process_did);
 }
 
 void Application::compositor_reported_gpu_device_identity(Optional<Gfx::GpuDeviceIdentity> identity)

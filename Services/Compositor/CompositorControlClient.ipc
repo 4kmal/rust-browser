@@ -7,4 +7,8 @@ endpoint CompositorControlClient
 
     // A GPU device that the process draws with was removed by its driver. Only a new process draws with a new one.
     gpu_device_was_lost() =|
+
+    // The process cut the connection of a page process for what that process sent. The page process cannot tell the
+    // cut from the loss of this process, and waits for a new one, which only the browser could give it.
+    web_content_was_cut_off(i32 web_content_connection_id, ByteString what_the_process_did) =|
 }

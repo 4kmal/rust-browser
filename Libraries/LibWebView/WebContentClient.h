@@ -124,6 +124,8 @@ public:
     Optional<i32> compositor_connection_id(Badge<Application>) const { return m_compositor_connection_id; }
 
     virtual void did_misbehave(StringView message_name, StringView reason) override;
+    // The Compositor rejected what the process sent it and cut its connection, which the process waits to get back.
+    void was_cut_off_by_compositor(Badge<Application>, StringView what_the_process_did);
     // The process is about to be ended for using more memory than the limit.
     void did_exceed_memory_limit() { m_exceeded_memory_limit = true; }
     // A tab that a page of this process belongs to was shown or hidden.

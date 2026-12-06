@@ -356,6 +356,14 @@ void WebContentClient::did_misbehave(StringView message_name, StringView reason)
     shutdown();
 }
 
+void WebContentClient::was_cut_off_by_compositor(Badge<Application>, StringView what_the_process_did)
+{
+    m_rejected_ipc = true;
+    dbgln("WebContentClient: terminating helper process {}: the Compositor cut its connection: {}", pid(), what_the_process_did);
+    (void)Application::process_manager().terminate_child(child_id(), Core::Process::TerminationMode::Forceful);
+    shutdown();
+}
+
 // Only an open page registers its context: the UI process forgets a closed page's context while the process still
 // holds it, and a request the process sent before the close can arrive after it.
 Web::CompositorContextId WebContentClient::compositor_context_id_for_page(WebContentPage const& page)

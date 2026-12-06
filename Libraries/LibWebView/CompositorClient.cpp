@@ -36,4 +36,10 @@ void CompositorClient::gpu_device_was_lost()
         on_gpu_device_was_lost();
 }
 
+void CompositorClient::web_content_was_cut_off(i32 web_content_connection_id, ByteString what_the_process_did)
+{
+    if (on_web_content_was_cut_off)
+        on_web_content_was_cut_off(web_content_connection_id, what_the_process_did);
+}
+
 }

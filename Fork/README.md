@@ -139,6 +139,16 @@ passed on both systems, 49 on Windows and 105 on Linux, the JIT's tests on Linux
 that most of the browser includes, so little came from the compiler cache: the run took 94 minutes, 88 of them for
 Windows to build and test.
 
+Runs 37 and 38 (6 December 2026) tested the two changes after it. Run 37 tested the planner's grouping of what a
+backdrop filter holds: every group passed on Windows (49), and 104 of 105 on Linux, where `TestLibWebView` failed in
+`view_source_of_source_page` as it had in run 35 (the table below). Run 38 tested the end of a page process that the GPU
+process cut off: every group passed on both systems, 49 on Windows and 105 on Linux. `TestLibWebView` was among them,
+and it now holds the test of that change, which has a GPU process reject a page's first WebGL frame and expects the
+crash page; only Linux builds it, so this run was its first. The run took 91 minutes.
+
+A run that is green did not have to pass its tests: the test steps do not fail a job yet, so each run's totals are read
+from the logs of its two build-and-test jobs.
+
 What failed, and what came of it:
 
 | Failure | Cause | Now |
@@ -147,7 +157,7 @@ What failed, and what came of it:
 | Windows, `test-js-jit` | With the JIT on, two of Ladybird's tests near the call stack's limit (`Runtime/long-environment-chain-lookups.js`, `Runtime/reference-text-near-stack-limit.js`) overflow the stack, on this PC as on the runner. The fork changes nothing in LibJS. | Left out on Windows in `fork-ci.yml`; check again after a rebase |
 | Windows, `Text/input/HTML/render-blocking-resource-cancellation.html` timed out | The runner's load: it passes three times in three on this PC | Watched; not left out |
 | Linux, `RustWorkspace` in runs 34 and 35: `a_multi_draw_carries_the_lists_of_its_draws_one_after_the_other` of `libweb_bindings_rust` | A commit taken from upstream gives WebGL data that is empty the empty span, and this fork's test still expected the lists of a multi-draw without draws to start past the end of the payload. The page tests and the Compositor's tests were run for that commit on this PC, and not this crate's | Fixed (commit `fc980fe`) |
-| Linux, `TestLibWebView` in run 35: a page crashed in `view_source_of_source_page` | `navigate_to_a_fragment` verifies that a document without a latest entry is the initial `about:blank`, and the document of the source page was not. That is Ladybird's code, which the fork leaves as it is there. The test passes on this PC, and passed in every run before | Watched |
+| Linux, `TestLibWebView` in runs 35 and 37: a page crashed in `view_source_of_source_page` | `navigate_to_a_fragment` verifies that a document without a latest entry is the initial `about:blank`, and the document of the source page was not. That is Ladybird's code, which the fork leaves as it is there. The test passed in runs 36 and 38 and in every run before 35, so it fails now and then, whatever the commit. Ladybird has since moved the fetching of navigations out of the page process (`9229533f351`, `e8e16c6fd59`), which rewrites the code around this check | Watched; check again after a rebase |
 | Linux, one media page test in runs 13, 15 and 24: `Text/input/HTML/createImageBitmap-video.html` failed (a pixel's colour) in 13, `Text/input/HTML/media-source-waiting-at-end-of-appended-audio.html` timed out in 15 and again in 24 | Each passed in the other runs, the second in seven of the eight Linux runs since 15; most likely the runner's load | Watched; not left out |
 | Linux build, run 23: `Libraries/LibAudio/PumpThreadPriority.h`, "private field 'm_task' is not used" | Only Windows has something to give back when the audio pump ends, so nothing read the two fields that keep it elsewhere, and Clang refuses such a field when warnings are errors. The build on this PC is the Windows one | Fixed (commit `f7b8fd7`): the fields are marked as possibly unused. Run 24 built |
 | Oxide's launcher, `holds_a_second_launch_until_the_browser_is_up` (run 15) | The test reads the stand-in browser's `runs.jsonl` while it is written, and `writeln!` wrote each line in pieces, so the test read half a line | Fixed in `stable/crates/oxide` (commit `b72e87e`): one write per line, and the tests skip an unfinished last line |

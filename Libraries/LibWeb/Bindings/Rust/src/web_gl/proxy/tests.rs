@@ -1124,12 +1124,12 @@ fn a_multi_draw_carries_the_lists_of_its_draws_one_after_the_other() {
     assert_eq!(records[2].payload[..20], *elements_instanced.as_bytes());
     assert_eq!(records[2].payload[32..44], *counts_offsets_and_instance_counts);
 
-    // NB: No data follows the struct of a command without draws, so the span lies past the end of the payload.
+    // NB: No data follows the struct of a command without draws, and data that is empty has the empty span.
     let elements = commands::MultiDrawElementsANGLE {
         mode: GL_TRIANGLES,
         r#type: GL_UNSIGNED_SHORT,
         drawcount: 0,
-        lists: DataSpan { offset: 32, size: 0 },
+        lists: DataSpan::EMPTY,
     };
     assert_eq!(records[3].command_type, CommandType::MultiDrawElementsANGLE as u16);
     assert_eq!(records[3].payload[..20], *elements.as_bytes());

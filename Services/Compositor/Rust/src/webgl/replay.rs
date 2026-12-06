@@ -281,7 +281,7 @@ pub(super) fn split_lists_of_draws<const N: usize>(
     let draw_count =
         usize::try_from(drawcount).map_err(|_| ReplayError("WebGL multi-draw has a negative number of draws"))?;
     if draw_count == 0 && span.size == 0 {
-        // NB: No data follows the struct of a command without draws, so its span can lie past the end of the payload.
+        // NB: No data follows the struct of a command without draws, so there are no lists to split.
         return Ok([&[]; N]);
     }
     let bytes = data_span(payload, span)?;

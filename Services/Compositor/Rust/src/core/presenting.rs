@@ -476,6 +476,7 @@ impl CompositorCore {
             let painting = super::frame_pace_log::PaintingOfFrame {
                 took: now.duration_since(painting_began),
                 tiles_rastered: work_counts.tiles_rastered,
+                tiles_rastered_in_place_of_other_content: work_counts.tiles_rastered_in_place_of_other_content,
                 took_plan_of_layers_into_use: work_counts.took_plan_into_use,
             };
             log.borrow_mut().frame_was_painted(context_id.0, token, painting, now);

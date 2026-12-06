@@ -168,6 +168,8 @@ impl std::fmt::Display for PaintedLayerPresentation {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FrameWorkCounts {
     pub tiles_rastered: u64,
+    /// How many of the tiles rastered took the place of other content that their layer held at the cell.
+    pub tiles_rastered_in_place_of_other_content: u64,
     pub shown_tiles_of_one_color: u64,
     pub tiles_covered_by_opaque_tiles_above: u64,
     pub cells_binned: u64,

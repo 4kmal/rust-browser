@@ -1923,6 +1923,8 @@ impl ContextPresenting {
                     .map(|rect_in_layer_space| compositing.rect_in_frame(rect_in_layer_space, rect_of_raster_shown)),
             );
             layer_update.work_counts.tiles_rastered += rastered.tile_count;
+            layer_update.work_counts.tiles_rastered_in_place_of_other_content +=
+                rastered.tile_count_in_place_of_other_content;
         }
         rects_painted_straight
     }

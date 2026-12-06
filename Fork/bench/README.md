@@ -358,12 +358,16 @@ ahead of the page's own frames, so what the user sees is told by the frames that
 second, for each page that wanted a frame:
 
 ```
-Compositor: frames of context 3 in 1.00 s: 200 ticks, 200 wanted a frame (200 while animating), 192 painted, 8 held back by the frame before; 23 tiles rastered in 23 frames, 8 frames with a new plan of layers; painting median 0.9 ms, 99% 2.6, longest 3.1; GPU median 1.4 ms, 99% 2.4, longest 2.9; 8 display lists, 192 trees alone
+Compositor: frames of context 3 in 1.00 s: 200 ticks, 200 wanted a frame (200 while animating), 192 painted, 8 held back by the frame before; 23 tiles rastered in 23 frames (6 of them in place of other content), 8 frames with a new plan of layers; painting median 0.9 ms, 99% 2.6, longest 3.1; GPU median 1.4 ms, 99% 2.4, longest 2.9; 8 display lists, 192 trees alone
 ```
 
 A tick that wanted a frame and painted none was held back because the GPU had not finished the frame before, or came
 while the painting of that frame still ran. `display lists` and `trees alone` are what the page sent meanwhile: a
-whole display list is the costly one, and a page that is only scrolled should send few.
+whole display list is the costly one, and a page that is only scrolled should send few. A tile rastered `in place of
+other content` is one whose layer held something else at the same place: a scroll alone brings few of them, as it
+shows tiles where there were none, and content that changes where it is brings them in every frame. An animation
+that got no layer of its own does that: with `pulse=1` the bars move inside the bar that stays at the top, and every
+frame rasters the tile they are in.
 
 What the page is made to do besides being scrolled is chosen by parameters:
 

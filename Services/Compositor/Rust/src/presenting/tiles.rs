@@ -181,6 +181,8 @@ pub(super) struct RasteredLayer {
     /// In the layer's space, where tiles are painted straight from the list into the frame instead.
     pub(super) rects_painted_straight: Vec<IntRect>,
     pub(super) tile_count: u64,
+    /// How many of them took the place of other content that the layer held at the cell.
+    pub(super) tile_count_in_place_of_other_content: u64,
 }
 
 /// What the surface of a caret or a scroll bar holds: what its records draw, rastered into `rect` of the layer's space
@@ -745,6 +747,7 @@ impl LayerTiles {
             tiles_to_raster.push(TileToRaster {
                 shown_tile_index,
                 raster_cause_for_overlay,
+                takes_place_of_other_content: tile_takes_place_of_other_content(held_content_hash, tile.content_hash),
                 was_rastered: false,
             });
         }
@@ -755,6 +758,7 @@ impl LayerTiles {
             return RasteredLayer {
                 rects_painted_straight,
                 tile_count: 0,
+                tile_count_in_place_of_other_content: 0,
             };
         }
 
@@ -862,6 +866,10 @@ impl LayerTiles {
         RasteredLayer {
             rects_painted_straight,
             tile_count: tiles_to_raster.len() as u64,
+            tile_count_in_place_of_other_content: tiles_to_raster
+                .iter()
+                .filter(|tile| tile.takes_place_of_other_content)
+                .count() as u64,
         }
     }
 }
@@ -1028,7 +1036,16 @@ fn held_tile_lies_in_shown_rect_at_unshown_cell(
 struct TileToRaster {
     shown_tile_index: usize,
     raster_cause_for_overlay: Option<RasterCause>,
+    takes_place_of_other_content: bool,
     was_rastered: bool,
+}
+
+/// Whether a tile that is rastered takes the place of other content that the layer held at the cell, rather than
+/// showing where the layer held nothing, or more of the cell than the layer held of the same content. A scroll brings
+/// tiles of the second kind; content that changes where it is, as an animation without a layer of its own does, brings
+/// tiles of the first.
+fn tile_takes_place_of_other_content(held_content_hash: Option<ContentHash>, content_hash: ContentHash) -> bool {
+    held_content_hash.is_some_and(|held_content_hash| held_content_hash != content_hash)
 }
 
 fn batch_tiles_to_raster_by_cuts(shown: &[TileShownInFrame], tiles_to_raster: &[TileToRaster]) -> Vec<Vec<usize>> {
@@ -1158,6 +1175,13 @@ mod tests {
             Some(TIME_SPARE_TILE_STAYS_POOLED_FOR_CONTENT_THAT_COMES_BACK)
         );
         assert_eq!(tiles.pool.len(), 1);
+    }
+
+    #[test]
+    fn a_tile_takes_the_place_of_other_content_only_where_the_layer_held_another_tile() {
+        assert!(!tile_takes_place_of_other_content(None, 7));
+        assert!(!tile_takes_place_of_other_content(Some(7), 7));
+        assert!(tile_takes_place_of_other_content(Some(6), 7));
     }
 
     #[test]

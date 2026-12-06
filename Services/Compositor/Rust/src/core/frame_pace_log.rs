@@ -32,6 +32,9 @@ pub struct FramePaceLog {
 pub struct PaintingOfFrame {
     pub took: Duration,
     pub tiles_rastered: u64,
+    /// How many of them took the place of other content that their layer held there: what a scroll alone does not
+    /// bring, and content that changes where it is does.
+    pub tiles_rastered_in_place_of_other_content: u64,
     pub took_plan_of_layers_into_use: bool,
 }
 
@@ -43,6 +46,7 @@ struct Second {
     ticks_held_back: u32,
     painting: Vec<Duration>,
     tiles_rastered: u64,
+    tiles_rastered_in_place_of_other_content: u64,
     frames_that_rastered: u32,
     frames_with_new_plan_of_layers: u32,
     gpu: Vec<Duration>,
@@ -60,6 +64,7 @@ impl Second {
             ticks_held_back: 0,
             painting: Vec::new(),
             tiles_rastered: 0,
+            tiles_rastered_in_place_of_other_content: 0,
             frames_that_rastered: 0,
             frames_with_new_plan_of_layers: 0,
             gpu: Vec::new(),
@@ -75,8 +80,9 @@ impl Second {
     fn line(&mut self, context_id: u64, until: Instant) -> String {
         format!(
             "Compositor: frames of context {context_id} in {:.2} s: {} ticks, {} wanted a frame ({} while animating), \
-             {} painted, {} held back by the frame before; {} tiles rastered in {} frames, {} frames with a new plan \
-             of layers; painting {}; GPU {}; {} display lists, {} trees alone",
+             {} painted, {} held back by the frame before; {} tiles rastered in {} frames ({} of them in place of \
+             other content), {} frames with a new plan of layers; painting {}; GPU {}; {} display lists, {} trees \
+             alone",
             until.saturating_duration_since(self.began).as_secs_f64(),
             self.ticks,
             self.ticks_that_wanted_a_frame,
@@ -85,6 +91,7 @@ impl Second {
             self.ticks_held_back,
             self.tiles_rastered,
             self.frames_that_rastered,
+            self.tiles_rastered_in_place_of_other_content,
             self.frames_with_new_plan_of_layers,
             spread_of(&mut self.painting),
             spread_of(&mut self.gpu),
@@ -138,6 +145,7 @@ impl FramePaceLog {
         let second = self.second_of(context_id, now);
         second.painting.push(painting.took);
         second.tiles_rastered += painting.tiles_rastered;
+        second.tiles_rastered_in_place_of_other_content += painting.tiles_rastered_in_place_of_other_content;
         second.frames_that_rastered += u32::from(painting.tiles_rastered != 0);
         second.frames_with_new_plan_of_layers += u32::from(painting.took_plan_of_layers_into_use);
         self.frames_with_the_gpu.insert(token, (context_id, now));
@@ -175,10 +183,12 @@ mod tests {
         start + Duration::from_millis(milliseconds)
     }
 
+    // Of every eight tiles a frame rasters, three take the place of other content.
     fn painting(milliseconds: u64, tiles_rastered: u64, took_plan_of_layers_into_use: bool) -> PaintingOfFrame {
         PaintingOfFrame {
             took: Duration::from_millis(milliseconds),
             tiles_rastered,
+            tiles_rastered_in_place_of_other_content: tiles_rastered / 8 * 3,
             took_plan_of_layers_into_use,
         }
     }
@@ -211,9 +221,9 @@ mod tests {
             log.tick_came(7, after(start, 1000)).as_deref(),
             Some(
                 "Compositor: frames of context 7 in 1.00 s: 200 ticks, 100 wanted a frame (50 while animating), 75 \
-                 painted, 25 held back by the frame before; 80 tiles rastered in 10 frames, 1 frames with a new plan \
-                 of layers; painting median 1.0 ms, 99% 1.0, longest 1.0; GPU median 3.0 ms, 99% 30.0, longest 30.0; 2 \
-                 display lists, 1 trees alone"
+                 painted, 25 held back by the frame before; 80 tiles rastered in 10 frames (30 of them in place of \
+                 other content), 1 frames with a new plan of layers; painting median 1.0 ms, 99% 1.0, longest 1.0; GPU \
+                 median 3.0 ms, 99% 30.0, longest 30.0; 2 display lists, 1 trees alone"
             )
         );
         // The tick that ended the second is the first of the next.

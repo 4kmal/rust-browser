@@ -276,6 +276,48 @@ clock from one update to the next; the clock of a video with sound follows the s
 
 The tone can hardly be heard, and the scene turns it down further (`volume=0.002`).
 
+## Counting what each refresh of a monitor showed
+
+A window that changes its picture as often as its monitor refreshes is right when every refresh shows one change.
+The times at which Windows says the picture changed (`-OnScreen`) do not tell that: they are the times at which its
+window manager put the picture together, to within one of its passes, and not the refreshes that showed it.
+`refreshes.py` goes by the window manager's own account, which Windows 11 gives (`DCompositionGetStatistics`): for
+every frame that it made, when the frame began and at which refresh of each monitor it was shown. `record` logs that
+for a number of seconds, beside the monitor's vertical blanks and the changes of its picture (when, and how many
+pixels; the picture is never read), and `count` reads the logs:
+
+```powershell
+.\Fork\bench\run-suite.ps1 -Label refreshes -Scenes videocadence -Runs 1 -Seconds 62 -Monitor DISPLAY1 -KeepLog -Environment 'LADYBIRD_VIDEO_LOG=1' -BrowserArgs '--enable-autoplay' -Loads 'clip=cadence-720p60-sound', 'fps=60'
+```
+
+```powershell
+python Fork\bench\refreshes.py record DISPLAY1 50 refreshes-run1
+```
+
+```powershell
+python Fork\bench\refreshes.py count refreshes-run1
+```
+
+The second goes in another terminal, some twelve seconds after the first, so that it logs while the clip plays. The
+third prints a row for every log it is given:
+
+```
+| run | s | refreshes | skipped by the window manager | none or two beside those | none or two of the window's own | changes fall at |
+| refreshes-run1 | 50 | 3000 | 6 | 10 | 0 | 0.24 |
+```
+
+A change belongs to the frame of the window manager that was under way when it came, and is shown by the first
+refresh that was handed that frame or a later one. Here the window manager handed the monitor no frame for 6 of the
+3000 refreshes: it leaves refreshes out when the PC is busy, and nothing a browser does helps that. 10 refreshes
+within two of such a one showed no change or two, and those are the window manager's as well. Of all the others,
+none showed anything but one change: the last count is the browser's own, and it is the one to compare. `changes fall
+at` is where in the time between two blanks the window manager put the changes together, as a part of that time.
+`--windows 10` gives the counts for every ten seconds as well, and `--pixels` sets how many pixels a change of the
+window under test has at least (500,000): the monitor must show nothing else that changes as much.
+
+The window manager leaves out more or fewer refreshes from one minute to the next, so two builds or two settings
+are compared by runs taken in turn.
+
 ## Looking at stalls
 
 An average hides a page that runs smoothly for a second and then stands still for half of one. With `series=1` a
@@ -389,6 +431,7 @@ python Fork\bench\drawn.py drawn
 | `load.py` | Keeps every logical processor busy for a while, to measure against |
 | `window-manager.py` | Times the passes of Windows' window manager, the most frames a second that anything can show |
 | `on-screen.py` | Counts how often the picture on one monitor changes, without looking at the picture |
+| `refreshes.py` | Counts what each refresh of one monitor showed of a window, by the window manager's own account of its frames |
 | `results/` | Recorded results; see [results/README.md](results/README.md) |
 | `harness.js` | Shared timing, statistics and reporting |
 | `scenes/` | The scenes |

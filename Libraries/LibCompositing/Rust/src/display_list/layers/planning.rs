@@ -94,6 +94,27 @@ thread_local! {
         const { std::cell::Cell::new(false) };
 }
 
+/// Whether what the compositor animates gets layers of its own where it can show over a canvas or video painted before
+/// it. With LADYBIRD_ANIMATIONS_OVER_MEDIA=refuse in the environment it gets none there, nor where such a canvas or
+/// video is in another space, as it was before: for comparing how a page runs either way.
+fn animations_over_canvases_and_videos_get_layers() -> bool {
+    #[cfg(test)]
+    if ANIMATIONS_OVER_CANVASES_AND_VIDEOS_ARE_REFUSED_ON_THIS_THREAD.get() {
+        return false;
+    }
+    static ARE_REFUSED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    !*ARE_REFUSED.get_or_init(|| {
+        std::env::var("LADYBIRD_ANIMATIONS_OVER_MEDIA").is_ok_and(|value| value.eq_ignore_ascii_case("refuse"))
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    // What the environment variable asks for, for the plans a test makes on its own thread.
+    static ANIMATIONS_OVER_CANVASES_AND_VIDEOS_ARE_REFUSED_ON_THIS_THREAD: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
 /// A node whose values the compositor animates: a spatial node it transforms, or an effect node whose opacity or
 /// filter it changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1138,9 +1159,9 @@ impl<'a> ListBeingPlaced<'a> {
 
     /// Where content of `space`, whose anchor the compositor animates, can show in the raster coordinates of the space
     /// it is in wherever the animation takes it, or why the space holds none of it: content that a frame cannot
-    /// composite through the anchor's transform, or whose reach nothing bounds, which would cut every tile around it,
-    /// or that can show over a canvas or video painted before it, which would take those from the window server for the
-    /// whole animation.
+    /// composite through the anchor's transform, or whose reach nothing bounds, which would cut every tile around it.
+    /// Where `animations_over_canvases_and_videos_get_layers` says they do not, also content that can show over a
+    /// canvas or video painted before it, or that is in another space than one.
     fn swept_reach_of_animated_space_in_parent_space(
         &self,
         space: RasterSpaceIndex,
@@ -1245,9 +1266,11 @@ impl<'a> ListBeingPlaced<'a> {
         };
         let swept_reach = parent_geometry.part_of_extent_reached_by(swept_reach);
 
-        for (space_of_media, reach_of_media) in canvases_and_videos_placed_before {
-            if space_of_media != parent_space || !reach_of_media.intersected(swept_reach).is_empty() {
-                return Err(WhyAnimationHasNoLayer::ItCanShowOverAnEarlierCanvasOrVideo);
+        if !animations_over_canvases_and_videos_get_layers() {
+            for (space_of_media, reach_of_media) in canvases_and_videos_placed_before {
+                if space_of_media != parent_space || !reach_of_media.intersected(swept_reach).is_empty() {
+                    return Err(WhyAnimationHasNoLayer::ItCanShowOverAnEarlierCanvasOrVideo);
+                }
             }
         }
         Ok(swept_reach)
@@ -1458,14 +1481,15 @@ impl<'a> ListBeingPlaced<'a> {
         let effect_reads_what_is_below_it = |effect: EffectNodeIndex| {
             self.backdrop_reader_by_effect_index[effect.0 as usize].is_some() || effect_reads_below_it(tree, effect)
         };
-        let canvas_or_video_painted_before_can_show_under =
+        let canvas_or_video_painted_before_keeps_animation_from_layers =
             |first_run_index: usize, raster_space_index: RasterSpaceIndex, reach: IntRect| {
-                placed_media.iter().any(|media| {
-                    matches!(media.content, LiveContent::Canvas(_) | LiveContent::VideoFrame(_))
-                        && (media.run_index.0 as usize) < first_run_index
-                        && (self.space_of_run(runs, media.run_index.0 as usize) != raster_space_index
-                            || !media.reach.intersected(reach).is_empty())
-                })
+                !animations_over_canvases_and_videos_get_layers()
+                    && placed_media.iter().any(|media| {
+                        matches!(media.content, LiveContent::Canvas(_) | LiveContent::VideoFrame(_))
+                            && (media.run_index.0 as usize) < first_run_index
+                            && (self.space_of_run(runs, media.run_index.0 as usize) != raster_space_index
+                                || !media.reach.intersected(reach).is_empty())
+                    })
             };
         let mut animated_nodes_with_layers_count = 0;
 
@@ -1548,7 +1572,7 @@ impl<'a> ListBeingPlaced<'a> {
                 if holds_effect_reading_what_is_below_it(effect) {
                     return Some(WhyAnimationHasNoLayer::ItHoldsAnEffectThatReadsWhatIsBelowIt);
                 }
-                if canvas_or_video_painted_before_can_show_under(
+                if canvas_or_video_painted_before_keeps_animation_from_layers(
                     first_run_index,
                     self.space_of_effect(runs, effect),
                     self.reach_of_effect(runs, effect),
@@ -3435,13 +3459,13 @@ mod tests {
             at_start.stack.tiles_hold_content_moving_within_space_by_space_index,
             halfway.stack.tiles_hold_content_moving_within_space_by_space_index
         );
-        // Wherever the animation takes the box, it can go over the canvas, so it sits above it.
+        // The animation can take the box over the canvas, so the layer of the box is above the layer of the canvas.
         assert_eq!(
             kinds_of_layers_from_base_up_that_may_hold_content(&halfway.stack),
             [
                 "base document band 0",
                 "canvas #0 document",
-                "painted document band 0 above L2"
+                "painted animated@s2 in document band 0"
             ]
         );
     }
@@ -4519,15 +4543,136 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_fade_over_an_earlier_canvas_stays_in_the_tiles_around_it() {
+    // Controls that fade over a canvas painted before them.
+    fn fade_over_an_earlier_canvas() -> (VisualContextTree, ListOfOneChunk, ContextRef) {
         let (mut tree, viewport) = tree_with_root_isolation_effect(1.0);
         let controls = tree.append_effect_node_under(viewport, effects(1.0, CompositingAndBlendingOperator::Normal));
         tree.set_visual_animations(vec![opacity_animation_of(controls.effect, 0.2, 1.0)]);
-        let planned = ListOfOneChunk::default()
+        let list = ListOfOneChunk::default()
             .with(canvas(IntRect::new(0, 0, 200, 120), 1), viewport)
-            .with(fill(IntRect::new(0, 80, 200, 40), GREEN), controls)
-            .planned(&tree, &[]);
+            .with(fill(IntRect::new(0, 80, 200, 40), GREEN), controls);
+        (tree, list, controls)
+    }
+
+    // A spinner that turns over a canvas painted before it.
+    fn spinner_over_an_earlier_canvas() -> (VisualContextTree, ListOfOneChunk, ContextRef) {
+        let (mut tree, viewport) = tree_with_root_isolation_effect(1.0);
+        let spinner = spinner_in(&mut tree, viewport, FloatRect::new(50.0, 50.0, 40.0, 40.0));
+        let list = ListOfOneChunk::default()
+            .with(canvas(IntRect::new(0, 0, 200, 120), 1), viewport)
+            .with(fill(IntRect::new(50, 50, 40, 40), GREEN), spinner);
+        (tree, list, spinner)
+    }
+
+    // A page that scrolls a canvas, under a bar fixed at the bottom of the viewport with a spinner in it that is
+    // nowhere near where the canvas scrolls.
+    fn spinner_in_fixed_bar_over_page_with_canvas() -> (VisualContextTree, ListOfOneChunk, ContextRef) {
+        let (mut tree, viewport, document) = tree_with_document_scroll();
+        let spinner = spinner_in(&mut tree, viewport, FloatRect::new(700.0, 550.0, 40.0, 40.0));
+        let list = ListOfOneChunk::default()
+            .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+            .with(canvas(IntRect::new(40, 1200, 300, 200), 1), document)
+            .with(fill(IntRect::new(0, 540, 800, 60), GREEN), viewport)
+            .with(fill(IntRect::new(700, 550, 40, 40), GREEN), spinner);
+        (tree, list, spinner)
+    }
+
+    // Plans as with LADYBIRD_ANIMATIONS_OVER_MEDIA=refuse in the environment.
+    fn planned_with_animations_over_media_refused(list: &ListOfOneChunk, tree: &VisualContextTree) -> PlannedLayers {
+        ANIMATIONS_OVER_CANVASES_AND_VIDEOS_ARE_REFUSED_ON_THIS_THREAD.set(true);
+        let planned = list.planned(tree, &[]);
+        ANIMATIONS_OVER_CANVASES_AND_VIDEOS_ARE_REFUSED_ON_THIS_THREAD.set(false);
+        planned
+    }
+
+    #[test]
+    fn a_fade_over_an_earlier_canvas_gets_layers_above_the_canvas() {
+        let (tree, list, _) = fade_over_an_earlier_canvas();
+        let planned = list.planned(&tree, &[]);
+        assert!(planned.placement.animations_without_layers.is_empty());
+        assert_eq!(
+            layer_lines_without_window_server(&planned),
+            [
+                "[L0] base space=viewport",
+                "[L1] canvas #0 space=viewport region=[0,0 203x123]",
+                "[L3] painted space=viewport inside e1",
+                "composited e1 space=viewport: the compositor animates it"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_spinner_over_an_earlier_canvas_is_rastered_in_its_own_space_above_the_canvas() {
+        let (tree, list, _) = spinner_over_an_earlier_canvas();
+        let planned = list.planned(&tree, &[]);
+        assert!(planned.placement.animations_without_layers.is_empty());
+        assert_eq!(
+            layer_lines_without_window_server(&planned),
+            [
+                "[L0] base space=viewport",
+                "[L1] canvas #0 space=viewport region=[0,0 203x123]",
+                "[L3] painted space=animated@s1 in viewport"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_spinner_in_a_fixed_bar_over_a_page_with_a_canvas_is_rastered_in_its_own_space() {
+        let (tree, list, _) = spinner_in_fixed_bar_over_page_with_canvas();
+        let planned = layers_planned_alike_for_every_sample(&list, &tree);
+        assert!(planned.placement.animations_without_layers.is_empty());
+        assert_eq!(
+            kinds_of_layers_from_base_up_that_may_hold_content(&planned.stack),
+            [
+                "base document band 0",
+                "canvas #0 document",
+                "painted viewport band 0 above band 0 of document",
+                "painted animated@s2 in viewport band 0"
+            ]
+        );
+    }
+
+    // The rule that kept such animations from layers was there to leave the canvas to the window server.
+    #[test]
+    fn a_window_server_that_shows_tiles_shows_a_canvas_under_the_layers_of_animations() {
+        use crate::display_list::layers::{LayerPresentation, WhatWindowServerShowsOfFrame, WindowServerCompositing};
+        for (tree, list, _) in [
+            fade_over_an_earlier_canvas(),
+            spinner_over_an_earlier_canvas(),
+            spinner_in_fixed_bar_over_page_with_canvas(),
+        ] {
+            let planned = list.planned(&tree, &[]);
+            assert!(planned.placement.animations_without_layers.is_empty());
+            let stack = &planned.stack;
+            // As the window server of Windows composites: it shows tiles and composites an opacity itself.
+            let presentation_of_layers = stack.presentation_of_layers(
+                &stack.composite_offsets(&[]),
+                &WhatWindowServerShowsOfFrame {
+                    compositing: WindowServerCompositing {
+                        shows_tiles_of_painted_layers: true,
+                        filters_what_is_below_layers: false,
+                    },
+                    can_show_media_of_layer: &|_| true,
+                    can_composite_effect_of_node: &|_| true,
+                    can_precomposite_effect_of_node: &|_| true,
+                },
+            );
+            let layers_that_may_hold_content = (stack.base_layer.0..stack.layers.len())
+                .filter(|&index| index == stack.base_layer.0 || stack.layers[index].may_hold_content);
+            for index in layers_that_may_hold_content {
+                assert_eq!(
+                    presentation_of_layers[index],
+                    LayerPresentation::ShownByWindowServer,
+                    "layer {index}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn animations_over_an_earlier_canvas_stay_in_the_tiles_around_them_where_that_is_asked_for() {
+        let (tree, list, controls) = fade_over_an_earlier_canvas();
+        let planned = planned_with_animations_over_media_refused(&list, &tree);
         assert!(planned.stack.composited_effects.is_empty());
         assert_eq!(
             planned.placement.animations_without_layers,
@@ -4535,6 +4680,44 @@ mod tests {
                 AnimatedNode::Effect(controls.effect),
                 WhyAnimationHasNoLayer::ItCanShowOverAnEarlierCanvasOrVideo
             )]
+        );
+
+        let (tree, list, spinner) = spinner_over_an_earlier_canvas();
+        let planned = planned_with_animations_over_media_refused(&list, &tree);
+        assert_eq!(
+            planned.placement.animations_without_layers,
+            [(
+                AnimatedNode::Transform(spinner.spatial),
+                WhyAnimationHasNoLayer::ItCanShowOverAnEarlierCanvasOrVideo
+            )]
+        );
+        assert_eq!(
+            layer_lines_without_window_server(&planned),
+            [
+                "[L0] base space=viewport",
+                "[L1] canvas #0 space=viewport region=[0,0 203x123]",
+                "[L2] painted space=viewport above L1",
+                "no layer for animated s1: it can show over an earlier canvas or video"
+            ]
+        );
+
+        // There, a canvas of another space kept an animation from layers wherever the two were.
+        let (tree, list, spinner) = spinner_in_fixed_bar_over_page_with_canvas();
+        let planned = planned_with_animations_over_media_refused(&list, &tree);
+        assert_eq!(
+            planned.placement.animations_without_layers,
+            [(
+                AnimatedNode::Transform(spinner.spatial),
+                WhyAnimationHasNoLayer::ItCanShowOverAnEarlierCanvasOrVideo
+            )]
+        );
+        assert_eq!(
+            kinds_of_layers_from_base_up_that_may_hold_content(&planned.stack),
+            [
+                "base document band 0",
+                "canvas #0 document",
+                "painted viewport band 0 above band 0 of document"
+            ]
         );
     }
 
@@ -5555,16 +5738,22 @@ mod tests {
     #[test]
     fn a_rotation_refused_a_space_reaches_wherever_its_clips_let_it_show() {
         let (mut tree, viewport) = tree_with_root_isolation_effect(1.0);
-        let spinner = spinner_in(&mut tree, viewport, FloatRect::new(50.0, 50.0, 40.0, 40.0));
+        let blending_with_what_is_below =
+            tree.append_effect_node_under(viewport, effects(1.0, CompositingAndBlendingOperator::Overlay));
+        let spinner = spinner_in(
+            &mut tree,
+            blending_with_what_is_below,
+            FloatRect::new(50.0, 50.0, 40.0, 40.0),
+        );
         let planned = ListOfOneChunk::default()
-            .with(canvas(IntRect::new(0, 0, 200, 120), 1), viewport)
+            .with(fill(IntRect::new(0, 0, 200, 120), GREEN), viewport)
             .with(fill(IntRect::new(50, 50, 40, 40), GREEN), spinner)
             .planned(&tree, &[]);
         assert_eq!(
             planned.placement.animations_without_layers,
             [(
                 AnimatedNode::Transform(spinner.spatial),
-                WhyAnimationHasNoLayer::ItCanShowOverAnEarlierCanvasOrVideo
+                WhyAnimationHasNoLayer::ItHoldsAnEffectThatReadsWhatIsBelowIt
             )]
         );
         assert_eq!(

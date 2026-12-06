@@ -59,6 +59,7 @@
 #include <LibWebView/Process.h>
 #include <LibWebView/ProcessManager.h>
 #include <LibWebView/Profile.h>
+#include <LibWebView/RecentLossCounter.h>
 #include <LibWebView/Settings.h>
 #include <LibWebView/StorageJar.h>
 #include <LibWebView/WebDriverSessionConfig.h>
@@ -499,6 +500,7 @@ private:
     bool is_window_of_compositor_process(u64 window_handle);
 #endif
     void compositor_reported_gpu_device_identity(Optional<Gfx::GpuDeviceIdentity>);
+    void compositor_lost_gpu_device();
     void handle_compositor_process_death();
     void recover_compositor_process();
     void relaunch_compositor_process(bool counts_as_crash);
@@ -688,6 +690,10 @@ private:
     size_t m_compositor_restart_count { 0 };
     // Set when the Browser ends a Compositor to relaunch it with other features, which does not count as a crash.
     bool m_compositor_relaunch_is_planned { false };
+    // A Compositor that lost a GPU device is replaced by a new one, but not for ever: what took the device from one
+    // Compositor, such as a page whose drawing hangs the GPU, can take it from the next. After three losses the fourth
+    // has to come five minutes later to be answered.
+    RecentLossCounter m_compositor_gpu_device_losses { 3, AK::Duration::from_seconds(300), AK::Duration::zero() };
     ByteString m_compositor_launched_features;
     bool m_compositor_gpu_painting_enabled { true };
 

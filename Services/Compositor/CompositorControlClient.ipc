@@ -4,4 +4,7 @@ endpoint CompositorControlClient
 {
     // Sent once at startup: the GPU that decoders must output to for their frames to be shown without a copy.
     gpu_device_identity_reported(Optional<Gfx::GpuDeviceIdentity> identity) =|
+
+    // A GPU device that the process draws with was removed by its driver. Only a new process draws with a new one.
+    gpu_device_was_lost() =|
 }

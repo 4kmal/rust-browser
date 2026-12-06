@@ -160,6 +160,14 @@ bool Direct3DContext::is_held_back_by_another_device() const
     return mark.has_value() && !has_done_work_before(*mark);
 }
 
+Optional<Error> Direct3DContext::reason_device_was_removed() const
+{
+    auto reason = m_impl->device->GetDeviceRemovedReason();
+    if (reason == S_OK)
+        return {};
+    return Error::from_windows_error(reason);
+}
+
 static ErrorOr<ComPtr<IDXGIAdapter1>> get_hardware_adapter(IDXGIFactory4& factory)
 {
     for (UINT adapter_index = 0;; ++adapter_index) {

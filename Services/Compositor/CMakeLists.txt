@@ -12,6 +12,7 @@ set(SOURCES
     DisplayRefreshGrid.cpp
     DrawnResources.cpp
     FontSkia.cpp
+    GpuDeviceLoss.cpp
     ConnectionFromClient.cpp
     ConnectionFromPresentation.cpp
     ConnectionFromWebContent.cpp

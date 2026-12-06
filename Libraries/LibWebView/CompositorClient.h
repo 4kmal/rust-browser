@@ -25,11 +25,13 @@ public:
 
     Function<void()> on_death;
     Function<void(Optional<Gfx::GpuDeviceIdentity>)> on_gpu_device_identity_reported;
+    Function<void()> on_gpu_device_was_lost;
 
 private:
     virtual void die() override;
 
     virtual void gpu_device_identity_reported(Optional<Gfx::GpuDeviceIdentity>) override;
+    virtual void gpu_device_was_lost() override;
 };
 
 }

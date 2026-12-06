@@ -14,6 +14,7 @@
 #include <Compositor/CompositorState.h>
 #include <Compositor/ConnectionFromPresentation.h>
 #include <Compositor/ConnectionFromWebContent.h>
+#include <Compositor/GpuDeviceLoss.h>
 #include <Compositor/OpenGLContext.h>
 #include <Compositor/SkiaUtils.h>
 #include <Compositor/VideoFrameSkia.h>
@@ -1392,6 +1393,11 @@ u64 CompositorState::submit_frame(Gfx::PaintingSurface* surface)
     auto token = m_next_gpu_work_token++;
     m_gpu_work_in_flight.set(token);
 #ifdef USE_DIRECTX
+    // The driver can remove the device that frames are drawn with, as it can the one that WebGL draws with.
+    if (m_skia_backend_context) {
+        if (auto reason = m_skia_backend_context->direct3d_context().reason_device_was_removed(); reason.has_value())
+            report_gpu_device_loss(ByteString::formatted("The Direct3D 12 device that frames are drawn with ({})", *reason));
+    }
     // A client's WebGL frame is drawn by another device, which the queue is told to wait for. A frame that shows
     // nothing new but that drawing gives the queue no work of its own, and would have finished with the drawing still
     // to be done: nothing would then keep the client's next WebGL frame from being given to the GPU ahead of what

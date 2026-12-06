@@ -2253,6 +2253,9 @@ ErrorOr<void> Application::launch_compositor_process()
     m_compositor_client->on_gpu_device_identity_reported = [this](Optional<Gfx::GpuDeviceIdentity> identity) {
         compositor_reported_gpu_device_identity(move(identity));
     };
+    m_compositor_client->on_gpu_device_was_lost = [this] {
+        compositor_lost_gpu_device();
+    };
 
     update_compositor_high_dynamic_range_surfaces();
 
@@ -2282,6 +2285,32 @@ ErrorOr<void> Application::launch_compositor_process()
     };
 
     return {};
+}
+
+// The driver removed a GPU device that the Compositor draws with, as it does with one whose work hung the GPU. What the
+// Compositor draws with that device, such as every WebGL canvas, shows nothing from then on, and only a new process
+// gets a new device. So the Compositor is replaced as after a crash, which paints every page anew and has pages make
+// their WebGL contexts again, without counting as one.
+void Application::compositor_lost_gpu_device()
+{
+    // LADYBIRD_GPU_DEVICE_LOSS=ignore keeps the Compositor that lost the device, as before this was noticed.
+    static bool const ignores_loss = [] {
+        auto value = Core::Environment::get("LADYBIRD_GPU_DEVICE_LOSS"sv);
+        return value.has_value() && *value == "ignore"sv;
+    }();
+    if (ignores_loss || !m_compositor_client || m_compositor_recovery_state != CompositorRecoveryState::Idle)
+        return;
+
+    auto now = MonotonicTime::now_coarse();
+    if (m_compositor_gpu_device_losses.is_at_maximum(now)) {
+        warnln("Compositor process lost a GPU device again, soon after it did before. It keeps running without the device.");
+        return;
+    }
+    m_compositor_gpu_device_losses.record_loss(now, m_compositor_gpu_device_losses.current_epoch());
+
+    dbgln("Compositor process lost a GPU device, restarting it");
+    m_compositor_relaunch_is_planned = true;
+    m_compositor_client->shutdown();
 }
 
 void Application::compositor_reported_gpu_device_identity(Optional<Gfx::GpuDeviceIdentity> identity)

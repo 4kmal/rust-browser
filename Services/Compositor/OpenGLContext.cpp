@@ -30,6 +30,7 @@ extern "C" {
 #ifdef USE_VULKAN_DMABUF_IMAGES
 #    include <LibGfx/VulkanImage.h>
 #endif
+#include <Compositor/GpuDeviceLoss.h>
 #include <Compositor/OpenGLContext.h>
 #include <Compositor/SkiaBackendContext.h>
 #include <Compositor/SkiaUtils.h>
@@ -119,6 +120,10 @@ struct OpenGLContext::Impl {
     };
     FrameFence frame_fence {};
     FrameFenceState frame_fence_state { FrameFenceState::NotCreated };
+
+    // ANGLE's device as the context first got it, kept to ask whether the driver has removed it: ANGLE does not hand
+    // out a device that it has lost.
+    Microsoft::WRL::ComPtr<ID3D11Device1> first_device {};
 
     // What LADYBIRD_WEBGL_SYNC_LOG reports: how long this thread stood still per frame to keep the two devices in order.
     struct {
@@ -494,13 +499,30 @@ void OpenGLContext::create_texture_from_egl_image(ColorBuffer& color_buffer)
 #endif
 
 #ifdef USE_DIRECTX
+// The driver removes a device whose work hung the GPU. ANGLE then draws nothing more in this process, for any page, so
+// the browser is told, which starts a new GPU process: see GpuDeviceLoss.h.
+void OpenGLContext::report_device_if_lost()
+{
+    if (auto const& device = m_impl->first_device) {
+        if (auto reason = device->GetDeviceRemovedReason(); reason != S_OK) {
+            report_gpu_device_loss(ByteString::formatted("The Direct3D 11 device that WebGL draws with ({})", Error::from_windows_error(reason)));
+            return;
+        }
+    }
+    if (presented_webgl_frame_pretends_device_loss())
+        report_gpu_device_loss("The Direct3D 11 device that WebGL draws with (as LADYBIRD_GPU_DEVICE_LOSS_AFTER_WEBGL_FRAMES asks)"sv);
+}
+
 bool OpenGLContext::allocate_d3d_color_buffer(ColorBuffer& color_buffer, Gfx::IntSize size, Gfx::PaintingSurface::Origin origin, bool has_alpha)
 {
     auto d3d11_device = get_d3d11_device(m_impl->display);
     if (!d3d11_device) {
         dbgln("Compositor: ANGLE's Direct3D 11 device is unavailable");
+        report_device_if_lost();
         return false;
     }
+    if (!m_impl->first_device)
+        m_impl->first_device = d3d11_device;
 
     auto texture = Gfx::D3DSharedTexture::create(m_skia_backend_context->direct3d_context(), size);
     if (texture.is_error()) {
@@ -1031,6 +1053,10 @@ void OpenGLContext::flush_drawing_buffer()
 void OpenGLContext::present_drawing_buffer([[maybe_unused]] bool preserve_drawing_buffer)
 {
 #ifdef ENABLE_WEBGL
+#    ifdef USE_DIRECTX
+    if (!m_impl->uses_cpu_painting_surface)
+        report_device_if_lost();
+#    endif
     flush_drawing_buffer();
 
     auto presented_index = m_impl->drawing_color_buffer_index;

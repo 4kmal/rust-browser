@@ -7,6 +7,7 @@
 #include <Compositor/BackingStoreFactory.h>
 #include <Compositor/ConnectionFromClient.h>
 #include <Compositor/FontSkia.h>
+#include <Compositor/GpuDeviceLoss.h>
 #include <Compositor/MainDispatchQueue.h>
 #include <Compositor/Sandbox.h>
 #include <Compositor/SkiaBackendContext.h>
@@ -140,6 +141,9 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     auto client = TRY(IPC::take_over_accepted_client_from_system_server<Compositor::ConnectionFromClient>(
         mach_server_name, move(skia_backend_context), enable_test_mode));
     client->async_gpu_device_identity_reported(move(gpu_device_identity));
+    Compositor::set_gpu_device_loss_handler([client] {
+        client->async_gpu_device_was_lost();
+    });
 
     if (stats_log)
         stats_log->start_sampling([](JsonObject& values) {

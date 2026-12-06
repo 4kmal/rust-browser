@@ -105,6 +105,7 @@ private:
 #endif
 #if defined(USE_DIRECTX)
     bool allocate_d3d_color_buffer(ColorBuffer&, Gfx::IntSize, Gfx::PaintingSurface::Origin, bool has_alpha);
+    void report_device_if_lost();
     bool create_frame_fence();
     bool order_compositing_after_drawing();
     void note_time_spent_on_sync(AK::Duration);

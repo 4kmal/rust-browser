@@ -5,6 +5,7 @@ set(TEST_SOURCES
     TestCanvas2DCommandPlayer.cpp
     TestCanvasSurfaceRegistry.cpp
     TestDisplayRefreshGrid.cpp
+    TestGpuDeviceLoss.cpp
     TestVideoFrameHolds.cpp
     TestVSyncScheduler.cpp
 )

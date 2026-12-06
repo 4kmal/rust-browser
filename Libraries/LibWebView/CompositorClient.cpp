@@ -30,4 +30,10 @@ void CompositorClient::gpu_device_identity_reported(Optional<Gfx::GpuDeviceIdent
         on_gpu_device_identity_reported(move(identity));
 }
 
+void CompositorClient::gpu_device_was_lost()
+{
+    if (on_gpu_device_was_lost)
+        on_gpu_device_was_lost();
+}
+
 }

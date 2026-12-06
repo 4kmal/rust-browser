@@ -44,6 +44,9 @@ public:
     // Whether the queue is still held back by a fence of another device.
     bool is_held_back_by_another_device() const;
 
+    // Why the driver removed the device, if it has: nothing drawn with a removed device shows any more.
+    Optional<Error> reason_device_was_removed() const;
+
 private:
     struct Impl;
 

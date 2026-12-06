@@ -382,8 +382,9 @@ while the painting of that frame still ran. `display lists` and `trees alone` ar
 whole display list is the costly one, and a page that is only scrolled should send few. A tile rastered `in place of
 other content` is one whose layer held something else at the same place: a scroll alone brings few of them, as it
 shows tiles where there were none, and content that changes where it is brings them in every frame. An animation
-that got no layer of its own does that: with `pulse=1` the bars move inside the bar that stays at the top, and every
-frame rasters the tile they are in.
+that got no layer of its own does that. With `pulse=1` the bars move inside the bar that stays at the top: they have
+layers of their own, and no tile is rastered while the page rests. With `LADYBIRD_BACKDROP_FILTER_GROUPING=whole` in
+the environment they are part of the bar's layer, as they were before, and every frame rasters the tile they are in.
 
 What the page is made to do besides being scrolled is chosen by parameters:
 

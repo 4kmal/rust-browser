@@ -69,6 +69,27 @@ use raster_spaces_for_placing::{
 /// How many effects whose opacity or filter the compositor animates get layers of their own, first in paint order.
 pub const MAXIMUM_ANIMATED_NODES_WITH_LAYERS: usize = 32;
 
+/// Whether an effect with a backdrop filter of its own can be composited around content it keeps in several spaces, as
+/// a group effect that reads nothing below it is. With LADYBIRD_BACKDROP_FILTER_GROUPING=whole in the environment it
+/// cannot, and is placed whole in one space as it was before: for comparing how a page runs and looks either way.
+fn backdrop_filter_effects_hold_content_of_several_spaces() -> bool {
+    #[cfg(test)]
+    if BACKDROP_FILTER_EFFECTS_ARE_PLACED_WHOLE_ON_THIS_THREAD.get() {
+        return false;
+    }
+    static ARE_PLACED_WHOLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    !*ARE_PLACED_WHOLE.get_or_init(|| {
+        std::env::var("LADYBIRD_BACKDROP_FILTER_GROUPING").is_ok_and(|value| value.eq_ignore_ascii_case("whole"))
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    // What the environment variable asks for, for the plans a test makes on its own thread.
+    static BACKDROP_FILTER_EFFECTS_ARE_PLACED_WHOLE_ON_THIS_THREAD: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
 /// A node whose values the compositor animates: a spatial node it transforms, or an effect node whose opacity or
 /// filter it changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -683,10 +704,14 @@ impl<'a> ListBeingPlaced<'a> {
     // spaces inside that one moves as they scroll, stick or are animated by the compositor, and is rastered anew for
     // every frame they move in. So an effect whose content is in several spaces is composited around nodes of those
     // spaces instead, where the compositor can composite it, which a group effect around it must be too. That leaves
-    // out an effect that reads what is below it or that content inside it reads, as what each reads is told in the
-    // space of its run group.
+    // out an effect that blends with what is below it or that content inside it reads, as what each reads is told in
+    // the space of its run group. An effect that reads what is below it for a backdrop filter of its own is not left
+    // out: the compositor enters it as a replay of the list does, over all that is composited below its node, and what
+    // its filter reads is told in the space of that node. One whose backdrop a mask around it draws is, as a mask
+    // holds no content of several spaces.
     fn note_effects_holding_content_of_several_spaces(&mut self) {
         let (tree, list) = (self.tree, self.list);
+        let backdrop_filter_effects_may = backdrop_filter_effects_hold_content_of_several_spaces();
         let groups_runs = |effect: EffectNodeIndex| {
             tree.effect_nodes[effect.0 as usize].data.pushes_layer() && tree.root_isolation_effect != Some(effect)
         };
@@ -700,11 +725,17 @@ impl<'a> ListBeingPlaced<'a> {
             let every_group_effect_around_may = node.parent.is_none()
                 || !groups_runs(node.parent)
                 || may_hold_content_of_several_spaces[node.parent.0 as usize];
+            let reads_nothing_below_it_but_for_its_own_backdrop_filter =
+                match self.backdrop_reader_by_effect_index[index] {
+                    None => effects.backdrop_filter.is_none(),
+                    Some(BackdropReader {
+                        effect_with_backdrop_filter,
+                    }) => backdrop_filter_effects_may && effect_with_backdrop_filter == Some(effect),
+                };
             may_hold_content_of_several_spaces[index] = every_group_effect_around_may
                 && groups_runs(effect)
                 && effects.blend_mode == libgfx_rust::CompositingAndBlendingOperator::Normal
-                && effects.backdrop_filter.is_none()
-                && self.backdrop_reader_by_effect_index[index].is_none()
+                && reads_nothing_below_it_but_for_its_own_backdrop_filter
                 && !filter_may_spread_at_some_sample(tree, effect)
                 && self
                     .why_compositor_cannot_composite_effect_or_effects_around(effect)
@@ -998,7 +1029,8 @@ impl<'a> ListBeingPlaced<'a> {
     }
 
     // The node of each effect that holds content of several spaces is in the lowest space that holds the run groups of
-    // its content, and reaches where that content can show in that space, wherever the spaces inside it take it.
+    // its content, and for an effect with a backdrop filter the region of the filter too, and reaches where that
+    // content can show in that space, wherever the spaces inside it take it.
     fn place_nodes_of_effects_holding_content_of_several_spaces(
         &self,
         placed_run_groups: &[PlacedRunGroup],
@@ -1020,6 +1052,24 @@ impl<'a> ListBeingPlaced<'a> {
                         None => space_of_run(run_index),
                         Some(space) => lowest_common_ancestor_space(tables.spaces(), space, space_of_run(run_index)),
                     });
+                }
+                effect = tree.effect_nodes[effect.0 as usize].parent;
+            }
+        }
+        // What a backdrop filter reads is told, here and by the compositor, in the space of the node its effect is
+        // composited in. So the region of the filter has to move with that space, which it does where the space holds
+        // the one the region is in, as the space of the node of each effect around it then has to.
+        for (index, effect_node) in tree.effect_nodes.iter().enumerate() {
+            if space_by_effect_index[index].is_none()
+                || !matches!(&effect_node.data, EffectNodeData::Effects(effects) if effects.backdrop_filter.is_some())
+            {
+                continue;
+            }
+            let space_of_region = tables.deepest_space_of(effect_node.spatial);
+            let mut effect = EffectNodeIndex(index as u32);
+            while !effect.is_none() {
+                if let Some(space) = &mut space_by_effect_index[effect.0 as usize] {
+                    *space = lowest_common_ancestor_space(tables.spaces(), *space, space_of_region);
                 }
                 effect = tree.effect_nodes[effect.0 as usize].parent;
             }
@@ -1518,9 +1568,12 @@ impl<'a> ListBeingPlaced<'a> {
                     .backdrop_filter
                     .as_ref()
                     .expect("a reader with a backdrop filter has one");
+                let node_around_several_spaces = Self::node_of_effect_holding_content_of_several_spaces(runs, effect);
                 // Where a transform the compositor animates moves or scales the backdrop filter within the
                 // space, a sample can read anywhere.
-                let backdrop_read_reach = if self
+                let backdrop_read_reach = if let Some(node) = node_around_several_spaces {
+                    self.backdrop_filter_read_reach_in_space_of_node(effect_with_backdrop_filter, node.space)
+                } else if self
                     .tables
                     .animation_samples_move_spatial_within_space(effect_node.spatial, run_group.raster_space_index)
                 {
@@ -1548,6 +1601,25 @@ impl<'a> ListBeingPlaced<'a> {
             }
             None => (Reach::Within(reach_of_reading_effect), true),
         }
+    }
+
+    // What the backdrop filter of an effect that holds content of several spaces reads, in the space of the effect's
+    // node, which the region of the filter moves with: anywhere where the region moves within that space, as no run
+    // group bounds where it can be then.
+    fn backdrop_filter_read_reach_in_space_of_node(
+        &self,
+        effect: EffectNodeIndex,
+        space_of_node: RasterSpaceIndex,
+    ) -> Reach<IntRect> {
+        let spatial = self.tree.effect_nodes[effect.0 as usize].spatial;
+        if self.tables.spatial_moves_within_space(spatial, space_of_node)
+            || self
+                .tables
+                .animation_samples_move_spatial_within_space(spatial, space_of_node)
+        {
+            return Reach::Anywhere;
+        }
+        backdrop_filter_read_reach(self.tree, &self.geometries[space_of_node.0].raster, effect)
     }
 
     /// The effect whose group the effect reads the backdrop within, or None where it reads the root group.
@@ -1879,18 +1951,20 @@ impl<'a> ListBeingPlaced<'a> {
             if animations_of_run.is_empty() {
                 continue;
             }
-            let Some((raster_space_index, reach)) =
-                self.where_content_of_run_can_show(runs, run_index, backdrop_read_reach_by_effect_index)
-            else {
+            let where_content_of_run_can_show =
+                self.where_content_of_run_can_show(runs, run_index, backdrop_read_reach_by_effect_index);
+            if where_content_of_run_can_show.is_empty() {
                 continue;
-            };
+            }
             animations_of_run.sort_unstable();
             animations_of_run.dedup();
             for &animation_index in &animations_of_run {
-                let united_reach = reach_by_animation_and_space
-                    .entry((animation_index, raster_space_index))
-                    .or_default();
-                *united_reach = united_reach.united(reach);
+                for &(raster_space_index, reach) in &where_content_of_run_can_show {
+                    let united_reach = reach_by_animation_and_space
+                        .entry((animation_index, raster_space_index))
+                        .or_default();
+                    *united_reach = united_reach.united(reach);
+                }
                 let first_run_index = &mut first_run_index_by_animation_index[animation_index as usize];
                 *first_run_index = (*first_run_index).min(run_index);
             }
@@ -1948,46 +2022,62 @@ impl<'a> ListBeingPlaced<'a> {
         )
     }
 
-    /// Where content of a run can show, in the raster coordinates of a space, or none where it draws nothing: where the
-    /// run reaches within its inline clips in spaces of their own, and where the backdrop filters around it read, or
-    /// for a run of a space whose anchor the compositor animates, wherever the animation takes the space's content.
-    /// Where that is not known, it is the whole viewport.
+    /// Where content of a run can show, each in the raster coordinates of a space, or nowhere where it draws nothing:
+    /// where the run reaches within its inline clips in spaces of their own, and where the backdrop filters around it
+    /// read, or for a run of a space whose anchor the compositor animates, wherever the animation takes the space's
+    /// content. A backdrop filter of an effect that holds content of several spaces reads in the space of the effect's
+    /// node, which need not be the run's. Where one of these is not known, it is the whole viewport.
     fn where_content_of_run_can_show(
         &self,
         runs: &RunGroupsPlaced,
         run_index: usize,
         backdrop_read_reach_by_effect_index: &[Reach<IntRect>],
-    ) -> Option<(RasterSpaceIndex, IntRect)> {
+    ) -> Vec<(RasterSpaceIndex, IntRect)> {
         let spaces = self.tables.spaces();
-        let anywhere_in_viewport = Some((
-            RasterSpaceIndex::VIEWPORT,
-            self.geometries[RasterSpaceIndex::VIEWPORT.0].extent,
-        ));
+        let anywhere_in_viewport = || {
+            vec![(
+                RasterSpaceIndex::VIEWPORT,
+                self.geometries[RasterSpaceIndex::VIEWPORT.0].extent,
+            )]
+        };
         let space = self.space_of_run(runs, run_index);
         let space_is_animated = is_animated_space(&spaces[space.0]);
         let mut reach = self.reach_of_run_within_its_inline_clips_in_spaces_of_their_own(runs, run_index);
+        let mut read_in_spaces_of_nodes_around: Vec<(RasterSpaceIndex, IntRect)> = Vec::new();
         let mut effect = self.list.run(run_index).context.effect;
         while !effect.is_none() {
             if self.backdrop_reader_by_effect_index[effect.0 as usize].is_some() {
+                let space_of_effect = self.space_of_effect(runs, effect);
                 match backdrop_read_reach_by_effect_index[effect.0 as usize] {
                     Reach::Nothing => {}
-                    Reach::Within(read_reach) if !space_is_animated && self.space_of_effect(runs, effect) == space => {
+                    Reach::Within(read_reach) if !space_is_animated && space_of_effect == space => {
                         reach = reach.united(read_reach);
                     }
-                    _ => return anywhere_in_viewport,
+                    Reach::Within(read_reach)
+                        if Self::node_of_effect_holding_content_of_several_spaces(runs, effect).is_some()
+                            && !is_animated_space(&spaces[space_of_effect.0]) =>
+                    {
+                        read_in_spaces_of_nodes_around.push((space_of_effect, read_reach));
+                    }
+                    _ => return anywhere_in_viewport(),
                 }
             }
             effect = self.tree.effect_nodes[effect.0 as usize].parent;
         }
         if reach.is_empty() {
-            return None;
+            return Vec::new();
         }
+        let mut where_content_can_show = read_in_spaces_of_nodes_around;
         if !space_is_animated {
-            return Some((space, reach));
+            where_content_can_show.push((space, reach));
+            return where_content_can_show;
         }
         match runs.swept_reach_in_parent_space_by_space_index[space.0] {
-            Some(swept_reach) => Some((spaces[space.0].parent_index, swept_reach)),
-            None => anywhere_in_viewport,
+            Some(swept_reach) => {
+                where_content_can_show.push((spaces[space.0].parent_index, swept_reach));
+                where_content_can_show
+            }
+            None => anywhere_in_viewport(),
         }
     }
 
@@ -2063,7 +2153,7 @@ impl<'a> ListBeingPlaced<'a> {
             return None;
         };
         let backdrop_filter = effects.backdrop_filter.as_ref()?;
-        let space = runs.groups[self.run_group_of_effect(reader).0].raster_space_index;
+        let space = self.space_of_effect(runs, reader);
         if is_animated_space(&self.tables.spaces()[space.0])
             || self
                 .tables
@@ -2412,11 +2502,15 @@ impl StackBeingBuilt<'_> {
         placed_effects_around_stretch
     }
 
+    // In the space of the run group of the stretch. What an effect that holds content of several spaces reads is told
+    // in the space of its node, whose reach holds it.
     fn reach_of_stretch_with_what_effects_around_it_read(&self, stretch: &PlacedRecordStretch) -> Reach<IntRect> {
         self.placed_effects_around_stretch_outermost_first(stretch)
             .into_iter()
-            .fold(Reach::Within(stretch.reach), |reach, placed_effect_index| {
-                reach.united(self.placement.placed_effects[placed_effect_index.0].backdrop_read_reach)
+            .map(|placed_effect_index| &self.placement.placed_effects[placed_effect_index.0])
+            .filter(|placed_effect| placed_effect.space_of_node_holding_content_of_several_spaces.is_none())
+            .fold(Reach::Within(stretch.reach), |reach, placed_effect| {
+                reach.united(placed_effect.backdrop_read_reach)
             })
     }
 
@@ -3481,6 +3575,210 @@ mod tests {
                 "[L5] painted space=viewport inside e1 above band 0 of document inside e1",
                 "composited e1 space=viewport: it holds content of several spaces"
             ]
+        );
+    }
+
+    const FROSTED_BAR: IntRect = IntRect::new(0, 0, 800, 60);
+
+    // A bar that sticks to the top of a page and blurs what scrolls under it, with a background of its own and two
+    // spinners in it.
+    fn frosted_sticky_bar_with_spinners() -> (VisualContextTree, ListOfOneChunk, ContextRef) {
+        let (mut tree, _, document) = tree_with_document_scroll();
+        let bar = ContextRef {
+            spatial: tree.append_spatial(
+                SpatialData::Sticky(box_sticking_to_top_of_document(document.spatial, 0.0, 60.0)),
+                document.spatial,
+            ),
+            ..document
+        };
+        let glass = frosted_glass(&mut tree, bar, FROSTED_BAR);
+        let spinners = [
+            transformed_context(&mut tree, glass, FloatRect::new(700.0, 20.0, 20.0, 20.0)),
+            transformed_context(&mut tree, glass, FloatRect::new(740.0, 20.0, 20.0, 20.0)),
+        ];
+        tree.set_visual_animations(spinners.iter().map(|spinner| spinning(spinner.spatial)).collect());
+        let list = ListOfOneChunk::default()
+            .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+            .with(fill(FROSTED_BAR, GREEN), glass)
+            .with(fill(IntRect::new(700, 20, 20, 20), GREEN), spinners[0])
+            .with(fill(IntRect::new(740, 20, 20, 20), GREEN), spinners[1]);
+        (tree, list, glass)
+    }
+
+    // The plan of the frosted bar placed whole: its spinners are rastered with the rest of it, anew for every frame
+    // they turn in.
+    const LAYER_LINES_OF_FROSTED_BAR_PLACED_WHOLE: [&str; 3] = [
+        "[L1] base space=document",
+        "[L3] painted space=sticky@s2 in document inside e1",
+        concat!(
+            "composited e1 space=sticky@s2 in document reads=[-28,-1968 856x4596]: ",
+            "it reads what its own layer does not hold"
+        ),
+    ];
+
+    // Plans as with LADYBIRD_BACKDROP_FILTER_GROUPING=whole in the environment.
+    fn planned_with_backdrop_filter_effects_placed_whole(
+        list: &ListOfOneChunk,
+        tree: &VisualContextTree,
+    ) -> PlannedLayers {
+        BACKDROP_FILTER_EFFECTS_ARE_PLACED_WHOLE_ON_THIS_THREAD.set(true);
+        let planned = list.planned(tree, &[]);
+        BACKDROP_FILTER_EFFECTS_ARE_PLACED_WHOLE_ON_THIS_THREAD.set(false);
+        planned
+    }
+
+    #[test]
+    fn a_backdrop_filter_around_spinners_is_composited_around_their_layers() {
+        let (tree, list, glass) = frosted_sticky_bar_with_spinners();
+        let planned = layers_planned_alike_for_every_sample(&list, &tree);
+        assert_eq!(
+            space_names(&planned.stack),
+            [
+                "viewport",
+                "document",
+                "sticky@s2 in document",
+                "animated@s3 in sticky@s2 in document",
+                "animated@s4 in sticky@s2 in document"
+            ]
+        );
+        assert!(planned.placement.animations_without_layers.is_empty());
+        assert_eq!(
+            whys_of_composited_effects(&planned),
+            [(glass.effect, WhyEffectIsComposited::ItHoldsContentOfSeveralSpaces)]
+        );
+        assert_eq!(
+            layer_lines_without_window_server(&planned),
+            [
+                "[L1] base space=document",
+                "[L3] painted space=sticky@s2 in document inside e1",
+                "[L4] painted space=animated@s3 in sticky@s2 in document inside e1",
+                "[L6] painted space=animated@s4 in sticky@s2 in document inside e1",
+                "composited e1 space=sticky@s2 in document reads=[-27,-27 854x114]: it holds content of several spaces"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_backdrop_filter_around_spinners_reads_in_the_space_of_its_node() {
+        let (tree, list, glass) = frosted_sticky_bar_with_spinners();
+        let planned = list.planned(&tree, &[]);
+        let sticky_space = RasterSpaceIndex(2);
+        let [(composited, _, backdrop_read_reach)] = planned
+            .composited_effects_with_why_and_backdrop_read_reach()
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("the glass is the one composited effect");
+        };
+        assert_eq!(composited.effect, glass.effect);
+        assert_eq!(
+            planned.stack.nodes[composited.placement_node_index.0].raster_space_index,
+            sticky_space
+        );
+        let Reach::Within(read_rect) = backdrop_read_reach else {
+            panic!("what the glass reads is bounded: {backdrop_read_reach:?}");
+        };
+        let read_past_region = FROSTED_BAR.x - read_rect.x;
+        assert!(read_past_region > 0);
+        assert_eq!(
+            read_rect,
+            FROSTED_BAR.inflated_edges(read_past_region, read_past_region, read_past_region, read_past_region)
+        );
+        // Each spinner can show where it turns and where the glass around it reads, in the space the bar sticks in:
+        // nowhere once the bar is out of the viewport.
+        let reaches = planned
+            .stack
+            .reach_of_animated_content
+            .as_deref()
+            .expect("the reaches of the spinners are known");
+        assert_eq!(reaches.len(), 2);
+        for animated_content in reaches {
+            assert_eq!(animated_content.raster_space_index, sticky_space);
+            assert_eq!(animated_content.reach, read_rect);
+        }
+    }
+
+    #[test]
+    fn a_backdrop_filter_around_spinners_is_placed_whole_where_the_environment_asks_for_it() {
+        let (tree, list, glass) = frosted_sticky_bar_with_spinners();
+        let planned = planned_with_backdrop_filter_effects_placed_whole(&list, &tree);
+        assert_eq!(
+            layer_lines_without_window_server(&planned),
+            LAYER_LINES_OF_FROSTED_BAR_PLACED_WHOLE
+        );
+        assert_eq!(
+            whys_of_composited_effects(&planned),
+            [(glass.effect, WhyEffectIsComposited::ItReadsWhatItsOwnLayerDoesNotHold)]
+        );
+        assert!(planned != list.planned(&tree, &[]));
+    }
+
+    // A frosted box that scrolls with the page, with nothing of its own to draw: what it holds is in a scroller inside
+    // it, with a spinner.
+    #[test]
+    fn the_node_of_a_backdrop_filter_is_in_a_space_that_its_region_moves_with() {
+        let (mut tree, _, contexts) = tree_with_document_scroller(&[IntRect::new(0, 100, 400, 200)]);
+        let (document, scroller) = (contexts[0], contexts[1]);
+        let glass = frosted_glass(&mut tree, document, IntRect::new(0, 100, 400, 200));
+        let scrolled_in_glass = ContextRef {
+            effect: glass.effect,
+            ..scroller
+        };
+        let spinner = spinner_in(&mut tree, scrolled_in_glass, FloatRect::new(50.0, 150.0, 20.0, 20.0));
+        let list = ListOfOneChunk::default()
+            .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+            .with(fill(IntRect::new(0, 100, 400, 700), GREEN), scrolled_in_glass)
+            .with(fill(IntRect::new(50, 150, 20, 20), GREEN), spinner);
+        let planned = layers_planned_alike_for_every_sample(&list, &tree);
+        assert!(planned.placement.animations_without_layers.is_empty());
+        assert_eq!(
+            layer_lines_without_window_server(&planned),
+            [
+                "[L1] base space=document",
+                "[L3] painted space=scroller@s2 in document inside e1",
+                "[L4] painted space=animated@s3 in scroller@s2 in document inside e1",
+                "composited e1 space=document reads=[-27,73 454x254]: it holds content of several spaces"
+            ]
+        );
+    }
+
+    // The glass holds content of one space only, so it is placed whole, and it does not turn with the spinner.
+    #[test]
+    fn a_backdrop_filter_around_nothing_but_a_spinner_keeps_the_spinner_from_a_layer() {
+        let (mut tree, viewport) = tree_with_root_isolation_effect(1.0);
+        let glass = frosted_glass(&mut tree, viewport, IntRect::new(40, 40, 60, 60));
+        let spinner = spinner_in(&mut tree, glass, FloatRect::new(50.0, 50.0, 40.0, 40.0));
+        let planned = ListOfOneChunk::default()
+            .with(fill(IntRect::new(0, 0, 200, 200), GREEN), viewport)
+            .with(fill(IntRect::new(50, 50, 40, 40), GREEN), spinner)
+            .planned(&tree, &[]);
+        assert_eq!(
+            planned.placement.animations_without_layers,
+            [(
+                AnimatedNode::Transform(spinner.spatial),
+                WhyAnimationHasNoLayer::ItHoldsAnEffectThatReadsWhatIsBelowIt
+            )]
+        );
+        assert!(
+            !whys_of_composited_effects(&planned)
+                .contains(&(glass.effect, WhyEffectIsComposited::ItHoldsContentOfSeveralSpaces))
+        );
+    }
+
+    #[test]
+    fn a_backdrop_filter_that_blends_with_what_is_below_it_is_placed_whole() {
+        let (mut tree, list, glass) = frosted_sticky_bar_with_spinners();
+        let EffectNodeData::Effects(effects_of_glass) = &mut tree.effect_nodes[glass.effect.0 as usize].data else {
+            unreachable!()
+        };
+        effects_of_glass.blend_mode = CompositingAndBlendingOperator::Multiply;
+        let planned = list.planned(&tree, &[]);
+        assert_eq!(
+            layer_lines_without_window_server(&planned),
+            LAYER_LINES_OF_FROSTED_BAR_PLACED_WHOLE
+        );
+        assert!(
+            !whys_of_composited_effects(&planned)
+                .contains(&(glass.effect, WhyEffectIsComposited::ItHoldsContentOfSeveralSpaces))
         );
     }
 

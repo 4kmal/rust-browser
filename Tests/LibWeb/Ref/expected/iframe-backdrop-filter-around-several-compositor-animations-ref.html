@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html class="reftest-wait">
+<style>
+    iframe { display: block; width: 200px; height: 150px; border: 0; }
+</style>
+<iframe></iframe>
+<script>
+    const iframe = document.querySelector("iframe");
+    iframe.srcdoc = `<!DOCTYPE html>
+        <style>
+            body { margin: 0; background: white; }
+            .stripe { position: absolute; top: 0; width: 10px; height: 150px; background: black; }
+            #bar { position: absolute; left: 0; top: 40px; width: 200px; height: 70px; backdrop-filter: blur(4px);
+                   background: rgba(0, 0, 255, 0.25); }
+            #sibling { position: absolute; left: 0; top: 54px; width: 200px; height: 10px; background: orange; }
+            .pulse { position: absolute; top: 16px; width: 16px; height: 30px; transform: translateY(-6px); }
+            #over { position: absolute; left: 150px; top: 30px; width: 30px; height: 30px; background: purple; }
+        </style>
+        <div class="stripe" style="left: 20px"></div>
+        <div class="stripe" style="left: 60px"></div>
+        <div class="stripe" style="left: 100px"></div>
+        <div class="stripe" style="left: 140px"></div>
+        <div class="stripe" style="left: 180px"></div>
+        <div id="bar">
+            <div id="sibling"></div>
+            <div class="pulse" style="left: 30px; background: red"></div>
+            <div class="pulse" style="left: 40px; background: blue"></div>
+            <div class="pulse" style="left: 120px; background: green"></div>
+        </div>
+        <div id="over"></div>`;
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    window.onload = async () => {
+        await frame();
+        await frame();
+        document.documentElement.classList.remove("reftest-wait");
+    };
+</script>

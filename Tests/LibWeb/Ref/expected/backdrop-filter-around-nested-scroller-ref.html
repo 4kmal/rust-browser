@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<style>
+    body { margin: 0; background: white; }
+    .stripe { position: absolute; top: 0; width: 10px; height: 220px; background: black; }
+    #card { position: absolute; left: 10px; top: 20px; width: 180px; padding: 20px; backdrop-filter: blur(4px);
+            background: rgba(0, 0, 255, 0.25); }
+    #scroller { height: 80px; overflow: clip; background: rgba(255, 255, 255, 0.5); }
+    #scrolled { position: relative; top: -130px; width: 100px; }
+    #scrolled div { height: 100px; }
+    #after { height: 20px; margin-top: 10px; background: green; }
+    #over { position: absolute; left: 190px; top: 10px; width: 30px; height: 30px; background: purple; }
+</style>
+<div class="stripe" style="left: 30px"></div>
+<div class="stripe" style="left: 70px"></div>
+<div class="stripe" style="left: 110px"></div>
+<div class="stripe" style="left: 150px"></div>
+<div class="stripe" style="left: 190px"></div>
+<div id="card">
+    <div id="scroller">
+        <div id="scrolled">
+            <div style="background: red"></div>
+            <div style="background: orange"></div>
+            <div style="background: purple"></div>
+            <div style="background: teal"></div>
+        </div>
+    </div>
+    <div id="after"></div>
+</div>
+<div id="over"></div>

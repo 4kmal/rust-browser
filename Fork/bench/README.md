@@ -400,6 +400,42 @@ What the page is made to do besides being scrolled is chosen by parameters:
 | `timeline=1` | The title of the bar fades in by an animation whose timeline is the scroll of the page |
 | `timeline=2` | The edges of the left column fade by animations of custom properties whose timeline is the column's own scroll |
 
+## Animations in a box that stays in the window
+
+`fixedbox.html` is a long page that scrolls under a box with `position: fixed`, as the bar that a social site shows a
+visitor who is not signed in, with things in the box that the browser moves by itself. The page measures nothing. It
+is for finding out which of those animations get layers of their own: one that gets none stays in the tiles of the
+layer around it, and every frame it moves in rasters those tiles again. With `LADYBIRD_FRAME_LOG=1` the log tells
+both, the tiles of each second and, whenever a page's plan of layers says something new about it, which animations
+got no layers and why:
+
+```
+Compositor: the plan of layers of context 1 gives no layers of their own to 1 of the page's animations:
+Compositor:     animated s2: nothing bounds where it moves: content inside it moves by itself
+Compositor: frames of context 1 in 1.02 s: 61 ticks, 61 wanted a frame (61 while animating), 61 painted, 0 held back by the frame before; 61 tiles rastered in 61 frames (61 of them in place of other content), 0 frames with a new plan of layers; ...
+```
+
+That is `fixedbox.html?inside=nested` on a display of 60 Hz. `s2` is a node of the page's visual context tree, as the
+window that lists a page's layers names it (Debug > Show Compositor Layers and Tiles), which shows the same lines.
+
+| Parameter | Meaning |
+|---|---|
+| `inside` | What moves in the box, one or more of these with commas between them (`spin`) |
+| | `spin`: a ring that turns. `pulse`: bars that grow and shrink. `slide`: a dot that slides to the side and back |
+| | `slide3d`, `turn3d`: the slide written with `translate3d()`, and the ring with `translateZ(0)` after its rotation |
+| | `overshoot`: the slide with an easing that goes past its end |
+| | `nested`, `wrapped`: a ring that turns inside a block that slides, with and without a word beside it |
+| | `fade`: a ring whose opacity changes. `glow`: a square whose blur changes. `none`: nothing |
+| `box` | Where the box is: `bottom` (default) and `top` span the window, `corner` is 360 px wide at the bottom right |
+| `align=middle` | Puts what the box holds in its middle, over the page's column |
+| `clip=1` | Gives the box `overflow: hidden` |
+| `media` | What the page holds between its posts: `none` (default), `canvas` or `video` |
+| `live=0` | Leaves each canvas as it was first drawn; otherwise it is drawn anew in every animation frame |
+| `every` | A canvas or video after every so-many-th post (6) |
+| `column=left` | Puts the page's column at the left edge |
+| `posts`, `scroll` | How many posts (60), and how far down the page starts, in pixels (0) |
+| `file` | The video clip, a file of `assets` that `make-assets.ps1` made (`testsrc.webm`) |
+
 ## Looking at stalls
 
 An average hides a page that runs smoothly for a second and then stands still for half of one. With `series=1` a

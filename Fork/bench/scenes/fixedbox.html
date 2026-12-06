@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>fixedbox</title>
+<style>
+/* A long page that scrolls under a box that stays where it is, as the bar a social site shows a visitor who is not
+   signed in does, with things in the box that never stop moving. */
+html, body { margin: 0; background: #0b0d10; color: #e7e9ea; font: 15px/1.4 system-ui, sans-serif; }
+.page { width: 620px; margin: 0 auto; padding-bottom: 200px; }
+.page.left { margin-left: 40px; }
+.post { padding: 14px 16px; border-bottom: 1px solid #262a30; height: 96px; box-sizing: border-box; }
+.post b { display: block; }
+.media { display: block; width: 588px; height: 330px; margin: 14px 16px; border-radius: 16px; background: #14181d; }
+
+.box {
+    position: fixed; left: 0; right: 0; bottom: 0; height: 72px; display: flex; align-items: center; gap: 28px;
+    padding: 0 24px; box-sizing: border-box; background: #1d9bf0;
+}
+.box.top { top: 0; bottom: auto; }
+/* A box in a corner, which a column of the page at the other side never comes under. */
+.box.corner { left: auto; right: 24px; bottom: 24px; width: 360px; border-radius: 16px; }
+.box.clip { overflow: hidden; }
+/* What the box holds in its middle, over the page's column. */
+.box.middle { justify-content: center; }
+.box b { font-size: 20px; }
+
+.ring { width: 28px; height: 28px; box-sizing: border-box; border: 4px solid rgba(255, 255, 255, 0.35); border-top-color: #fff; border-radius: 50%; }
+.bars { position: relative; width: 22px; height: 24px; }
+.bars i { position: absolute; bottom: 0; width: 4px; height: 24px; background: #fff; transform-origin: 50% 100%; }
+.dot { width: 16px; height: 16px; border-radius: 50%; background: #fff; }
+.carrier { display: flex; align-items: center; gap: 8px; }
+.glow { width: 28px; height: 28px; border-radius: 6px; background: #fff; }
+
+@keyframes turn { to { transform: rotate(360deg); } }
+@keyframes pulse { 0%, 100% { transform: scaleY(0.3); } 50% { transform: scaleY(1); } }
+@keyframes slide { from { transform: translateX(0); } to { transform: translateX(60px); } }
+@keyframes slide3d { from { transform: translate3d(0, 0, 0); } to { transform: translate3d(60px, 0, 0); } }
+@keyframes turn3d { from { transform: rotate(0deg) translateZ(0); } to { transform: rotate(360deg) translateZ(0); } }
+@keyframes fade { from { opacity: 1; } to { opacity: 0.2; } }
+@keyframes glow { from { filter: blur(0); } to { filter: blur(4px); } }
+
+.spin .ring { animation: turn 1s linear infinite; }
+.pulse .bars i { animation: pulse 1s ease-in-out infinite; }
+.slide .dot { animation: slide 1s ease-in-out infinite alternate; }
+.overshoot .dot { animation: slide 1s cubic-bezier(0.3, 1.6, 0.6, 1) infinite alternate; }
+.slide3d .dot { animation: slide3d 1s ease-in-out infinite alternate; }
+.turn3d .ring { animation: turn3d 1s linear infinite; }
+.fade .ring { animation: fade 1s linear infinite alternate; }
+.glow .glow { animation: glow 1s linear infinite alternate; }
+/* A ring that turns inside a block that slides: an animation inside another. */
+.nested .carrier { animation: slide 2s ease-in-out infinite alternate; }
+.nested .carrier .ring { animation: turn 1s linear infinite; }
+/* The same with nothing but the ring in the block that slides. */
+.wrapped .carrier { animation: slide 2s ease-in-out infinite alternate; }
+.wrapped .carrier .ring { animation: turn 1s linear infinite; }
+#readout { position: fixed; left: 8px; top: 8px; margin: 0; font: 12px/1.3 monospace; color: #8b93a1; white-space: pre; }
+.box.top ~ #readout { top: 80px; }
+</style>
+</head>
+<body>
+<script>
+// A box that stays where it is over a page that scrolls, with something in the box that the browser moves by itself,
+// for finding out which of those get layers of their own. The page measures nothing: LADYBIRD_FRAME_LOG=1 tells how
+// many tiles each second rastered, and which animations the plan of layers gave no layers and why.
+//
+//   inside   what moves in the box, one or more of these with commas between them (default "spin"):
+//              spin       a ring that turns
+//              pulse      bars that grow and shrink
+//              slide      a dot that slides to the side and back
+//              overshoot  the same with an easing that goes past its end
+//              slide3d    the same written with translate3d() in every keyframe
+//              turn3d     a ring that turns, with translateZ(0) after the rotation in every keyframe
+//              fade       a ring whose opacity changes
+//              glow       a square whose blur changes
+//              nested     a ring that turns inside a block that slides, beside a word that slides with it
+//              wrapped    the same with nothing but the ring in the block
+//              none       nothing
+//   box      where the box is: "bottom" (default) and "top" span the window, "corner" is 360 px wide at the bottom
+//            right
+//   align    "middle" puts what the box holds in its middle, over the page's column (default: at its left)
+//   clip     1 gives the box overflow: hidden
+//   media    what the page that scrolls holds between its posts: "none" (default), "canvas" or "video"
+//   live     0 leaves the canvas as it was first drawn (default 1: it is drawn anew in every animation frame)
+//   every    a canvas or video after every so-many-th post (default 6)
+//   column   "left" puts the page's column at the left edge, where it never comes under a box in the corner
+//   posts    how many posts (default 60)
+//   scroll   how far down the page starts, in pixels (default 0)
+//   file     the video clip, a file of ../assets (default testsrc.webm)
+
+const query = new URLSearchParams(location.search);
+const text = (name, fallback) => query.get(name) || fallback;
+const number = (name, fallback) => {
+    const value = Number(query.get(name) ?? '');
+    return query.get(name) !== null && Number.isFinite(value) ? value : fallback;
+};
+
+const inside = text('inside', 'spin').split(',').filter((kind) => kind !== 'none');
+const media = text('media', 'none');
+const posts = Math.max(1, Math.floor(number('posts', 60)));
+const every = Math.max(1, Math.floor(number('every', 6)));
+const live = number('live', 1) === 1;
+
+const page = document.createElement('div');
+page.className = 'page' + (text('column', '') === 'left' ? ' left' : '');
+const canvases = [];
+for (let i = 0; i < posts; i++) {
+    const post = document.createElement('div');
+    post.className = 'post';
+    post.innerHTML = `<b>Post ${i + 1}</b>The page under the box scrolls, and the box stays where it is.`;
+    page.appendChild(post);
+    if (media === 'none' || i % every !== 1)
+        continue;
+    if (media === 'video') {
+        const video = document.createElement('video');
+        video.className = 'media';
+        video.src = `../assets/${text('file', 'testsrc.webm')}`;
+        video.loop = true;
+        video.muted = true;
+        video.playsInline = true;
+        video.autoplay = true;
+        page.appendChild(video);
+        video.play().catch(() => {});
+    } else {
+        const canvas = document.createElement('canvas');
+        canvas.className = 'media';
+        canvas.width = 588;
+        canvas.height = 330;
+        page.appendChild(canvas);
+        canvases.push(canvas.getContext('2d'));
+    }
+}
+document.body.appendChild(page);
+
+const parts = {
+    spin: '<div class="ring"></div>',
+    fade: '<div class="ring"></div>',
+    pulse: '<div class="bars">' + [0, 1, 2, 3].map((bar) => `<i style="left: ${bar * 6}px; animation-delay: ${-bar * 0.17}s"></i>`).join('') + '</div>',
+    slide: '<div class="dot"></div>',
+    overshoot: '<div class="dot"></div>',
+    slide3d: '<div class="dot"></div>',
+    turn3d: '<div class="ring"></div>',
+    glow: '<div class="glow"></div>',
+    nested: '<div class="carrier"><div class="ring"></div><span>live</span></div>',
+    wrapped: '<div class="carrier"><div class="ring"></div></div>',
+};
+const box = document.createElement('div');
+box.className = ['box', text('box', 'bottom'), number('clip', 0) === 1 ? 'clip' : '', text('align', '')].join(' ');
+box.innerHTML = '<b>Fixed box</b>' + inside.map((kind) => `<span class="${kind}">${parts[kind] ?? ''}</span>`).join('');
+document.body.appendChild(box);
+
+const readout = document.createElement('pre');
+readout.id = 'readout';
+readout.textContent = `fixedbox   inside=${inside.join(',') || 'none'} box=${text('box', 'bottom')} media=${media}`;
+document.body.appendChild(readout);
+
+function draw(context, time) {
+    const { width, height } = context.canvas;
+    context.fillStyle = '#14181d';
+    context.fillRect(0, 0, width, height);
+    context.fillStyle = '#f91880';
+    context.fillRect(((time / 4) % (width + 80)) - 80, height / 2 - 40, 80, 80);
+}
+function frame(time) {
+    for (const context of canvases)
+        draw(context, time);
+    if (live)
+        requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+const startAt = number('scroll', 0);
+if (startAt > 0)
+    requestAnimationFrame(() => window.scrollTo(0, startAt));
+</script>
+</body>
+</html>

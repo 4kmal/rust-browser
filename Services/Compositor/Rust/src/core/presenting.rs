@@ -440,6 +440,7 @@ impl CompositorCore {
         };
         let environment = self.environment(context_id, now, &nested_contexts);
         let mut presenting = presenting.borrow_mut();
+        let painting_began = self.frame_pace_log.as_ref().map(|_| std::time::Instant::now());
         let prepared_frame = presenting.prepare_frame(&environment, pending_frame, display_list.as_ref(), frame_inputs);
         if let Some(presentation_id) = bound_presentation
             && let Some(layers) = presenting.take_description_of_layers_to_publish(now)
@@ -469,6 +470,16 @@ impl CompositorCore {
         let token = self
             .raster
             .submit_frame(context_id, prepared_frame.rendered_surface.as_ref());
+        if let (Some(log), Some(painting_began)) = (&self.frame_pace_log, painting_began) {
+            let now = std::time::Instant::now();
+            let work_counts = presenting.work_counts_of_latest_frame_painted();
+            let painting = super::frame_pace_log::PaintingOfFrame {
+                took: now.duration_since(painting_began),
+                tiles_rastered: work_counts.tiles_rastered,
+                took_plan_of_layers_into_use: work_counts.took_plan_into_use,
+            };
+            log.borrow_mut().frame_was_painted(context_id.0, token, painting, now);
+        }
         let shows_in_remote_layer = presenting.store_publication() == StorePublication::ShownInRemoteLayer;
         // A window server that reads what it shows in no order with the GPU work is handed a frame once that work is
         // scheduled too where the frame has nothing new for it to read so.
@@ -564,6 +575,10 @@ impl CompositorCore {
     /// Returns whether the frame was delivered by this, and not handed off before the GPU had finished it.
     pub fn gpu_work_finished(&self, token: u64, now: MonotonicTime) -> bool {
         let _entered = self.enter();
+
+        if let Some(log) = &self.frame_pace_log {
+            log.borrow_mut().gpu_finished_frame(token, std::time::Instant::now());
+        }
 
         let present = {
             let mut presents = self.async_presents.borrow_mut();
@@ -1255,6 +1270,12 @@ impl CompositorCore {
             }
             let (context_display_id, display_refresh_rate) = self.display_of(context_id);
             let context_is_on_tick_display = context_display_id == display_id;
+            if context_is_on_tick_display
+                && let Some(log) = &self.frame_pace_log
+                && let Some(line) = log.borrow_mut().tick_came(context_id.0, std::time::Instant::now())
+            {
+                let _ = writeln!(std::io::stderr(), "{line}");
+            }
 
             let deliver_requested_tick = |request: &mut PacedTickRequest| {
                 if !request.is_requested() || !context_is_on_tick_display {
@@ -1312,7 +1333,16 @@ impl CompositorCore {
             }
 
             self.add_backing_store_for_pending_frame_if_needed(context_id);
+            let wanted_a_frame = presenting.borrow().has_pending_present_frame();
             let pending_frame = presenting.borrow_mut().take_pending_present_frame_if_unblocked();
+            if wanted_a_frame && let Some(log) = &self.frame_pace_log {
+                log.borrow_mut().tick_wanted_a_frame(
+                    context_id.0,
+                    std::time::Instant::now(),
+                    tick.needs_animation_frames,
+                    pending_frame.is_none(),
+                );
+            }
             let Some(pending_frame) = pending_frame else {
                 let present_is_scheduled = {
                     let presenting = presenting.borrow();

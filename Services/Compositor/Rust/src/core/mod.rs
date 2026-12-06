@@ -6,6 +6,7 @@
 
 //! Context lifecycle, frame scheduling, and input routing for the compositor.
 
+mod frame_pace_log;
 mod input;
 pub mod messages;
 pub mod presenting;
@@ -53,6 +54,8 @@ pub struct CompositorCore {
     remote_layers: RefCell<RemoteLayers>,
     canvas_2d_contexts: RefCell<crate::canvas_2d_contexts::Canvas2DContexts>,
     webgl_contexts: RefCell<crate::webgl::WebGLContexts>,
+    // Only where LADYBIRD_FRAME_LOG asks for it.
+    frame_pace_log: Option<RefCell<frame_pace_log::FramePaceLog>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,6 +131,23 @@ impl CompositorCore {
             remote_layers: RefCell::default(),
             canvas_2d_contexts: RefCell::default(),
             webgl_contexts: RefCell::default(),
+            frame_pace_log: frame_pace_log::is_wanted().then(RefCell::default),
+        }
+    }
+
+    /// For the log of how a page's frames come about (see [`frame_pace_log`]).
+    pub(crate) fn note_display_list_in_frame_pace_log(&self, context_id: CompositorContextId) {
+        if let Some(log) = &self.frame_pace_log {
+            log.borrow_mut()
+                .display_list_arrived(context_id.0, std::time::Instant::now());
+        }
+    }
+
+    /// For the log of how a page's frames come about (see [`frame_pace_log`]).
+    pub(crate) fn note_tree_alone_in_frame_pace_log(&self, context_id: CompositorContextId) {
+        if let Some(log) = &self.frame_pace_log {
+            log.borrow_mut()
+                .tree_alone_arrived(context_id.0, std::time::Instant::now());
         }
     }
 
@@ -214,6 +234,9 @@ impl CompositorCore {
         }
         self.contexts.remove(&context_id);
         self.presenting.remove(&context_id);
+        if let Some(log) = &self.frame_pace_log {
+            log.borrow_mut().context_was_removed(context_id.0);
+        }
         self.remote_layers.borrow_mut().context_destroyed(context_id);
         self.host
             .destroy_timers(|timer| matches!(timer, Timer::Context(id, _) if *id == context_id));

@@ -212,6 +212,10 @@ pub struct LayerUpdate {
 }
 
 impl LayerUpdate {
+    pub(super) fn work_counts(&self) -> FrameWorkCounts {
+        self.work_counts
+    }
+
     fn shown_tiles_of_layer(&self, layer_index: LayerIndex) -> &[TileShownInFrame] {
         &self.shown_tiles_by_layer[layer_index.0]
     }

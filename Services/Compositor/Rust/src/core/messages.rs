@@ -584,6 +584,7 @@ impl compositor_web_content_server::Stub for MessagesFromWebContent<'_> {
 
     fn update_display_list(&mut self, message: UpdateDisplayList) -> Result<(), Misbehavior> {
         let started_at = std::time::Instant::now();
+        self.core.note_display_list_in_frame_pace_log(message.context_id);
         let SharedDisplayList {
             chunks_in_paint_order,
             packed_chunks,
@@ -729,6 +730,7 @@ impl compositor_web_content_server::Stub for MessagesFromWebContent<'_> {
     }
 
     fn update_visual_context_tree(&mut self, message: UpdateVisualContextTree) -> Result<(), Misbehavior> {
+        self.core.note_tree_alone_in_frame_pace_log(message.context_id);
         let scroll_state_snapshot = message.scroll_state;
         if !scroll_state_snapshot.has_only_finite_offsets() {
             return Err(Misbehavior(

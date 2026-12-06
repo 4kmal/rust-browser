@@ -282,6 +282,8 @@ pub struct ContextPresenting {
     sublayers_of_latest_frame: Vec<PlannedSublayer>,
     /// Whether the window server showed every layer of the frame presented last by itself, with no store below them.
     latest_frame_was_presented_without_store_below_sublayers: bool,
+    // For the log of how frames come about.
+    work_counts_of_latest_frame_painted: layer_overlay::FrameWorkCounts,
     size_of_latest_rendered_frame: IntSize,
     store_damage: StoreDamage,
     surplus_store_retirement_is_scheduled: bool,
@@ -326,6 +328,7 @@ impl ContextPresenting {
             backing_stores: BackingStores::default(),
             sublayers_of_latest_frame: Vec::new(),
             latest_frame_was_presented_without_store_below_sublayers: false,
+            work_counts_of_latest_frame_painted: layer_overlay::FrameWorkCounts::default(),
             size_of_latest_rendered_frame: IntSize::default(),
             store_damage: StoreDamage::default(),
             surplus_store_retirement_is_scheduled: false,
@@ -968,6 +971,7 @@ impl ContextPresenting {
             Some((bitmap_id, store, damage_rect))
         };
         let only_media_shown_by_window_server_changed = frame_damage.layers.media_shown_by_window_server_changed;
+        self.work_counts_of_latest_frame_painted = frame_damage.layers.work_counts();
         self.remember_painted_frame(
             env,
             pending_frame.viewport_rect,
@@ -1283,6 +1287,11 @@ impl ContextPresenting {
             .paint(env.context_id, target, PaintingResources::Overlays, false, |painter| {
                 layer_overlay_frame.records.paint(painter);
             });
+    }
+
+    /// What painting the latest frame took, for the log of how frames come about.
+    pub fn work_counts_of_latest_frame_painted(&self) -> layer_overlay::FrameWorkCounts {
+        self.work_counts_of_latest_frame_painted
     }
 
     /// Until when the compositor layers overlay needs frames without anything else changing.

@@ -1423,6 +1423,12 @@ u64 CompositorState::submit_frame(Gfx::PaintingSurface* surface)
         did_finish();
     m_frame_being_submitted = {};
     ++m_count_of_frames_submitted;
+    if (m_tick_being_fired.has_value()) {
+        // NB: A frame whose work never finishes is not waited for: the ticks of a few frames tell how long one takes.
+        if (m_ticks_of_frames_in_flight.size() >= 64)
+            m_ticks_of_frames_in_flight.clear();
+        m_ticks_of_frames_in_flight.set(token, *m_tick_being_fired);
+    }
 #ifdef USE_DIRECTX
     if (m_skia_backend_context)
         m_mark_after_frame_submitted_last = m_skia_backend_context->direct3d_context().mark_end_of_queued_work();
@@ -1492,6 +1498,8 @@ void CompositorState::gpu_work_finished(u64 token)
     m_gpu_work_in_flight.remove(token);
     if (m_gpu_work_in_flight.is_empty() && m_gpu_completion_timer)
         m_gpu_completion_timer->stop();
+    if (auto tick = m_ticks_of_frames_in_flight.take(token); tick.has_value())
+        vsync_scheduler_for_display(tick->display_id).did_finish_frame_after(MonotonicTime::now() - tick->fired_at);
     [[maybe_unused]] auto was_handed_off_by_this = RustFFI::compositor_core_gpu_work_finished(m_core, token, now_nanoseconds());
 #ifdef USE_DIRECTX
     // A frame that is handed off only now gives the queue the copies that the window server shows it by only now.
@@ -1764,7 +1772,11 @@ VSyncScheduler& CompositorState::vsync_scheduler_for_display(Optional<u64> displ
             if (shows_frames_before_long_work())
                 take_note_of_finished_gpu_work();
             auto count_of_frames_submitted_before = m_count_of_frames_submitted;
+            // NB: A tick may fire within another, for a frame that was held back.
+            auto tick_fired_around_this = m_tick_being_fired;
+            m_tick_being_fired = TickOfFrame { .display_id = display_id, .fired_at = MonotonicTime::now() };
             RustFFI::compositor_core_vsync(m_core, display_id.has_value(), display_id.value_or(0), frame_time.nanoseconds(), now_nanoseconds());
+            m_tick_being_fired = tick_fired_around_this;
             if (m_count_of_frames_submitted != count_of_frames_submitted_before)
                 vsync_scheduler_for_display(display_id).did_paint_frame();
         });

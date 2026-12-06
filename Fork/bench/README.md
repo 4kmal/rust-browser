@@ -318,6 +318,19 @@ window under test has at least (500,000): the monitor must show nothing else tha
 The window manager leaves out more or fewer refreshes from one minute to the next, so two builds or two settings
 are compared by runs taken in turn.
 
+With `LADYBIRD_VIDEO_LOG=1` the browser's log also has what the GPU process hears of each display that shows a page,
+and where it has the ticks of the display come:
+
+```
+Display 0x000000000001007b: 60.0035 refreshes a second, and its ticks follow them
+Display 0x000000000001007b: the window manager begins the frame of a refresh 7.54 to 11.04 ms before it
+Ticks of a display come -4.78 ms after its refreshes: a frame is to be done -0.99 ms after a refresh, and takes 3.79 ms from its tick
+```
+
+The last line comes again whenever the ticks move. They move when the place they should be at is more than 1.5 ms
+from where they are (a quarter of the time between two refreshes where that is less), and no more often than once a
+second.
+
 ## Looking at stalls
 
 An average hides a page that runs smoothly for a second and then stands still for half of one. With `series=1` a

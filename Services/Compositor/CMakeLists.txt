@@ -9,6 +9,7 @@ set(SOURCES
     ContextRasterTargets.cpp
     DisplayListPlayerSkia.cpp
     DisplayListRasterCache.cpp
+    DisplayRefreshGrid.cpp
     DrawnResources.cpp
     FontSkia.cpp
     ConnectionFromClient.cpp
@@ -87,7 +88,11 @@ if (APPLE)
 endif()
 
 if (WIN32)
+    target_sources(compositorservice PRIVATE DisplayBlanksWindows.cpp)
+    target_link_libraries(compositorservice PRIVATE LibThreading dxgi)
     ladybird_windows_bin(Compositor CONSOLE)
+else()
+    target_sources(compositorservice PRIVATE DisplayBlanksUnimplemented.cpp)
 endif()
 
 set_target_properties(Compositor PROPERTIES OUTPUT_NAME ladybird-gpu)

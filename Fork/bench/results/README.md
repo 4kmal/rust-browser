@@ -2051,3 +2051,188 @@ nothing: a frame of the page took 32 to 36 ms in all six.
   goes to the GPU with the one before it in flight. The frames after it wait again.
 - **Why two WebGL frames on the GPU at a time took a third longer in two starts and nothing longer in a third** is
   not known.
+
+## The ticks of a display follow its refreshes, 6 December 2026
+
+The section on a video's frames in step with the display ends with what it left: the ticks were a timer's, and where
+they fell against the monitor's own refreshes was not known. This one measures what that cost, and what the change
+does about it. The monitor is the one of 60 Hz (1920x1080; 60.0017 refreshes a second by its vertical blanks), beside
+monitors of 200, 180 and 144 Hz; the PC was at 65 to 99% of its processors throughout.
+
+### What each refresh showed
+
+The times at which the picture on the monitor changes (`-OnScreen`) cannot tell whether a refresh showed one frame,
+two or none: they are the times at which Windows' window manager put the picture together, not the refreshes. Windows
+11 tells what its window manager did with every frame it made (`DCompositionGetStatistics`): when the frame began,
+and at which refresh of each monitor it was shown. `refreshes.py` logs that beside the monitor's blanks and the
+changes of its picture, and counts for every refresh how many changes it showed (see the bench README). On this PC:
+
+- The window manager makes a frame every 5.000 ms, by the clock of the monitor of 200 Hz, for all four monitors.
+- Each refresh of the monitor of 60 Hz is handed one of those frames: the one that began 8.0, 9.7 or 11.4 ms before
+  it, the three in turn (16.67 ms is three and a third of its frames, so the three are 1.67 ms apart). From one run
+  to the next the three move together by some tenths of a millisecond: 7.7, 9.3 and 11.0 ms in another run.
+- A picture of a window that is ready before that frame begins is shown by that refresh, and one that is ready after
+  by the next. So a window whose pictures are ready about then, every 16.67 ms, is in time with one of the three and
+  late with another: the monitor shows two of its pictures in one refresh and none in the next.
+- Now and then the window manager hands the monitor no frame for a refresh at all (4 to 71 times in 50 seconds, more
+  when the PC is busier). The refreshes around those show none or two pictures of any window, whatever the window
+  does. The counts below leave them out: a refresh counts as the browser's own when no refresh within two of it was
+  left out.
+
+### What the timer's ticks did
+
+The clip of 60 frames a second (`cadence-720p60-sound`) played for eleven minutes with the timer's ticks
+(`LADYBIRD_VSYNC_SOURCE=timer`, which is how the build before was). The timer counts 60.000 ticks a second and the
+monitor refreshes 60.0017 times, so the ticks pass through every place between two refreshes once in ten minutes. Of
+39,602 refreshes the window manager left out 483, and 770 beside those showed none or two frames. Of the others, 389
+showed none or two frames, and all but 9 of those came in one stretch of some 200 seconds, 14 to 68 in every 20
+seconds of it (up to 3.4 a second): the stretch in which the pictures were put together at 0.67 to 0.95 of the time
+between two blanks. For the rest of the ten minutes every refresh showed one frame. That is the video that is smooth
+at one time and uneven at another, with nothing else changed.
+
+### The change
+
+A thread for each monitor that shows a page waits for its vertical blanks (`IDXGIOutput::WaitForVBlank`), ahead of
+ordinary threads, and a line is drawn through the last 64 of them, without those that the thread heard late: that
+gives the time of a refresh and the time between two. The UI tells the compositor which monitor a window is on. The
+ticks are still a timer's, which the WebGL pacing relies on, but every tick is moved to its place against the
+refreshes.
+
+That place is not the refresh itself. Ticks at the refreshes (`LADYBIRD_VSYNC_SOURCE=refresh`) were tried first: a
+frame of the clip is drawn in full 3 to 5 ms after its tick, and on this PC that is close to when the window manager
+begins its frames. In the morning it stood just clear of them (4 refreshes of the browser's own with none or two
+frames in 300 seconds), and in the afternoon it did not (the table below): the stretch that goes wrong lay at 0.67
+to 0.95 of the time between two blanks in the morning and at about 0.5 to 0.9 in the afternoon.
+
+So the compositor reads the window manager's account itself, every 30 ms: how long before each refresh the frame
+that it showed began. Of the last 128 it takes the shortest and the longest of the middle half (the quarter at either
+end is left out: frames that the window manager made late, and refreshes that it left out). A frame is to be drawn in
+full half way between the latest that the frame of one refresh begins and the earliest that the frame of the next one
+does, and the ticks come before that by as long as frames took of late from their tick until the GPU had drawn them
+(the middle one of the last 32, and no more than half the time between two refreshes: a page that takes longer than
+that has no place that is right, and is not to pull the ticks about). From a log:
+
+```
+Display 0x000000000001007b: 60.0032 refreshes a second, and its ticks follow them
+Display 0x000000000001007b: the window manager begins the frame of a refresh 7.62 to 10.33 ms before it
+Ticks of a display come -0.65 ms after its refreshes: a frame is to be done -0.65 ms after a refresh, and takes 0.00 ms from its tick
+Ticks of a display come -4.52 ms after its refreshes: a frame is to be done -0.62 ms after a refresh, and takes 3.90 ms from its tick
+```
+
+The ticks stay where they are until their place is more than 1.5 ms away (a quarter of the time between two
+refreshes where that is less), and then move no more often than once a second. A first build of the change had
+neither bound: it took the shortest and longest of the last 64 frames without the tenth at either end, and moved the
+ticks whenever their place was a sixteenth of a refresh away. On the monitor of 60 Hz that did what the second table
+below shows of it. On the one of 200 Hz the place it worked out wandered by 2 ms and more, and the times between a
+page's animation frames were less even for it (the 1% low of the pacing scene 191 and 171 frames a second in two
+runs, against 200 and 199 with the timer); a scene that the GPU takes 15 ms for had its ticks moved every second or
+two. The bounds alone still had the ticks move six to nine times in a run of 18 seconds on that monitor, since the
+place went on wandering (1% low 182 to 191 in three runs); the middle half of 128 frames holds it. Now the ticks are
+placed once when the display is first heard of and once more when it is known how long frames take, and then mostly
+stay: two placements in each run of a clip but one, which had three, and two to four in a run on the monitor of
+200 Hz.
+
+Where Windows gives no such account (Windows 10), the ticks come at the refreshes. A monitor whose blanks are not
+heard keeps the timer's ticks as they were, and so does Linux.
+
+### Before and after
+
+Runs of 62 seconds, of which 50 are logged, taken in turn so that the PC and the window manager were the same for
+each: the refreshes with none or two frames that were the browser's own, of 3000 in each run.
+
+| Clip | Ticks | Run 1 | Run 2 | Run 3 | In 150 s |
+|---|---|---:|---:|---:|---:|
+| `cadence-720p60-sound` | The timer's | 111 | 25 | 4 | 140 |
+| | Following the display | 0 | 0 | 0 | 0 |
+| `detail-1080p60` | At the refreshes | 7 | 10 | 6 | 23 |
+| | Following the display | 0 | 1 | 0 | 1 |
+
+The timer's runs are as its ticks happened to lie: few in a run that lay in the good stretch, 111 in one that lay
+in the bad one. In the six runs with the ticks following the display the pictures were put together at 0.21 to
+0.29 of the time between two blanks, as far from the stretch that goes wrong as they can be, and one refresh of
+18,002 showed none or two frames. In the same six runs the window manager left out 74 refreshes, and 124 beside
+those showed none or two frames: what is left of the unevenness on this monitor is the window manager's.
+
+The first build of the change, measured the same way in four runs of each a few hours before:
+
+| Clip | Ticks | Run 1 | Run 2 | Run 3 | Run 4 | In 200 s |
+|---|---|---:|---:|---:|---:|---:|
+| `cadence-720p60-sound` | The timer's | 59 | 0 | 35 | 91 | 185 |
+| | At the refreshes | 27 | 34 | 27 | 15 | 103 |
+| | Following the display, first build | 2 | 0 | 2 | 0 | 4 |
+| `detail-1080p60` | At the refreshes | 22 | 9 | 9 | 31 | 71 |
+| | Following the display, first build | 1 | 0 | 1 | 0 | 2 |
+
+Twelve more runs of the timer earlier in the day had 1, 24, 87, 56, 0, 0, 53 and 148 with the smaller clip and 0,
+58, 110 and 0 with the larger. Ticks at the refreshes are steady, and steadily a little wrong on this PC.
+
+### WebGL
+
+The pacing of WebGL frames (changes 7 to 10) goes by the ticks, so the suite was run with the timer's ticks and
+with the ticks following the display, on the monitors of 60 and 200 Hz, two rounds of each taken in turn
+(`ticks-timer-60hz`, `ticks-follow-60hz`, `ticks-timer-200hz`, `ticks-follow-200hz`; the processors at 55 to 88%,
+the window manager at 197 to 200 passes a second). Frames handed to Windows a second, both rounds:
+
+| Scene | 60 Hz, the timer's | 60 Hz, following | 200 Hz, the timer's | 200 Hz, following |
+|---|---|---|---|---|
+| `pacing` | 60.00, 60.00 | 60.00, 60.00 | 199.80, 199.90 | 199.91, 199.81 |
+| `drawcalls` | 60.00, 60.00 | 60.00, 60.00 | 128.03, 139.83 | 139.72, 136.15 |
+| `batched` | 60.00, 60.00 | 60.00, 60.00 | 191.20, 191.79 | 190.17, 193.88 |
+| `instanced` | 59.90, 59.87 | 60.12, **48.36** | 63.83, 62.85 | 64.03, 64.05 |
+| `fillrate` | 54.44, 54.40 | 53.96, 54.46 | 53.67, 54.01 | 54.02, 53.97 |
+| `postfx` | 60.00, 60.00 | 60.00, 60.00 | 199.70, 199.90 | 199.81, 199.81 |
+| `uploads` | 59.80, 60.00 | 59.98, 59.99 | 95.40, 98.80 | 95.34, 94.17 |
+
+- **The one round of `instanced` at 48 is the wait of the section before this one.** The build that was measured
+  had this change and not that one. Runs of `instanced` alone, in turn, had 59.94 and 60.01 with the timer and
+  59.88 and 60.01 following the display. The suite has not been run again with both changes, since the PC has been
+  in use: that is owed with the rates of the section before.
+- **The other scenes are handed over as often either way.** Three more rounds on the monitor of 200 Hz: `pacing`
+  199.92, 200.00 and 199.84 with the timer and 199.84, 199.93 and 199.95 following; `batched` 192.77, 195.38 and
+  187.42 with the timer and 183.26, 191.75 and 194.86 following.
+- **On the monitor of 200 Hz a page's animation frames are a little less even.** The 1% low of `pacing` was 189.75
+  and 197.43 with the timer and 196.85 and 172.86 following, and in the three more rounds 200.00, 199.34 and
+  192.00 against 196.08 three times. 196.08 is a frame of 5.1 ms: the monitor refreshes every 5.005 ms, a page is
+  told the time of its animation frames in tenths of a millisecond, and so one frame in twenty reads 5.1 where the
+  timer's 5.000 always reads 5.0. Beyond that the ticks moved two to four times in a run, and each move makes one
+  frame longer or shorter. With the older settings of `LADYBIRD_WEBGL_FRAME_TICKS` (`drawingfirst`, `nowait`,
+  `timer`) `pacing` was handed over 199.8 to 200.0 times a second either way, with a 1% low of 199.8 to 200 with
+  the timer and 185.5 to 189.6 following. On the monitor of 60 Hz it was 60.00 with every setting.
+- **What the monitor of 200 Hz showed of `pacing`** (pictures counted on the screen) varied as much from run to run
+  as between the two: 172.81, 194.90, 195.09, 193.09 and 196.75 with the timer, 196.21, 170.14, 194.26, 190.35
+  and 179.55 following.
+- **Two rounds had a longer gap following the display, once each**: `drawcalls` on the monitor of 60 Hz (99% of
+  hand-overs within 26.4 ms of the one before in one round, against 18.1 to 18.4 ms in the other three), and
+  `uploads` there (28.3 and 24.9 ms against 23.4 and 23.2 ms). Two rounds do not tell whether that is the change.
+- `check-sync.ps1` found every frame whole on both monitors (40 pictures on the one of 60 Hz, none unfinished and
+  none mixed), and `check-uploads.ps1` the same 224 textures in two runs with the timer and two following.
+
+### Tests
+
+`Tests/Compositor/TestDisplayRefreshGrid.cpp` (19 tests) is of the line through the blanks and of the frames: blanks
+that come exactly, a little late, one very late, blanks that were slept through, waits that end at once, blanks that
+stop and come again, a display that refreshes at other times than before, a display in another mode than it was told,
+and of the frames the shortest and longest time, frames that all begin alike, a few that begin at other times, too
+few, old ones, and none any more. `Tests/Compositor/TestVSyncScheduler.cpp` has fourteen more of the ticks, with a
+display whose refreshes the test tells: ticks at the refreshes; a frame that takes no time painted half way between
+the window manager's frames; ticks that come sooner by the time that frames take, and stay where they are while
+that time changes little; a frame that takes longer than half a refresh; ticks that move no more often than once a
+second; ticks no closer than half a refresh when the place moves; frames that begin at any time; the place kept
+when the frames are no longer known; the timer until blanks are heard and again once they stop; refreshes that turn
+out to come later or sooner; and a tick that is fired at once. The compositor's Rust tests (98) and the page tests
+of video, media, WebGL and animation frames pass as before.
+
+### What this leaves
+
+- **The refreshes that the window manager leaves out.** On this PC, with four monitors and the processors mostly
+  busy, it hands the monitor of 60 Hz no frame for one refresh in 40 to 750. No browser's timing changes that.
+- **A monitor nearly as fast as the fastest one.** The window manager makes its frames by the fastest monitor. For
+  one of 180 Hz beside one of 200 Hz its frames begin at every place between two refreshes within nine refreshes,
+  and half a millisecond is left clear: there a frame is shown a refresh sooner or later whatever the ticks do. That
+  monitor is the one in use on this PC and was not measured, since nothing is tested on it.
+- **Windows 10** gives no account of the window manager's frames, and the ticks come at the refreshes there. On a PC
+  whose window manager makes one frame for each refresh that is where they belong; beside a faster monitor it is
+  what the rows "At the refreshes" show.
+- **The WebGL suite with this change and the one before it together** is owed, as that section says.
+- **A page's animation frames on a monitor of 200 Hz** are a little less even than with the timer, as above.
+- **Rates that do not fit the display**, and the 50 ms for which a video stands where it begins again, are as before.

@@ -247,6 +247,14 @@ private:
     // The GPU work that has finished, which the core is told of on a later turn of the event loop, or sooner.
     Vector<u64> m_finished_gpu_work_awaiting_turn;
     u64 m_count_of_frames_submitted { 0 };
+    // The tick that painted a frame, kept until the work of the frame is done: how long that takes tells the scheduler
+    // of the display when its ticks are to come.
+    struct TickOfFrame {
+        Optional<u64> display_id;
+        MonotonicTime fired_at;
+    };
+    Optional<TickOfFrame> m_tick_being_fired;
+    HashMap<u64, TickOfFrame> m_ticks_of_frames_in_flight;
     // The end of the work that the GPU was given for the frame submitted last, where its queue can be marked.
     Optional<u64> m_mark_after_frame_submitted_last;
     // The end of the work that the GPU was given by the hand-off of the frame that was handed off last once the GPU

@@ -7,11 +7,14 @@
 #pragma once
 
 #include <AK/Function.h>
+#include <AK/NonnullOwnPtr.h>
 #include <AK/Optional.h>
 #include <AK/OwnPtr.h>
 #include <AK/Time.h>
 
 namespace Compositor {
+
+class DisplayBlanks;
 
 class VSyncScheduler {
     AK_MAKE_NONCOPYABLE(VSyncScheduler);
@@ -34,11 +37,17 @@ public:
     virtual bool fire_tick_whose_time_has_passed(FrameToPaint) { return false; }
     // Tells the scheduler that the tick it fired painted a frame.
     virtual void did_paint_frame() { }
+    // Tells the scheduler how long after a tick of its fired the frame that the tick painted was drawn in full, which
+    // is when the window manager has the frame to show.
+    virtual void did_finish_frame_after(AK::Duration) { }
 
 protected:
     VSyncScheduler() = default;
 };
 
 OwnPtr<VSyncScheduler> create_vsync_scheduler(Optional<u64> display_id, Function<void(MonotonicTime)>&&);
+
+// The scheduler whose ticks come by a timer, at the refreshes of a display where it is given a way to hear of them.
+NonnullOwnPtr<VSyncScheduler> create_timer_vsync_scheduler(OwnPtr<DisplayBlanks>, Function<void(MonotonicTime)>&&);
 
 }

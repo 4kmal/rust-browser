@@ -99,6 +99,8 @@ the run is then green all the same: what passed is read from the logs of the two
 | 29 | `965cff9` | 49 of 49 | 105 of 105 |
 | 30 | `485a012` | 49 of 49 | 105 of 105 |
 | 31 | `4865717` | 49 of 49 | 105 of 105 |
+| 32 | `6b561f7` | 49 of 49 | 105 of 105 |
+| 33 | `c4e9f2c` | 49 of 49 | 105 of 105 |
 
 Run 28 took 73 minutes from the push's turn to the last job: 43 minutes for Windows to build and test, 70 for Linux,
 whose tests alone took 37 minutes there against 23 to 30 in the runs before.
@@ -106,6 +108,10 @@ whose tests alone took 37 minutes there against 23 to 30 in the runs before.
 Runs 29 to 31 (6 December 2026) tested the wait for the GPU's queue, the ticks that follow a display's refreshes,
 and the two changes to the WebRTC helper. Run 31 was the first to build the patched copies of `webrtc-mdns` and
 `webrtc-util` on Linux. Each run took 60 to 80 minutes from its push to its last job.
+
+Runs 32 and 33 (6 December 2026) tested the log of how a page's frames come about, the display lists that a page no
+longer sends again, and the limit on the worker threads of Windows' video decoders. Run 32 took 63 minutes; run 33
+waited 16 minutes for it and then took 59.
 
 What failed, and what came of it:
 

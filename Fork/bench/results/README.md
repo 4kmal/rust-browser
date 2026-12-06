@@ -1864,6 +1864,29 @@ the one as for the other (`videocadence-ab-now-60hz`, `videocadence-ab-new-60hz`
 ms: the new choice changes which frame a tick shows, not when a tick's picture gets to the screen. The old choice
 left one frame out in one of its four runs.
 
+### Frames that were never shown count as dropped
+
+A page asks `getVideoPlaybackQuality()` how many frames a video dropped, and a video site goes by the answer when it
+chooses a size and a frame rate. The sink counted the frames that an update passed over as presented, wherever the
+update ended at a frame that was on time: the runs above that left out a sixth of their frames reported none
+dropped. Now, of the frames that one update takes, the one it ends at is presented and the others are dropped, as
+long as a display shows the video. A video that nothing shows passes over most of its frames and loses none that
+anyone would have seen: there, and at the first tick after such a time, the count is as it was.
+
+The clip at twice its speed (`rate=2`) has two frames for each tick of the 60 Hz monitor, so every other frame can
+never be shown. Two runs of 12 seconds each way:
+
+| | Frames the page saw passed over | `droppedVideoFrames` | `totalVideoFrames` | `presentedFrames` went up by |
+|---|---:|---:|---:|---:|
+| Counted as before (`videocadence-dropped-upstream-60hz-rate2`) | 719, 720 | 0, 0 | 1440, 1445 | 1438, 1445 |
+| After (`videocadence-dropped-60hz-rate2`) | 720, 720 | 721, 721 | 1444, 1445 | 723, 724 |
+
+With the old choice of frames switched back on, three sweeps left out 23, 38 and 28 frames, and the page was told
+of 5, 27 and 17 (`videocadence-dropped-now-60hz-sweep`): the old choice also shows frames between two ticks, and a
+frame that went on show 2 ms before the tick that replaced it counts as presented, though no screen had it. The
+choice for the ticks takes a frame between two ticks only where the decoder had it too late for its tick.
+`LADYBIRD_VIDEO_DROPPED_COUNT=upstream` counts as before.
+
 ### Tests
 
 `TestVideoFramePace` (12 tests) gives the pace frames at phases on, before, after and between the ticks, a film, a
@@ -1874,11 +1897,12 @@ same input, which shows frames twice and leaves frames out; a video at half and 
 60 on 200 Hz; a video a little slower and a little faster than the display; ticks that do not come; an update
 between two ticks; a frame that the decoder has too late; and a seek. The 34 tests that the sink had pass unchanged:
 a sink chooses at each update unless it is told otherwise, and the Compositor tells it.
+Seven more tests are of the count: a video at twice the rate of its display, the same counted as before, a video in
+step with its display, the old choice, ticks that do not come, a video that nothing shows, and one that comes back
+into sight.
 
 ### What this leaves
 
-- **A frame that was never shown is still counted as presented.** `droppedVideoFrames` stays 0 whatever happens,
-  so a video site cannot know that a size or frame rate is too much.
 - **The ticks are a timer's, not the display's.** Which frame a tick takes is settled against the timer, and that is
   what the change makes even. When the timer's tick falls against the display's own vertical blank is still not
   known, so a frame can reach the screen a blank later than it was chosen for.

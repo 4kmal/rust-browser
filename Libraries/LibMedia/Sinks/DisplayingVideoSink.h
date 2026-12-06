@@ -52,6 +52,17 @@ enum class VideoFrameSelection : u8 {
     ForTheScreen,
 };
 
+// What a sink counts the frames as that an update took because their time had come, and passed over for a later one:
+// frames that were never on show.
+enum class VideoFrameCounting : u8 {
+    // As presented, where the update ended at a frame that was not late itself. A video that shows every other frame
+    // then tells its page that no frame was dropped.
+    PassedOverFramesArePresented,
+    // As dropped, while a display shows the video. A video that nothing shows passes over most of its frames and
+    // loses none that anyone would have seen, so there they count as PassedOverFramesArePresented has it.
+    PassedOverFramesAreDropped,
+};
+
 class MEDIA_API DisplayingVideoSink final : public VideoSink
     , public ThreadSafeWeakable<DisplayingVideoSink> {
 public:
@@ -82,6 +93,7 @@ public:
     bool frame_is_up_to_date() const { return is_ticking() && m_has_updated_since_ticking_began && !is_catching_up(); }
 
     void set_frame_selection(VideoFrameSelection selection) { m_frame_selection = selection; }
+    void set_frame_counting(VideoFrameCounting counting) { m_frame_counting = counting; }
     // With a tick where a tick of the display that shows the sink's frames is why it is updated.
     DisplayingVideoSinkUpdateResult update(MonotonicTime now, Optional<DisplayingVideoSinkTick> const& = {});
     RefPtr<VideoFrame> current_frame() const;
@@ -139,8 +151,10 @@ private:
     bool m_last_update_may_require_updates { false };
 
     VideoFrameSelection m_frame_selection { VideoFrameSelection::AtUpdate };
-    // The last tick of the display: when the sink was updated for it, the time that its frame was chosen for, which is
-    // when what the tick painted reaches the screen, and the time to the tick after it.
+    VideoFrameCounting m_frame_counting { VideoFrameCounting::PassedOverFramesArePresented };
+    // The last tick of the display, for as long as the display's ticks keep coming: when the sink was updated for it,
+    // the time that its frame was chosen for, which is when what the tick painted reaches the screen, and the time to
+    // the tick after it.
     struct TickChosenFor {
         MonotonicTime updated_at;
         MonotonicTime time_on_screen;

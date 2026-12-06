@@ -401,6 +401,19 @@ static Media::VideoFrameSelection video_frame_selection()
     return selection;
 }
 
+// LADYBIRD_VIDEO_DROPPED_COUNT=upstream has a frame that was due and never shown count as presented, as it did, where
+// the frame after it was shown.
+static Media::VideoFrameCounting video_frame_counting()
+{
+    static auto const counting = [] {
+        auto value = Core::Environment::get("LADYBIRD_VIDEO_DROPPED_COUNT"sv);
+        if (value.has_value() && value->equals_ignoring_ascii_case("upstream"sv))
+            return Media::VideoFrameCounting::PassedOverFramesArePresented;
+        return Media::VideoFrameCounting::PassedOverFramesAreDropped;
+    }();
+    return counting;
+}
+
 void CompositorState::on_video_sink_ready(ConnectionFromWebContent& client, Media::VideoSinkHandle handle, NonnullRefPtr<Media::DisplayingVideoSink> const& sink)
 {
     auto* sink_state = video_sink_state(client, handle);
@@ -408,6 +421,7 @@ void CompositorState::on_video_sink_ready(ConnectionFromWebContent& client, Medi
         return;
     sink_state->sink = sink;
     sink->set_frame_selection(video_frame_selection());
+    sink->set_frame_counting(video_frame_counting());
     sink->set_on_present_needed([this, &client, handle] {
         auto* sink_state = video_sink_state(client, handle);
         if (sink_state && sink_state->sink)

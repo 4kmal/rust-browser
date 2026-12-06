@@ -208,22 +208,23 @@ DisplayingVideoSinkUpdateResult DisplayingVideoSink::update(MonotonicTime now, O
     if (is_ticking())
         m_has_updated_since_ticking_began = true;
 
+    // A display shows the frames of this sink for as long as its ticks come here.
+    auto a_display_showed_the_frame_before = m_last_tick.has_value();
+    if (tick.has_value())
+        m_last_tick = TickChosenFor { .updated_at = now, .time_on_screen = tick->frame_time + tick->frame_interval, .frame_interval = tick->frame_interval };
+    // NB: Ticks end when nothing paints the sink any more, and it is updated all the same.
+    static constexpr auto longest_time_without_a_tick = AK::Duration::from_milliseconds(100);
+    if (m_last_tick.has_value() && now - m_last_tick->updated_at > max(longest_time_without_a_tick, m_last_tick->frame_interval.scaled_by(4, 1)))
+        m_last_tick = {};
+
     // What a tick of the display paints is on the screen a tick later at the earliest, so that is the time a tick
     // chooses a frame for. An update between two ticks chooses for the same time as the tick before it did: it is there
     // for a frame that came too late for that tick, not to go on to the next.
     auto time_to_choose_for = now;
     Optional<AK::Duration> tick_interval;
-    if (m_frame_selection == VideoFrameSelection::ForTheScreen) {
-        if (tick.has_value())
-            m_last_tick = TickChosenFor { .updated_at = now, .time_on_screen = tick->frame_time + tick->frame_interval, .frame_interval = tick->frame_interval };
-        // NB: Ticks end when nothing paints the sink any more, and it is updated all the same.
-        static constexpr auto longest_time_without_a_tick = AK::Duration::from_milliseconds(100);
-        if (m_last_tick.has_value() && now - m_last_tick->updated_at > max(longest_time_without_a_tick, m_last_tick->frame_interval.scaled_by(4, 1)))
-            m_last_tick = {};
-        if (m_last_tick.has_value()) {
-            time_to_choose_for = m_last_tick->time_on_screen;
-            tick_interval = m_last_tick->frame_interval;
-        }
+    if (m_frame_selection == VideoFrameSelection::ForTheScreen && m_last_tick.has_value()) {
+        time_to_choose_for = m_last_tick->time_on_screen;
+        tick_interval = m_last_tick->frame_interval;
     }
 
     auto time_state = m_time_reader.time_state(time_to_choose_for);
@@ -245,6 +246,7 @@ DisplayingVideoSinkUpdateResult DisplayingVideoSink::update(MonotonicTime now, O
     auto new_frame_available = false;
     u64 passed_frame_count = 0;
     auto last_passed_frame_was_late = false;
+    auto a_frame_went_on_show = false;
     Optional<AK::Duration> last_passed_timestamp;
     if (m_current_frame)
         last_passed_timestamp = m_current_frame->timestamp();
@@ -334,14 +336,25 @@ DisplayingVideoSinkUpdateResult DisplayingVideoSink::update(MonotonicTime now, O
         else
             passed_frame_count++;
         last_passed_frame_was_late = false;
+        a_frame_went_on_show = true;
     }
 
     m_pace.settle();
 
-    if (last_passed_frame_was_late)
+    // Of the frames that this update took, the one it ended at is on show, and the others never were: the display
+    // that showed the frame before them did not get them.
+    // NB: Not at the first tick after a time that nothing showed the video: the frames since then had no one to see
+    //     them.
+    auto a_display_shows_the_frames = a_display_showed_the_frame_before && m_last_tick.has_value();
+    if (m_frame_counting == VideoFrameCounting::PassedOverFramesAreDropped && a_display_shows_the_frames) {
+        u64 frames_on_show = a_frame_went_on_show ? 1 : 0;
+        m_frame_counts.presented += frames_on_show;
+        m_frame_counts.dropped += passed_frame_count - frames_on_show;
+    } else if (last_passed_frame_was_late) {
         m_frame_counts.dropped += passed_frame_count;
-    else
+    } else {
         m_frame_counts.presented += passed_frame_count;
+    }
 
     auto status_to_dispatch = last_status;
 

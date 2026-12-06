@@ -1548,3 +1548,149 @@ TEST_CASE(the_frame_that_a_seek_ends_at_is_chosen_by_its_time_alone)
         EXPECT_EQ(sink->current_frame()->timestamp(), AK::Duration::from_milliseconds(1000));
     }
 }
+
+namespace {
+
+constexpr auto dropped = Media::VideoFrameCounting::PassedOverFramesAreDropped;
+constexpr auto presented = Media::VideoFrameCounting::PassedOverFramesArePresented;
+
+}
+
+TEST_CASE(a_video_at_twice_the_rate_of_its_display_drops_every_other_frame)
+{
+    never_destroyed_event_loop();
+
+    // 60 frames a second on a display of 30 Hz: every tick takes two frames and shows the second.
+    VideoOnADisplay video { ns_at_60, ns_at_30, for_the_screen, AK::Duration::from_milliseconds(5) };
+    video.sink->set_frame_counting(dropped);
+    video.frames_kept_ready = 5;
+    Noise noise;
+    (void)video.frames_at_ticks(0, 40, 0, 0, noise);
+    (void)video.sink->take_frame_counts();
+
+    auto frames = video.frames_at_ticks(40, 100, 0, 0, noise);
+    for (size_t i = 1; i < frames.size(); ++i)
+        EXPECT_EQ(frames[i], frames[i - 1] + 2);
+    auto counts = video.sink->take_frame_counts();
+    EXPECT_EQ(counts.presented, 100u);
+    EXPECT_EQ(counts.dropped, 100u);
+}
+
+TEST_CASE(a_sink_that_is_not_told_otherwise_counts_the_frames_it_passes_over_as_presented)
+{
+    never_destroyed_event_loop();
+
+    VideoOnADisplay video { ns_at_60, ns_at_30, for_the_screen, AK::Duration::from_milliseconds(5) };
+    video.sink->set_frame_counting(presented);
+    video.frames_kept_ready = 5;
+    Noise noise;
+    (void)video.frames_at_ticks(0, 40, 0, 0, noise);
+    (void)video.sink->take_frame_counts();
+
+    (void)video.frames_at_ticks(40, 100, 0, 0, noise);
+    auto counts = video.sink->take_frame_counts();
+    EXPECT_EQ(counts.presented, 200u);
+    EXPECT_EQ(counts.dropped, 0u);
+}
+
+TEST_CASE(a_video_in_step_with_its_display_drops_no_frame)
+{
+    never_destroyed_event_loop();
+
+    for (auto offset_us : offsets_us) {
+        VideoOnADisplay video { ns_at_60, ns_at_60, for_the_screen, AK::Duration::from_microseconds(offset_us) };
+        video.sink->set_frame_counting(dropped);
+        Noise noise;
+        (void)video.frames_at_ticks(0, 40, 3000, 1000, noise);
+        (void)video.sink->take_frame_counts();
+
+        (void)video.frames_at_ticks(40, 600, 3000, 1000, noise);
+        auto counts = video.sink->take_frame_counts();
+        EXPECT_EQ(counts.presented, 600u);
+        EXPECT_EQ(counts.dropped, 0u);
+    }
+}
+
+TEST_CASE(a_video_whose_frames_are_chosen_at_each_update_drops_the_frames_it_leaves_out)
+{
+    never_destroyed_event_loop();
+
+    // The old choice, with frames whose times fall on the ticks: what it leaves out is counted now.
+    VideoOnADisplay video { ns_at_60, ns_at_60, at_update, AK::Duration::from_microseconds(-1500) };
+    video.sink->set_frame_counting(dropped);
+    Noise noise;
+    Vector<i64> frames;
+    frames.append(video.frames_at_ticks(0, 40, 3000, 1000, noise).last());
+    (void)video.sink->take_frame_counts();
+
+    frames.extend(video.frames_at_ticks(40, 600, 3000, 1000, noise));
+    auto steps = Steps::of(frames);
+    EXPECT(steps.more > 0);
+    auto counts = video.sink->take_frame_counts();
+    EXPECT_EQ(counts.presented, steps.one + steps.more);
+    EXPECT_EQ(counts.presented + counts.dropped, static_cast<u64>(frames.last() - frames.first()));
+}
+
+TEST_CASE(ticks_that_do_not_come_drop_the_frames_of_their_time)
+{
+    never_destroyed_event_loop();
+
+    VideoOnADisplay video { ns_at_60, ns_at_60, for_the_screen, AK::Duration::from_milliseconds(8) };
+    video.sink->set_frame_counting(dropped);
+    video.frames_kept_ready = 5;
+    Noise noise;
+    auto before = video.frames_at_ticks(0, 100, 0, 0, noise).last();
+    (void)video.sink->take_frame_counts();
+
+    // Three ticks did not come: something kept the thread for 50 ms, and the display went on showing the video.
+    EXPECT_EQ(video.tick(103), before + 4);
+    auto counts = video.sink->take_frame_counts();
+    EXPECT_EQ(counts.presented, 1u);
+    EXPECT_EQ(counts.dropped, 3u);
+}
+
+TEST_CASE(a_video_that_no_display_shows_drops_no_frame)
+{
+    never_destroyed_event_loop();
+
+    // Nothing paints the video, and a timer updates its sink every 50 ms: three frames to an update.
+    VideoOnADisplay video { ns_at_60, ns_at_60, for_the_screen, AK::Duration::from_milliseconds(8) };
+    video.sink->set_frame_counting(dropped);
+    video.frames_kept_ready = 5;
+    for (i64 update = 0; update < 40; ++update) {
+        video.keep_frames_ready();
+        (void)video.update_at(video.time_of_tick(update * 3));
+    }
+    auto counts = video.sink->take_frame_counts();
+    EXPECT(counts.presented > 100);
+    EXPECT_EQ(counts.dropped, 0u);
+}
+
+TEST_CASE(the_frames_of_the_time_that_no_display_showed_a_video_are_not_dropped)
+{
+    never_destroyed_event_loop();
+
+    VideoOnADisplay video { ns_at_60, ns_at_60, for_the_screen, AK::Duration::from_milliseconds(8) };
+    video.sink->set_frame_counting(dropped);
+    video.frames_kept_ready = 5;
+    Noise noise;
+    auto before = video.frames_at_ticks(0, 100, 0, 0, noise).last();
+    (void)video.sink->take_frame_counts();
+
+    // The video goes out of sight, where a timer updates it every 50 ms, and is painted again.
+    for (i64 number : { 103, 106, 109, 112 }) {
+        video.keep_frames_ready();
+        (void)video.update_at(video.time_of_tick(number));
+    }
+    EXPECT_EQ(video.tick(113), before + 14);
+    EXPECT_EQ(video.tick(114), before + 15);
+    auto counts = video.sink->take_frame_counts();
+    EXPECT_EQ(counts.presented, 15u);
+    EXPECT_EQ(counts.dropped, 0u);
+
+    // From then on the display shows it, and what a tick passes over is dropped.
+    EXPECT_EQ(video.tick(117), before + 18);
+    counts = video.sink->take_frame_counts();
+    EXPECT_EQ(counts.presented, 1u);
+    EXPECT_EQ(counts.dropped, 2u);
+}

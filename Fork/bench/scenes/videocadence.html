@@ -55,7 +55,8 @@ video {
 // Parameters: clip=cadence-720p60 (a file in ../assets, .webm unless it names another), fps=0 (the frame rate of the
 // clip, where the page should not work it out), volume=0.002, muted=0,
 // raf=0 (1 has the page ask for animation frames all the while, as a page with an animation of its own does),
-// sweep=0, step=2, seconds and warmup as every scene.
+// rate=1 (the speed the clip plays at: at 2, a clip of 60 frames a second has two frames for each tick of a 60 Hz
+// display, and one of the two can never be shown), sweep=0, step=2, seconds and warmup as every scene.
 
 import { numberParam, stringParam, summarize, show, finish } from '../harness.js';
 
@@ -75,6 +76,8 @@ video.loop = true;
 video.playsInline = true;
 video.volume = volume;
 video.muted = numberParam('muted', 0) === 1;
+video.defaultPlaybackRate = numberParam('rate', 1);
+video.playbackRate = video.defaultPlaybackRate;
 document.body.insertBefore(video, document.body.firstChild);
 
 if (numberParam('raf', 0) === 1) {

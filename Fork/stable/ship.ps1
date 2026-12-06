@@ -143,7 +143,10 @@ Step 'Starting the packed copy on its own'
 $runtimeFoldersBefore = @(Get-ChildItem $env:TEMP -Directory -Filter 'Oxide-profile-*' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
 $smoke = Join-Path $work 'smoke'
 New-Item -ItemType Directory $smoke | Out-Null
-Invoke-Native 'Unpacking the package' { tar.exe -xf $package -C $smoke }
+# NB: Windows' own tar, by its path. A shell that has Git's tools first on PATH (Git Bash) finds GNU tar under the name,
+#     which reads C:\... as a file on a host called C.
+$tar = Join-Path $env:SystemRoot 'System32\tar.exe'
+Invoke-Native 'Unpacking the package' { & $tar -xf $package -C $smoke }
 $serverFiles = Join-Path $work 'server'; New-Item -ItemType Directory $serverFiles | Out-Null
 $server = Start-Process -FilePath python -ArgumentList '-I', (Join-Path $stable 'tests\page-server.py'), (Join-Path $serverFiles 'port.txt'), (Join-Path $serverFiles 'requests.log') -PassThru -WindowStyle Hidden
 try {

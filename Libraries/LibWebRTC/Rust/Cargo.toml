@@ -16,6 +16,9 @@ webrtc = "0.17.3"
 # The crate that webrtc's ICE agent makes its mDNS connections with, for the one setting of it that the agent has no
 # way to pass on. The root Cargo.toml puts the browser's copy in its place.
 webrtc-mdns = "0.17.3"
+# The crate that the WebRTC stack makes its UDP sockets with, for the one setting that the browser's copy of it has.
+# The root Cargo.toml puts that copy in its place.
+webrtc-util = "0.17.3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 anyhow = "1"
 async-trait = "0.1"

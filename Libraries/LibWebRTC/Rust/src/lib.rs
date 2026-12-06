@@ -13,6 +13,7 @@ pub mod mdns;
 pub mod peer;
 pub mod service;
 pub mod signal;
+pub mod udp;
 pub mod video;
 pub mod video_sender;
 

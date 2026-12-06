@@ -44,6 +44,7 @@ members = [
 exclude = [
     "Libraries/LibJS/Flap",
     "Libraries/LibWebRTC/Patched/webrtc-mdns",
+    "Libraries/LibWebRTC/Patched/webrtc-util",
 ]
 resolver = "2"
 
@@ -51,6 +52,9 @@ resolver = "2"
 # leave of the Windows firewall. Libraries/LibWebRTC/Patched/webrtc-mdns/README.md has the whole of it.
 [patch.crates-io]
 webrtc-mdns = { path = "Libraries/LibWebRTC/Patched/webrtc-mdns" }
+# webrtc-util with UDP sockets that go on receiving on Windows after a datagram of theirs found no one, without which
+# the ICE agent goes deaf. Libraries/LibWebRTC/Patched/webrtc-util/README.md has the whole of it.
+webrtc-util = { path = "Libraries/LibWebRTC/Patched/webrtc-util" }
 
 [profile.release]
 panic = "abort"

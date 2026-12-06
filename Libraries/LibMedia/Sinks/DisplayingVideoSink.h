@@ -18,6 +18,7 @@
 #include <LibMedia/MediaTime.h>
 #include <LibMedia/PipelineStatus.h>
 #include <LibMedia/Sinks/VideoCadenceLog.h>
+#include <LibMedia/Sinks/VideoFramePace.h>
 #include <LibMedia/Sinks/VideoSink.h>
 #include <LibMedia/Sinks/VideoSinkTicking.h>
 
@@ -40,6 +41,15 @@ struct DisplayingVideoSinkTick {
     // The time of the tick on the display's grid of tick times, and the time from one tick to the next.
     MonotonicTime frame_time;
     AK::Duration frame_interval;
+};
+
+// How a sink that follows its clock chooses the frame to show.
+enum class VideoFrameSelection : u8 {
+    // The newest frame whose time has come at the moment the sink is updated, whatever updates it.
+    AtUpdate,
+    // The frame for the time at which what a tick of the display paints reaches the screen, in step with those ticks.
+    // See VideoFramePace. Without ticks, as AtUpdate.
+    ForTheScreen,
 };
 
 class MEDIA_API DisplayingVideoSink final : public VideoSink
@@ -71,6 +81,7 @@ public:
     // Whether the frame may change if it is ticked.
     bool frame_is_up_to_date() const { return is_ticking() && m_has_updated_since_ticking_began && !is_catching_up(); }
 
+    void set_frame_selection(VideoFrameSelection selection) { m_frame_selection = selection; }
     // With a tick where a tick of the display that shows the sink's frames is why it is updated.
     DisplayingVideoSinkUpdateResult update(MonotonicTime now, Optional<DisplayingVideoSinkTick> const& = {});
     RefPtr<VideoFrame> current_frame() const;
@@ -126,6 +137,17 @@ private:
     Freshness freshness() const;
     Freshness m_reported_freshness;
     bool m_last_update_may_require_updates { false };
+
+    VideoFrameSelection m_frame_selection { VideoFrameSelection::AtUpdate };
+    // The last tick of the display: when the sink was updated for it, the time that its frame was chosen for, which is
+    // when what the tick painted reaches the screen, and the time to the tick after it.
+    struct TickChosenFor {
+        MonotonicTime updated_at;
+        MonotonicTime time_on_screen;
+        AK::Duration frame_interval;
+    };
+    Optional<TickChosenFor> m_last_tick;
+    VideoFramePace m_pace;
 
     // What LADYBIRD_VIDEO_LOG=1 prints of this sink.
     Optional<VideoCadenceLog> m_cadence_log;

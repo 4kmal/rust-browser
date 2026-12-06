@@ -208,8 +208,40 @@ DisplayingVideoSinkUpdateResult DisplayingVideoSink::update(MonotonicTime now, O
     if (is_ticking())
         m_has_updated_since_ticking_began = true;
 
-    auto time_state = m_time_reader.time_state(now);
-    auto current_time = time_state.time;
+    // What a tick of the display paints is on the screen a tick later at the earliest, so that is the time a tick
+    // chooses a frame for. An update between two ticks chooses for the same time as the tick before it did: it is there
+    // for a frame that came too late for that tick, not to go on to the next.
+    auto time_to_choose_for = now;
+    Optional<AK::Duration> tick_interval;
+    if (m_frame_selection == VideoFrameSelection::ForTheScreen) {
+        if (tick.has_value())
+            m_last_tick = TickChosenFor { .updated_at = now, .time_on_screen = tick->frame_time + tick->frame_interval, .frame_interval = tick->frame_interval };
+        // NB: Ticks end when nothing paints the sink any more, and it is updated all the same.
+        static constexpr auto longest_time_without_a_tick = AK::Duration::from_milliseconds(100);
+        if (m_last_tick.has_value() && now - m_last_tick->updated_at > max(longest_time_without_a_tick, m_last_tick->frame_interval.scaled_by(4, 1)))
+            m_last_tick = {};
+        if (m_last_tick.has_value()) {
+            time_to_choose_for = m_last_tick->time_on_screen;
+            tick_interval = m_last_tick->frame_interval;
+        }
+    }
+
+    auto time_state = m_time_reader.time_state(time_to_choose_for);
+    auto time_of_video = time_state.time;
+
+    // The frames of a video that plays on are kept in step with the ticks, which shifts the time that they are chosen
+    // by a little. A video that stands still shows the frame of its time, and so does one that looks for the frame
+    // that a seek ends at.
+    Optional<AK::Duration> time_of_video_per_tick;
+    if (tick_interval.has_value() && time_state.is_advancing && m_seek_status == SeekStatus::None && !m_seek_resolution_is_pending_frame_at_target) {
+        auto time_until_next_tick = m_time_reader.time_between(time_to_choose_for, time_to_choose_for + *tick_interval);
+        if (time_until_next_tick > AK::Duration::zero())
+            time_of_video_per_tick = time_until_next_tick;
+    }
+    if (!time_of_video_per_tick.has_value())
+        m_pace.forget();
+    // The time that this update chooses its frames by.
+    auto current_time = time_of_video - m_pace.lateness_frames_are_due_at();
     auto new_frame_available = false;
     u64 passed_frame_count = 0;
     auto last_passed_frame_was_late = false;
@@ -278,6 +310,8 @@ DisplayingVideoSinkUpdateResult DisplayingVideoSink::update(MonotonicTime now, O
                         last_passed_frame_was_late = true;
                     }
                     last_passed_timestamp = m_next_frame->timestamp();
+                    if (time_of_video_per_tick.has_value())
+                        m_pace.frame_was_taken(time_of_video - m_next_frame->timestamp(), *time_of_video_per_tick);
                     m_next_frame = move(next.frame);
                     m_input->consume();
                     m_cached_frames_are_discontinuous = true;
@@ -289,6 +323,8 @@ DisplayingVideoSinkUpdateResult DisplayingVideoSink::update(MonotonicTime now, O
             }
         }
         m_current_frame = m_next_frame.release_nonnull();
+        if (time_of_video_per_tick.has_value())
+            m_pace.frame_was_taken(time_of_video - m_current_frame->timestamp(), *time_of_video_per_tick);
         m_cached_frames_are_discontinuous = false;
         new_frame_available = true;
         ++frames_taken_as_due;
@@ -299,6 +335,8 @@ DisplayingVideoSinkUpdateResult DisplayingVideoSink::update(MonotonicTime now, O
             passed_frame_count++;
         last_passed_frame_was_late = false;
     }
+
+    m_pace.settle();
 
     if (last_passed_frame_was_late)
         m_frame_counts.dropped += passed_frame_count;
@@ -328,7 +366,7 @@ DisplayingVideoSinkUpdateResult DisplayingVideoSink::update(MonotonicTime now, O
             if (m_seek_status == SeekStatus::None)
                 m_seek_status = SeekStatus::CatchingUp;
             m_seek_resolution_is_pending_frame_at_target = true;
-            m_input->seek(current_time);
+            m_input->seek(time_of_video);
             status_to_dispatch = PipelineStatus::Pending;
         } else {
             status_to_dispatch = PipelineStatus::Suspended;
@@ -353,7 +391,7 @@ DisplayingVideoSinkUpdateResult DisplayingVideoSink::update(MonotonicTime now, O
         auto shows_another_frame = m_current_frame != nullptr && m_current_frame != frame_shown_before;
         VideoCadenceUpdate cadence_update {
             .now = now,
-            .media_time = current_time,
+            .media_time = time_of_video,
             .is_advancing = time_state.is_advancing,
             .shown_frame_timestamp = {},
             .frames_never_shown = 0,

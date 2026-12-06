@@ -1747,3 +1747,142 @@ gains, 408 buffer sources, 284 filters and one convolver.
 - **The context's sample rate is 44,100 Hz whatever the device plays**, and its sound is stretched to the device's
   rate with a straight line between samples.
 - **`baseLatency` and `outputLatency` are 0.**
+
+## A video's frames in step with the display, 6 December 2026
+
+A video of 60 frames a second on a display of 60 Hz has one frame for each tick of the display. Played in the
+browser it was smooth at one time and choppy at another, and which of the two was settled when it began to play.
+`scenes/videocadence.html` plays a clip of which every frame is different and has the browser tell it of each frame
+that goes on show (`requestVideoFrameCallback`): where the callbacks pass a frame over, that frame was never shown
+and the one before it stayed for two ticks. With `sweep=9` the scene starts the clip nine times in a run, each time
+2 ms later after a tick than the time before, so that one run has starts all over the 16.7 ms between two ticks.
+`LADYBIRD_VIDEO_LOG=1` has the Compositor print once a second what it did with each video.
+
+The clips are 1280x720 in VP9: one without sound, where the browser's own clock sets the pace, and the same with a
+tone, where the clock of the sound device does. DISPLAY1 has 60 Hz and DISPLAY2 200 Hz; the PC was at 70 to 85% CPU
+with other work, and the browser was started with `--enable-autoplay`.
+
+Each start of a sweep shows about 104 frames (`videocadence-*-60hz-sweep`, `-sweep-sound`):
+
+| 60 Hz, nine starts a run | Starts | Starts that left frames out | Frames left out at those |
+|---|---:|---:|---|
+| Before, no sound | 36 | 9 | 1, 1, 2, 10, 15, 16, 32, 34, 34 |
+| Before, with sound | 36 | 4 | 1, 13, 16, 28 |
+| After, no sound | 36 | 0 | |
+| After, with sound | 36 | 0 | |
+| After, `LADYBIRD_VIDEO_FRAME_SELECTION=now`, no sound | 18 | 1 | 34 |
+| After, `LADYBIRD_VIDEO_FRAME_SELECTION=now`, with sound | 18 | 1 | 31 |
+
+Runs of one start and 15 seconds, which is 900 frames (`videocadence-*-60hz`, `-200hz`, and `-sound`):
+
+| One start a run | Runs | Runs that left frames out | Frames left out in those |
+|---|---:|---:|---|
+| Before, 60 Hz, no sound | 12 | 1 | 3 |
+| Before, 60 Hz, with sound | 12 | 3 | 2, 47, 154 |
+| After, 60 Hz, no sound | 4 | 0 | |
+| After, 60 Hz, with sound | 4 | 0 | |
+| Before, 200 Hz, both clips | 8 | 0 | |
+| After, 200 Hz, both clips | 8 | 0 | |
+
+About one start in six went wrong before, and a start that went wrong stayed wrong: the run that left out 154 of 900
+frames showed 50 pictures a second for all of its 15 seconds. `getVideoPlaybackQuality()` reported no dropped frame
+in any run.
+
+### A frame a hair short of its time
+
+The Compositor shows a video through a sink that is asked, at every update, which frame is due, and the answer was
+the newest frame whose time had come at the moment of asking. A second of a start that went wrong, in the log:
+
+```
+Video 1: 1001 ms, 121 updates at most 17.1 ms apart, 60 of them ticks of its display that came at most 0.6 ms late, 41 frames shown 3.1 to 33.6 ms apart and 0.0 to 16.6 ms after they were due, 19 never shown, 0 updates in want of a frame, the video's time went 1001 ms on, by 0.0 to 0.0 ms more than the clock between updates
+```
+
+The ticks came on time and the decoder had every frame ready. The frames went on show anything from 0.0 to 16.6 ms
+after their time: their times fell right on the moments of the updates. The times of the frames in a WebM file are
+whole milliseconds (16, 33, 50 where the frames are 16.67 ms apart), the updates come where the timer of the ticks
+puts them, and the clock of a sound device, which a video with sound goes by, jumps by a millisecond or two from one
+update to the next. So one update found a frame a fraction of a millisecond short of its time and kept the one
+before it, which then stayed for two ticks; the update at the next tick found two frames due, took the later and
+never showed the other. Where the frames' times fell a few milliseconds away from the updates, nothing of the kind
+happened, and that is most starts.
+
+There were also twice as many updates as ticks of the video's display: every tick that the Compositor gets, for
+whichever display, updates every sink, and each update chose a frame for the moment it ran at.
+
+### The change
+
+Only a tick of the display that shows the video chooses frames now, and it chooses them for the time at which what
+it paints reaches the screen: the time of the tick plus one interval, which does not move when the tick itself comes
+a millisecond late. Updates between two ticks choose for the same time as the tick before them, so they can bring a
+frame that the decoder had not ready, and no other.
+
+A frame is then due when it is late by a certain time, and that time is not always zero (`VideoFramePace`). Every
+frame that is taken says how late it was, and from that its phase: its lateness counted from the tick before. Once
+twelve frames were taken, the time is put where the phases of the last 48 frames leave the most room, anywhere from
+half a tick before a frame's time to half a tick after it. Frames whose times fall on the ticks are then due half a
+tick away from their times, where a millisecond either way changes nothing. The time is chosen anew only when the
+phases come within an eighth of a tick of it and another place has an eighth of a tick more room, and then the place
+that changes the tick of the fewest frames is taken. A video that pauses, seeks, changes its speed or moves to a
+display with other ticks begins anew, with frames due at their own times.
+
+The same second of a start whose frames fall on the ticks, after:
+
+```
+Video 1: 1015 ms, 121 updates at most 15.4 ms apart, 61 of them ticks of its display that came at most 0.8 ms late, 61 frames shown 16.1 to 17.2 ms apart and -0.2 to 0.5 ms after they were due, 0 never shown, 0 updates in want of a frame, the video's time went 1017 ms on, by -2.8 to 3.0 ms more than the clock between updates
+```
+
+### Other frame rates
+
+Runs of 20 seconds on the 60 Hz monitor, with every callback's time kept (`series=1`):
+
+| Clip | Frames | How long they stayed |
+|---|---:|---|
+| 30 frames a second (`videocadence-after-60hz-30fps`) | 601 | every one for two ticks |
+| 59.94 frames a second (`-5994fps`) | 1201 | 1200 for one tick and one for two: the display has 60 ticks for 59.94 frames |
+| 24 frames a second, with sound (`-24fps`) | 480 | 240 for three ticks and 240 for two, in turn all the way |
+
+A film has two phases half a tick apart, and its frames are due between the two. Over 27 starts of the film clip
+(`videocadence-*-60hz-sweep-24fps`, 24 frames measured after each), the page saw the turns of three and two ticks
+broken in 6 starts with the old choice and in 1 with the new. In that one, the first of a run, the log has every
+frame taken 1.2 to 11.6 ms after its time, which is the film's two phases and no frame a tick off: the frames went
+on show in turns, and it was the page's callbacks that came unevenly while the browser was starting.
+
+A model of the choice (a script, not in the repository), with a clock that jumps by a millisecond, has the same:
+rates that fit the display (60, 30 and 24 on 60 Hz, 60 and 30 on 180 Hz, 60 on 240 Hz, 24 on 144 Hz) show every
+frame for its number of ticks at every start, where the old choice had up to a third of them a tick off, and 59.94
+on 60 Hz repeats one frame every 16.7 seconds and no more. Rates that do not fit (25 or 50 on 60 Hz, 60 or 30 on
+144 Hz) have phases all over the tick and no room anywhere: their frames stay due at their own times, and come as
+unevenly as before.
+
+### What reaches the monitor
+
+With `-OnScreen` a run also records when the picture on the monitor changed, to within one pass of the window
+manager, which is 5 ms. On the 60 Hz monitor it changed 59.9 to 60.1 times a second in every run that left no frame
+out, before and after. Four runs of the old choice and four of the new, taken in turn so that the PC was as busy for
+the one as for the other (`videocadence-ab-now-60hz`, `videocadence-ab-new-60hz`), have 99% of the changes at most
+23.4 to 25.1 ms apart with the old choice and 23.2 to 24.5 ms with the new, and the longest 27 to 33 ms and 27 to 31
+ms: the new choice changes which frame a tick shows, not when a tick's picture gets to the screen. The old choice
+left one frame out in one of its four runs.
+
+### Tests
+
+`TestVideoFramePace` (12 tests) gives the pace frames at phases on, before, after and between the ticks, a film, a
+clock that is slower or faster than the display, frames all over the tick, and a single frame at an odd time.
+`TestDisplayingVideoSink` has 12 new tests that play a video on a display through the sink, with a clock that jumps
+and ticks that come late: 60 frames a second on 60 Hz at offsets all over the tick, and the old choice with the
+same input, which shows frames twice and leaves frames out; a video at half and at a third of the display's rate;
+60 on 200 Hz; a video a little slower and a little faster than the display; ticks that do not come; an update
+between two ticks; a frame that the decoder has too late; and a seek. The 34 tests that the sink had pass unchanged:
+a sink chooses at each update unless it is told otherwise, and the Compositor tells it.
+
+### What this leaves
+
+- **A frame that was never shown is still counted as presented.** `droppedVideoFrames` stays 0 whatever happens,
+  so a video site cannot know that a size or frame rate is too much.
+- **The ticks are a timer's, not the display's.** Which frame a tick takes is settled against the timer, and that is
+  what the change makes even. When the timer's tick falls against the display's own vertical blank is still not
+  known, so a frame can reach the screen a blank later than it was chosen for.
+- **A tick that comes more than a frame late still loses a frame.** Under load the log has seconds with updates 40
+  ms apart and one frame never shown.
+- **Rates that do not fit the display** are as before.
+- **What decoding costs** at 1080p and above, and a video site itself, are not measured yet.

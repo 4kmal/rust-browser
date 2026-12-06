@@ -10,6 +10,7 @@
 #   cadence-720p60-sound.webm    the same with a quiet tone: the sound device's clock sets the pace
 #   cadence-720p30.webm          at 30 frames a second: every frame is on screen for two refreshes of a 60 Hz monitor
 #   cadence-720p5994.webm        at 59.94: a frame must be shown twice every 16.7 seconds on a 60 Hz monitor
+#   cadence-720p24-sound.webm    at 24, as a film, with the tone: three refreshes of a 60 Hz monitor, then two
 #   detail-1080p60.webm          30 s, 1920x1080 at 60, VP9 at 6 Mbit/s with noise all over, and sound: as much work
 #                                to decode as a video of that size from a video site
 #   detail-1080p60.mp4           the same as H.264 with AAC
@@ -48,6 +49,7 @@ New-Clip 'cadence-720p60.webm' (@('-f', 'lavfi', '-i', 'testsrc2=size=1280x720:r
 New-Clip 'cadence-720p60-sound.webm' (@('-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=60') + $tone + @('-t', '30') + $vp9 + @('-b:v', '2M', '-c:a', 'libopus', '-b:a', '64k') + $quiet)
 New-Clip 'cadence-720p30.webm' (@('-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30', '-t', '30') + $vp9 + @('-b:v', '1500k', '-an'))
 New-Clip 'cadence-720p5994.webm' (@('-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=60000/1001', '-t', '30') + $vp9 + @('-b:v', '2M', '-an'))
+New-Clip 'cadence-720p24-sound.webm' (@('-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=24') + $tone + @('-t', '30') + $vp9 + @('-b:v', '1500k', '-c:a', 'libopus', '-b:a', '64k') + $quiet)
 
 New-Clip 'detail-1080p60.webm' (@('-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=60') + $tone + @('-t', '30', '-vf', $detail) + $vp9 + @('-b:v', '6M', '-c:a', 'libopus', '-b:a', '64k') + $quiet)
 New-Clip 'detail-1080p60.mp4' (@('-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=60') + $tone + @('-t', '30', '-vf', $detail, '-c:v', 'libx264', '-preset', 'veryfast', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-b:v', '6M', '-g', '120', '-threads', "$Threads", '-c:a', 'aac', '-b:a', '96k', '-movflags', '+faststart') + $quiet)

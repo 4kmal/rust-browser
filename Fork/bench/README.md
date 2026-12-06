@@ -256,11 +256,12 @@ keeps the browser's output in `results/logs/<label>-run<N>.log`, and every video
 each second:
 
 ```
-Video 1: 1000 ms, 120 updates at most 17.2 ms apart, 57 frames shown 1.4 to 33.8 ms apart and 0.0 to 16.8 ms after they were due, 4 never shown, 0 updates in want of a frame, the video's time went 1000 ms on, by -1.1 to 1.3 ms more than the clock between updates
+Video 1: 1001 ms, 121 updates at most 17.1 ms apart, 60 of them ticks of its display that came at most 0.6 ms late, 41 frames shown 3.1 to 33.6 ms apart and 0.0 to 16.6 ms after they were due, 19 never shown, 0 updates in want of a frame, the video's time went 1001 ms on, by 0.0 to 0.0 ms more than the clock between updates
 ```
 
-An update is one look at which frame is due. A frame was never shown when the same update took the one after it as
-well. An update was in want of a frame when the time of the frame on show was over and the decoder had none ready,
+An update is one look at which frame is due, and a tick of its display is an update that comes with a tick of the
+display that shows the video, late by the time given. A frame was never shown when the same update took the one after it
+as well. An update was in want of a frame when the time of the frame on show was over and the decoder had none ready,
 which is a decoder that does not keep up. The last two numbers are how far the video's clock jumped against the wall
 clock from one update to the next; the clock of a video with sound follows the sound device.
 
@@ -269,6 +270,7 @@ clock from one update to the next; the clock of a video with sound follows the s
 | `cadence-720p60` | 30 s, 1280x720 at 60 frames a second, VP9, no sound: the browser's own clock sets the pace |
 | `cadence-720p60-sound` | The same with a tone: the clock of the sound device sets the pace |
 | `cadence-720p30`, `cadence-720p5994` | At 30 and at 59.94 frames a second |
+| `cadence-720p24-sound` | At 24 frames a second, as a film, with the tone |
 | `detail-1080p60` | 1920x1080 at 60, VP9 at 6 Mbit/s with noise all over the picture, and sound: as much work to decode as a video of that size from a video site. `clip=detail-1080p60.mp4` is the same as H.264 |
 | `detail-1440p60` | 2560x1440 at 60, VP9 at 12 Mbit/s |
 

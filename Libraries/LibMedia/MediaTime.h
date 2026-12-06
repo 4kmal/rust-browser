@@ -184,29 +184,7 @@ public:
             return { m_floor, false };
         auto const& record = maybe_record.value();
 
-        auto time = AK::Duration::from_nanoseconds(record.anchor_media_time_nanoseconds);
-        switch (record.mode) {
-        case MediaTimeMode::AudioDriven: {
-            auto frame_index = record.anchor_output_frame_index;
-            if (record.progression == MediaTimeProgression::Advancing)
-                frame_index = saturating_add(frame_index, elapsed_since_anchor(record, now).to_time_units(1, record.sample_rate));
-
-            auto timing = m_data->timing_ring.find_timing_for_frame_index(frame_index);
-            if (timing.has_value())
-                time = timing->media_time_at_frame_index(frame_index);
-            break;
-        }
-        case MediaTimeMode::MonotonicDriven: {
-            if (record.progression == MediaTimeProgression::Advancing) {
-                auto elapsed = elapsed_since_anchor(record, now);
-                if (record.playback_rate != 1.0f)
-                    elapsed = AK::Duration::from_seconds_f64(elapsed.to_seconds_f64() * record.playback_rate);
-                time += elapsed;
-            }
-            break;
-        }
-        }
-
+        auto time = time_by(record, now);
         if (record.epoch == m_last_epoch)
             time = max(time, m_floor);
         m_last_epoch = record.epoch;
@@ -216,6 +194,17 @@ public:
         if (record.mode == MediaTimeMode::MonotonicDriven)
             is_advancing = is_advancing && record.playback_rate != 0.0f;
         return { time, is_advancing };
+    }
+
+    // How far the time goes on from one moment to a later one, as the clock is now.
+    // NB: time_state() never answers an earlier time than it answered before, so asking it about the later moment
+    //     would hold every answer after that to it.
+    AK::Duration time_between(MonotonicTime from, MonotonicTime to) const
+    {
+        auto maybe_record = read_record();
+        if (!maybe_record.has_value())
+            return {};
+        return time_by(maybe_record.value(), to) - time_by(maybe_record.value(), from);
     }
 
     Core::AnonymousBuffer const& buffer() const { return m_buffer; }
@@ -244,6 +233,34 @@ private:
     static AK::Duration elapsed_since_anchor(MediaTimeRecord const& record, MonotonicTime now)
     {
         return AK::Duration::from_nanoseconds(saturating_sub(now.nanoseconds(), record.anchor_monotonic_nanoseconds));
+    }
+
+    // The time that a record of the clock has at a moment.
+    AK::Duration time_by(MediaTimeRecord const& record, MonotonicTime now) const
+    {
+        auto time = AK::Duration::from_nanoseconds(record.anchor_media_time_nanoseconds);
+        switch (record.mode) {
+        case MediaTimeMode::AudioDriven: {
+            auto frame_index = record.anchor_output_frame_index;
+            if (record.progression == MediaTimeProgression::Advancing)
+                frame_index = saturating_add(frame_index, elapsed_since_anchor(record, now).to_time_units(1, record.sample_rate));
+
+            auto timing = m_data->timing_ring.find_timing_for_frame_index(frame_index);
+            if (timing.has_value())
+                time = timing->media_time_at_frame_index(frame_index);
+            break;
+        }
+        case MediaTimeMode::MonotonicDriven: {
+            if (record.progression == MediaTimeProgression::Advancing) {
+                auto elapsed = elapsed_since_anchor(record, now);
+                if (record.playback_rate != 1.0f)
+                    elapsed = AK::Duration::from_seconds_f64(elapsed.to_seconds_f64() * record.playback_rate);
+                time += elapsed;
+            }
+            break;
+        }
+        }
+        return time;
     }
 
     MediaTimeReader(Core::AnonymousBuffer buffer, MediaTimeData const* data)

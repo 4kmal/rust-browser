@@ -191,6 +191,12 @@ public:
         m_last_seek_timestamp = timestamp;
     }
 
+    size_t output_count()
+    {
+        MutexLocker locker { m_mutex };
+        return m_outputs.size();
+    }
+
     size_t seek_count() const { return m_seek_count; }
     Optional<AK::Duration> last_seek_timestamp() const { return m_last_seek_timestamp; }
     size_t start_count() const { return m_start_count; }

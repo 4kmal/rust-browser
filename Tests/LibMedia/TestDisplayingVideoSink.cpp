@@ -1124,3 +1124,427 @@ TEST_CASE(deferred_status_does_not_report_an_older_checkpoint)
     loop.pump(Core::EventLoop::WaitMode::PollForEvents);
     EXPECT_EQ(dispatched_checkpoints, Vector<Media::PipelineCheckpoint> { 2 });
 }
+
+namespace {
+
+// Numbers that look random and are the same every time.
+struct Noise {
+    u32 state { 1 };
+
+    // A duration from `least` to `most`, in microseconds.
+    AK::Duration between(i64 least, i64 most)
+    {
+        state = state * 1664525u + 1013904223u;
+        auto span = static_cast<u64>(most - least + 1);
+        return AK::Duration::from_microseconds(least + static_cast<i64>((static_cast<u64>(state >> 8) * span) >> 24));
+    }
+};
+
+// A video played on a display by a clock that the test moves. The display's ticks update the sink, and the test looks
+// at which frame is on show after each.
+//
+// The times of the frames are whole milliseconds, as a WebM file has them: 0, 17, 33, 50 for 60 frames a second.
+struct VideoOnADisplay {
+    VideoOnADisplay(i64 frame_length_ns, i64 tick_interval_ns, Media::VideoFrameSelection selection, AK::Duration time_of_video_at_first_tick = {})
+        : frame_length_ns(frame_length_ns)
+        , tick_interval_ns(tick_interval_ns)
+        , time_of_video_at_first_tick(time_of_video_at_first_tick)
+        , pool(MUST(Media::VideoFramePool::create()))
+        , clock(MUST(Media::MediaTimeWriter::create()))
+        , sink(MUST(Media::DisplayingVideoSink::try_create(MUST(Media::MediaTimeReader::create(clock.buffer())))))
+        , producer(ScriptedVideoProducer::create())
+    {
+        sink->set_frame_selection(selection);
+        MUST(sink->connect_input(producer));
+        set_clock_error({});
+        sink->set_ticking(true);
+    }
+
+    AK::Duration timestamp_of(i64 frame) const
+    {
+        return AK::Duration::from_milliseconds((frame * frame_length_ns + 500'000) / 1'000'000);
+    }
+
+    // The decoder is some frames ahead of the sink.
+    void keep_frames_ready()
+    {
+        while (producer->output_count() < frames_kept_ready) {
+            auto timestamp = timestamp_of(frames_made);
+            producer->append_frame(create_test_frame(*pool, timestamp, timestamp_of(frames_made + 1) - timestamp));
+            ++frames_made;
+        }
+    }
+
+    // The clock goes as the wall clock does, and is this far ahead of where it should be.
+    void set_clock_error(AK::Duration error)
+    {
+        clock.publish_monotonic_anchor(first_tick_at, time_of_video_at_first_tick + error, 1.0f, Media::MediaTimeProgression::Advancing);
+    }
+
+    MonotonicTime time_of_tick(i64 number) const
+    {
+        return first_tick_at + AK::Duration::from_nanoseconds(number * tick_interval_ns);
+    }
+
+    // Updates the sink for the tick with this number, `late` after the tick's time. Answers the frame on show after it.
+    i64 tick(i64 number, AK::Duration late = {}, AK::Duration clock_error = {})
+    {
+        keep_frames_ready();
+        set_clock_error(clock_error);
+        auto frame_time = time_of_tick(number);
+        (void)sink->update(frame_time + late, Media::DisplayingVideoSinkTick { .frame_time = frame_time, .frame_interval = AK::Duration::from_nanoseconds(tick_interval_ns) });
+        return frame_on_show();
+    }
+
+    // Updates the sink as anything but a tick of its display does. Answers the frame on show after it.
+    i64 update_at(MonotonicTime now)
+    {
+        (void)sink->update(now);
+        return frame_on_show();
+    }
+
+    i64 frame_on_show() const
+    {
+        auto frame = sink->current_frame();
+        if (frame == nullptr)
+            return -1;
+        return (frame->timestamp().to_nanoseconds() + frame_length_ns / 2) / frame_length_ns;
+    }
+
+    // The frames on show after each of `count` ticks from `first`, each a little late and by a clock that is a little
+    // off, as they are.
+    Vector<i64> frames_at_ticks(i64 first, i64 count, i64 latest_tick_us, i64 clock_error_us, Noise& noise)
+    {
+        Vector<i64> frames;
+        for (i64 number = first; number < first + count; ++number)
+            frames.append(tick(number, noise.between(0, latest_tick_us), noise.between(-clock_error_us, clock_error_us)));
+        return frames;
+    }
+
+    i64 frame_length_ns;
+    i64 tick_interval_ns;
+    AK::Duration time_of_video_at_first_tick;
+    size_t frames_kept_ready { 3 };
+    i64 frames_made { 0 };
+    MonotonicTime first_tick_at { MonotonicTime::now() };
+    NonnullRefPtr<Media::VideoFramePool> pool;
+    Media::MediaTimeWriter clock;
+    NonnullRefPtr<Media::DisplayingVideoSink> sink;
+    NonnullRefPtr<ScriptedVideoProducer> producer;
+};
+
+// How often the frame on show went on by none, by one and by more from one tick to the next.
+struct Steps {
+    size_t none { 0 };
+    size_t one { 0 };
+    size_t more { 0 };
+
+    static Steps of(Vector<i64> const& frames)
+    {
+        Steps steps;
+        for (size_t i = 1; i < frames.size(); ++i) {
+            auto step = frames[i] - frames[i - 1];
+            if (step == 0)
+                ++steps.none;
+            else if (step == 1)
+                ++steps.one;
+            else
+                ++steps.more;
+        }
+        return steps;
+    }
+};
+
+// For how many ticks each frame was on show, without the first and the last frame, which the ticks looked at cut off.
+Vector<size_t> ticks_on_show(Vector<i64> const& frames)
+{
+    Vector<size_t> runs;
+    size_t run = 0;
+    for (size_t i = 0; i < frames.size(); ++i) {
+        ++run;
+        if (i + 1 == frames.size() || frames[i + 1] != frames[i]) {
+            runs.append(run);
+            run = 0;
+        }
+    }
+    if (runs.size() <= 2)
+        return {};
+    runs.remove(runs.size() - 1);
+    runs.remove(0);
+    return runs;
+}
+
+constexpr i64 ns_at_60 = 16'666'667;
+constexpr i64 ns_at_30 = 33'333'333;
+constexpr i64 ns_at_59_94 = 16'683'350;
+constexpr i64 ns_at_180 = 5'555'556;
+constexpr i64 ns_at_200 = 5'000'000;
+
+constexpr auto for_the_screen = Media::VideoFrameSelection::ForTheScreen;
+constexpr auto at_update = Media::VideoFrameSelection::AtUpdate;
+
+// Where the times of the frames fall against the ticks: on them, a hair to either side, and anywhere between.
+constexpr Array<i64, 10> offsets_us = { 0, 200, -200, 900, -900, 4000, 8333, 12500, 16000, 16500 };
+
+}
+
+TEST_CASE(a_video_at_the_rate_of_the_display_shows_each_frame_for_one_tick)
+{
+    never_destroyed_event_loop();
+
+    for (auto offset_us : offsets_us) {
+        VideoOnADisplay video { ns_at_60, ns_at_60, for_the_screen, AK::Duration::from_microseconds(offset_us) };
+        Noise noise;
+        // The first ticks find the frame that the sink begins with.
+        (void)video.frames_at_ticks(0, 20, 3000, 1000, noise);
+        // Ticks up to 3 ms late, by a clock that jumps up to 1 ms either way, as that of a sound device does.
+        auto steps = Steps::of(video.frames_at_ticks(20, 1200, 3000, 1000, noise));
+        EXPECT_EQ(steps.none, 0u);
+        EXPECT_EQ(steps.more, 0u);
+        EXPECT_EQ(steps.one, 1199u);
+    }
+}
+
+TEST_CASE(a_video_whose_frames_are_chosen_at_each_update_shows_some_twice_and_leaves_some_out)
+{
+    never_destroyed_event_loop();
+
+    // The times of the frames fall a millisecond and a half after the ticks, which is when the sink is updated for
+    // them, up to 3 ms late. This is what keeping in step with the ticks is there against.
+    VideoOnADisplay video { ns_at_60, ns_at_60, at_update, AK::Duration::from_microseconds(-1500) };
+    Noise noise;
+    (void)video.frames_at_ticks(0, 20, 3000, 1000, noise);
+    auto steps = Steps::of(video.frames_at_ticks(20, 1200, 3000, 1000, noise));
+    EXPECT(steps.none > 100);
+    EXPECT(steps.more > 100);
+
+    // The same video and the same ticks, with its frames chosen for the screen.
+    VideoOnADisplay paced_video { ns_at_60, ns_at_60, for_the_screen, AK::Duration::from_microseconds(-1500) };
+    Noise same_noise;
+    (void)paced_video.frames_at_ticks(0, 20, 3000, 1000, same_noise);
+    auto paced_steps = Steps::of(paced_video.frames_at_ticks(20, 1200, 3000, 1000, same_noise));
+    EXPECT_EQ(paced_steps.none, 0u);
+    EXPECT_EQ(paced_steps.more, 0u);
+}
+
+TEST_CASE(a_video_at_half_the_rate_of_the_display_shows_each_frame_for_two_ticks)
+{
+    never_destroyed_event_loop();
+
+    for (auto offset_us : offsets_us) {
+        VideoOnADisplay video { ns_at_30, ns_at_60, for_the_screen, AK::Duration::from_microseconds(offset_us) };
+        Noise noise;
+        (void)video.frames_at_ticks(0, 60, 3000, 1000, noise);
+        auto frames = video.frames_at_ticks(60, 1200, 3000, 1000, noise);
+        EXPECT_EQ(Steps::of(frames).more, 0u);
+        for (auto ticks : ticks_on_show(frames))
+            EXPECT_EQ(ticks, 2u);
+    }
+}
+
+TEST_CASE(a_video_at_a_third_of_the_rate_of_the_display_shows_each_frame_for_three_ticks)
+{
+    never_destroyed_event_loop();
+
+    // 60 frames a second on a display of 180 Hz, whose ticks are 5.6 ms apart: ticks up to 1 ms late, by a clock that
+    // jumps up to half a millisecond.
+    for (auto offset_us : Array<i64, 8> { 0, 200, -200, 900, -900, 2500, 4000, 5300 }) {
+        VideoOnADisplay video { ns_at_60, ns_at_180, for_the_screen, AK::Duration::from_microseconds(offset_us) };
+        Noise noise;
+        (void)video.frames_at_ticks(0, 40, 1000, 500, noise);
+        auto frames = video.frames_at_ticks(40, 1800, 1000, 500, noise);
+        EXPECT_EQ(Steps::of(frames).more, 0u);
+        for (auto ticks : ticks_on_show(frames))
+            EXPECT_EQ(ticks, 3u);
+    }
+}
+
+TEST_CASE(a_video_whose_rate_does_not_go_into_that_of_the_display_shows_each_frame_for_the_ticks_on_either_side)
+{
+    never_destroyed_event_loop();
+
+    // 60 frames a second on a display of 200 Hz: three and a third ticks to a frame, so three ticks, three and four.
+    VideoOnADisplay video { ns_at_60, ns_at_200, for_the_screen };
+    Noise noise;
+    (void)video.frames_at_ticks(0, 40, 0, 0, noise);
+    auto frames = video.frames_at_ticks(40, 2000, 0, 0, noise);
+    EXPECT_EQ(Steps::of(frames).more, 0u);
+    auto runs = ticks_on_show(frames);
+    size_t of_three = 0;
+    size_t of_four = 0;
+    for (size_t i = 0; i < runs.size(); ++i) {
+        EXPECT(runs[i] == 3 || runs[i] == 4);
+        of_three += runs[i] == 3 ? 1 : 0;
+        of_four += runs[i] == 4 ? 1 : 0;
+        // NB: The times of the frames are whole milliseconds, so two of four may meet, but never three.
+        if (i >= 2)
+            EXPECT(!(runs[i] == 4 && runs[i - 1] == 4 && runs[i - 2] == 4));
+    }
+    EXPECT(of_three > of_four);
+    EXPECT(of_four > runs.size() / 4);
+}
+
+TEST_CASE(a_video_a_little_slower_than_the_display_shows_a_frame_twice_now_and_then)
+{
+    never_destroyed_event_loop();
+
+    // 59.94 frames a second on a display of 60 Hz: a frame is shown twice every 16.7 seconds, and only then.
+    VideoOnADisplay video { ns_at_59_94, ns_at_60, for_the_screen };
+    Noise noise;
+    (void)video.frames_at_ticks(0, 20, 3000, 1000, noise);
+    auto frames = video.frames_at_ticks(20, 4000, 3000, 1000, noise);
+    auto steps = Steps::of(frames);
+    EXPECT_EQ(steps.more, 0u);
+    EXPECT(steps.none >= 3);
+    EXPECT(steps.none <= 5);
+    Optional<size_t> last_twice;
+    for (size_t i = 1; i < frames.size(); ++i) {
+        if (frames[i] != frames[i - 1])
+            continue;
+        // NB: A tick is lost every 1000 ticks, and where frames are due at is one of sixteen places in a tick.
+        if (last_twice.has_value())
+            EXPECT(i - *last_twice > 750);
+        last_twice = i;
+    }
+}
+
+TEST_CASE(a_video_a_little_faster_than_the_display_leaves_a_frame_out_now_and_then)
+{
+    never_destroyed_event_loop();
+
+    // 60 frames a second on a display of 59.94 Hz.
+    VideoOnADisplay video { ns_at_60, ns_at_59_94, for_the_screen };
+    Noise noise;
+    (void)video.frames_at_ticks(0, 20, 3000, 1000, noise);
+    auto frames = video.frames_at_ticks(20, 4000, 3000, 1000, noise);
+    auto steps = Steps::of(frames);
+    EXPECT_EQ(steps.none, 0u);
+    EXPECT(steps.more >= 3);
+    EXPECT(steps.more <= 5);
+    Optional<size_t> last_left_out;
+    for (size_t i = 1; i < frames.size(); ++i) {
+        if (frames[i] - frames[i - 1] == 1)
+            continue;
+        EXPECT_EQ(frames[i] - frames[i - 1], 2);
+        if (last_left_out.has_value())
+            EXPECT(i - *last_left_out > 750);
+        last_left_out = i;
+    }
+}
+
+TEST_CASE(a_video_goes_on_from_where_it_would_have_been_after_ticks_that_did_not_come)
+{
+    never_destroyed_event_loop();
+
+    for (auto offset_us : offsets_us) {
+        VideoOnADisplay video { ns_at_60, ns_at_60, for_the_screen, AK::Duration::from_microseconds(offset_us) };
+        // NB: Enough frames for the sink to find the one that is due after three ticks without an update.
+        video.frames_kept_ready = 5;
+        Noise noise;
+        auto before = video.frames_at_ticks(0, 100, 3000, 1000, noise).last();
+        // Three ticks did not come: something kept the thread for 50 ms.
+        auto after = video.frames_at_ticks(103, 100, 3000, 1000, noise);
+        EXPECT_EQ(after.first(), before + 4);
+        auto steps = Steps::of(after);
+        EXPECT_EQ(steps.none, 0u);
+        EXPECT_EQ(steps.more, 0u);
+    }
+}
+
+TEST_CASE(an_update_between_two_ticks_shows_no_frame_that_the_tick_before_it_would_not_have)
+{
+    never_destroyed_event_loop();
+
+    for (auto offset_us : offsets_us) {
+        VideoOnADisplay video { ns_at_60, ns_at_60, for_the_screen, AK::Duration::from_microseconds(offset_us) };
+        Noise noise;
+        (void)video.frames_at_ticks(0, 20, 3000, 1000, noise);
+        auto frame = video.frame_on_show();
+        for (i64 number = 20; number < 620; ++number) {
+            EXPECT_EQ(video.tick(number, noise.between(0, 3000), noise.between(-1000, 1000)), frame + 1);
+            ++frame;
+            // The tick of another display, a frame that the decoder finished: the sink is updated at any time between.
+            EXPECT_EQ(video.update_at(video.time_of_tick(number) + noise.between(3000, 16000)), frame);
+            EXPECT_EQ(video.update_at(video.time_of_tick(number) + noise.between(3000, 16000)), frame);
+        }
+    }
+}
+
+TEST_CASE(a_frame_that_the_decoder_had_too_late_for_its_tick_is_shown_when_it_comes)
+{
+    never_destroyed_event_loop();
+
+    VideoOnADisplay video { ns_at_60, ns_at_60, for_the_screen, AK::Duration::from_microseconds(8000) };
+    Noise noise;
+    (void)video.frames_at_ticks(0, 40, 0, 0, noise);
+    auto frame = video.frame_on_show();
+
+    // The decoder falls behind: the sink takes the frames that were ready, and then a tick comes without one.
+    video.frames_kept_ready = 0;
+    i64 number = 40;
+    while (video.tick(number) == frame + 1) {
+        ++frame;
+        ++number;
+        VERIFY(number < 50);
+    }
+    EXPECT_EQ(video.frame_on_show(), frame);
+
+    // The frame comes 6 ms after the tick that it was for, and goes on show then, not a tick later.
+    video.frames_kept_ready = 1;
+    video.keep_frames_ready();
+    EXPECT_EQ(video.update_at(video.time_of_tick(number) + AK::Duration::from_milliseconds(6)), frame + 1);
+
+    // The frames after it come at their ticks again.
+    video.frames_kept_ready = 3;
+    EXPECT_EQ(video.tick(number + 1), frame + 2);
+    EXPECT_EQ(video.tick(number + 2), frame + 3);
+}
+
+TEST_CASE(a_sink_without_ticks_for_a_while_chooses_frames_at_each_update_again)
+{
+    never_destroyed_event_loop();
+
+    VideoOnADisplay video { ns_at_60, ns_at_60, for_the_screen, AK::Duration::from_microseconds(8000) };
+    Noise noise;
+    (void)video.frames_at_ticks(0, 20, 0, 0, noise);
+    auto frame = video.frame_on_show();
+
+    // Nothing paints the video any more, so no display ticks for it, and a timer updates it.
+    auto last_tick_at = video.time_of_tick(19);
+    video.keep_frames_ready();
+    EXPECT_EQ(video.update_at(last_tick_at + AK::Duration::from_milliseconds(60)), frame);
+    for (i64 update = 0; update < 100; ++update) {
+        video.keep_frames_ready();
+        (void)video.update_at(last_tick_at + AK::Duration::from_milliseconds(150 + update * 17));
+    }
+    // 1.85 seconds after the last tick, the video is 110 frames on.
+    EXPECT(video.frame_on_show() >= frame + 108);
+    EXPECT(video.frame_on_show() <= frame + 111);
+}
+
+TEST_CASE(the_frame_that_a_seek_ends_at_is_chosen_by_its_time_alone)
+{
+    never_destroyed_event_loop();
+
+    auto pool = MUST(Media::VideoFramePool::create());
+    auto clock = MUST(Media::MediaTimeWriter::create());
+    auto sink = MUST(Media::DisplayingVideoSink::try_create(MUST(Media::MediaTimeReader::create(clock.buffer()))));
+    sink->set_frame_selection(for_the_screen);
+    auto producer = ScriptedVideoProducer::create();
+    MUST(sink->connect_input(producer));
+    auto now = MonotonicTime::now();
+    auto tick_interval = AK::Duration::from_nanoseconds(ns_at_60);
+    // A video that plays, stopped a millisecond and a half before the time of its next frame.
+    clock.publish_monotonic_anchor(now, AK::Duration::from_microseconds(1015'500), 1.0f, Media::MediaTimeProgression::Stopped);
+    sink->set_ticking(true);
+    sink->seek(AK::Duration::from_microseconds(1015'500));
+    producer->append_frame(create_test_frame(*pool, AK::Duration::from_milliseconds(1000), AK::Duration::from_milliseconds(17)));
+    producer->append_frame(create_test_frame(*pool, AK::Duration::from_milliseconds(1017), AK::Duration::from_milliseconds(16)));
+
+    // The frame that holds the time is shown, not the one that is nearly due, however the display ticks.
+    for (i64 number = 0; number < 5; ++number) {
+        auto frame_time = now + AK::Duration::from_nanoseconds(number * ns_at_60);
+        (void)sink->update(frame_time, Media::DisplayingVideoSinkTick { .frame_time = frame_time, .frame_interval = tick_interval });
+        EXPECT_EQ(sink->current_frame()->timestamp(), AK::Duration::from_milliseconds(1000));
+    }
+}

@@ -388,12 +388,26 @@ bool CompositorState::video_sink_updates_are_needed(VideoSinkState const& sink_s
     return sink_state.sink != nullptr && sink_state.sink->is_ticking();
 }
 
+// LADYBIRD_VIDEO_FRAME_SELECTION=now has a video show the newest frame whose time has come whenever anything updates
+// it, as it did before its frames were chosen for the ticks of its display. See Media::VideoFramePace.
+static Media::VideoFrameSelection video_frame_selection()
+{
+    static auto const selection = [] {
+        auto value = Core::Environment::get("LADYBIRD_VIDEO_FRAME_SELECTION"sv);
+        if (value.has_value() && value->equals_ignoring_ascii_case("now"sv))
+            return Media::VideoFrameSelection::AtUpdate;
+        return Media::VideoFrameSelection::ForTheScreen;
+    }();
+    return selection;
+}
+
 void CompositorState::on_video_sink_ready(ConnectionFromWebContent& client, Media::VideoSinkHandle handle, NonnullRefPtr<Media::DisplayingVideoSink> const& sink)
 {
     auto* sink_state = video_sink_state(client, handle);
     if (!sink_state)
         return;
     sink_state->sink = sink;
+    sink->set_frame_selection(video_frame_selection());
     sink->set_on_present_needed([this, &client, handle] {
         auto* sink_state = video_sink_state(client, handle);
         if (sink_state && sink_state->sink)
@@ -653,8 +667,8 @@ CompositorState::VideoSinkUpdateResult CompositorState::update_all_video_sinks(O
         for (auto& sink_entry : client_entry.value) {
             auto& sink_state = sink_entry.value;
             auto is_painted = video_sink_is_painted_by_any_context(client_entry.key, sink_entry.key);
-            // NB: Every sink is updated at the tick of any display, and is told which of them are the ticks of the
-            //     display that shows its frames.
+            // NB: Every sink is updated at the tick of any display, but only the ticks of the display that shows a
+            //     sink's frames are the ticks that its frames keep in step with.
             Optional<Media::DisplayingVideoSinkTick> tick_of_its_display;
             if (display_tick.has_value() && video_sink_is_painted_by_any_of(client_entry.key, sink_entry.key, display_tick->contexts_on_the_display))
                 tick_of_its_display = display_tick->tick;

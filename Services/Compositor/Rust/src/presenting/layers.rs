@@ -7,8 +7,14 @@
 //! The layers a frame is painted in, each cached as tiles from one frame and one list to the next, and what of them the
 //! window server shows above the frame by itself.
 
+mod kept_backdrops;
 mod precomposited_effects;
 
+#[cfg(test)]
+use kept_backdrops::content_hash_of_backdrop;
+use kept_backdrops::{
+    BackdropOfFrame, BackdropReadOfFrame, BackdropsOfPass, FrameUnderBackdrops, KeptBackdrops, backdrops_of_frame,
+};
 use precomposited_effects::precomposited_effects_of_frame;
 pub(super) use precomposited_effects::{PrecompositedEffect, SurfacesOfPrecompositedEffects};
 
@@ -24,6 +30,7 @@ use super::window_server::{WhyMediaIsReplayed, WindowServerLayers};
 use super::{
     ContextPresenting, FrameToPaint, NestedContexts, PresentingEnvironment, apply_raster_to_frame,
     apply_raster_transform, composite_inside_effects_of_frame, inflated, replay_into, replay_with_scroll_offsets,
+    size_of,
 };
 use crate::context_scene::ReceivedLayerPlan;
 use crate::raster_host::{LiveContent, RasterHost, SurfaceSampling};
@@ -37,16 +44,16 @@ use libcompositing_rust::display_list::effect_geometry::{
 };
 use libcompositing_rust::display_list::layers::{
     BandIndex, LayerContent, LayerIdentity, LayerIndex, LayerPresentation, LayerStack, LayeringObstacles,
-    NodeNamesFromIndices, PlacementNodeIdentity, RasterSpaceIndex, SpaceToFrame, StackLayer, VisualContextNodeNamer,
-    WhatWindowServerShowsOfFrame, WhyFrameHoldsLayer, WhyListIsOneLayer, WindowServerCompositing,
-    WindowServerPlacementsOfEffects, WindowServerPlacementsOfMedia,
+    NodeNamesFromIndices, PlacementNodeIdentity, PlacementNodeIndex, RasterSpaceIndex, SpaceToFrame, StackLayer,
+    VisualContextNodeNamer, WhatWindowServerShowsOfFrame, WhyFrameHoldsLayer, WhyListIsOneLayer,
+    WindowServerCompositing, WindowServerPlacementsOfEffects, WindowServerPlacementsOfMedia,
 };
 use libcompositing_rust::display_list::placement::{
     RasterSpaceGeometry, RasterSpaces, WhatEverySpaceOfTreeShares, raster_scroll_offsets,
 };
 use libcompositing_rust::display_list::reach::Reach;
 use libcompositing_rust::display_list::replay::{
-    CompositeClipsOfRaster, CompositedInto, EffectGeometrySharedAmongReplays, ReplaySelection,
+    CompositeClipsOfRaster, CompositedInto, EffectGeometrySharedAmongReplays, KeptFilteredBackdrop, ReplaySelection,
 };
 use libcompositing_rust::display_list::storage::ListSpan;
 use libcompositing_rust::display_list::tile_keys::{
@@ -84,6 +91,9 @@ const MAXIMUM_PASSES_GROWING_DAMAGE_OVER_WHAT_COMPOSITED_EFFECTS_READ: usize = 8
 const MAXIMUM_OPAQUE_RECTS_HIDING_TILES_BELOW: usize = 128;
 const MAXIMUM_UNCOVERED_PARTS_OF_TILE: usize = 64;
 const MAXIMUM_COMPOSITED_EFFECT_READS_TESTED_ONE_BY_ONE: usize = 64;
+// The surfaces of a context hold at most this many times the pixels of its raster of the filtered backdrops of its
+// effects. One effect reads no more than the raster, and few pages stack effects that each read most of it.
+const MAXIMUM_RASTERS_OF_FILTERED_BACKDROPS_KEPT: u64 = 2;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct MediaRecordsReplayedInFrame {
@@ -198,6 +208,9 @@ pub struct LayerUpdate {
     pub(super) layers: PaintedLayers,
     /// What each composited effect that reads past each of its pixels reads and draws as the frame places it.
     read_reaches_of_composited_effects_in_frame: Vec<IntRect>,
+    /// The composited effects whose filtered backdrop can be kept from one frame to the next, and whether the context
+    /// holds that of each as the frame has it.
+    backdrops: Vec<BackdropOfFrame>,
     // Per layer of the stack.
     shown_tiles_by_layer: Vec<Vec<TileShownInFrame>>,
     composited_filter_read_reach_by_layer: Vec<i32>,
@@ -234,14 +247,38 @@ impl LayerUpdate {
             compositing.presentation = LayerPresentation::HeldByFrame;
         }
         self.layers.precomposited_effects.clear();
+        // The backdrops are those of the frame that holds only the layers it was to hold.
+        self.backdrops.clear();
     }
 
     /// The damage grown over all that a composited effect reads wherever it reaches that, as compositing the effect
     /// reads what is composited below it, which the frame painted before holds only under what it composited above.
-    pub fn damage_grown_over_what_composited_effects_read(&self, mut damage: IntRect) -> IntRect {
+    /// An effect whose filtered backdrop the context holds reads nothing: the frame enters it over what is kept.
+    pub fn damage_grown_over_what_composited_effects_read(&self, damage: IntRect) -> IntRect {
+        self.damage_grown_over_read_reaches(damage, |read_reach_index| {
+            !self
+                .backdrops
+                .iter()
+                .any(|backdrop| backdrop.is_kept && backdrop.read_reach_index == read_reach_index)
+        })
+    }
+
+    /// As `damage_grown_over_what_composited_effects_read`, for a frame that filters every backdrop anew.
+    fn damage_grown_over_all_that_composited_effects_read(&self, damage: IntRect) -> IntRect {
+        self.damage_grown_over_read_reaches(damage, |_| true)
+    }
+
+    fn damage_grown_over_read_reaches(&self, mut damage: IntRect, effect_reads: impl Fn(usize) -> bool) -> IntRect {
+        let read_reaches = || {
+            self.read_reaches_of_composited_effects_in_frame
+                .iter()
+                .enumerate()
+                .filter(|(read_reach_index, _)| effect_reads(*read_reach_index))
+                .map(|(_, &read_reach)| read_reach)
+        };
         for _ in 0..MAXIMUM_PASSES_GROWING_DAMAGE_OVER_WHAT_COMPOSITED_EFFECTS_READ {
             let mut grew = false;
-            for &read_reach in &self.read_reaches_of_composited_effects_in_frame {
+            for read_reach in read_reaches() {
                 if !read_reach.intersected(damage).is_empty() && !damage.contains_rect(read_reach) {
                     damage = damage.united(read_reach);
                     grew = true;
@@ -251,9 +288,7 @@ impl LayerUpdate {
                 return damage;
             }
         }
-        self.read_reaches_of_composited_effects_in_frame
-            .iter()
-            .fold(damage, |damage, &read_reach| damage.united(read_reach))
+        read_reaches().fold(damage, |damage, read_reach| damage.united(read_reach))
     }
 }
 
@@ -498,6 +533,7 @@ pub struct ContextLayers {
     layering_obstacles_of_frames_not_drawn_as_planned: Option<LayeringObstaclesOfListAndTree>,
     pub(super) tiles: LayerTiles,
     pub(super) surfaces_of_precomposited_effects: SurfacesOfPrecompositedEffects,
+    kept_backdrops: KeptBackdrops,
     pub(super) window_server: WindowServerLayers,
     /// The plan whose frames at a raster scale show more tiles than a frame may, which frames at that scale draw as one
     /// layer until another plan comes. The address of its stack is kept from being taken by the stack of another plan.
@@ -661,6 +697,31 @@ fn rect_in_frame_of_space(
     composite_clip.map_or(rect_in_frame, |composite_clip| {
         rect_in_frame.intersected(composite_clip)
     })
+}
+
+/// Where the frame shows what a node can show or a composited effect read: within the reach of the node, and all that
+/// its composite clip leaves of `viewport_rect` for a node that reaches anywhere.
+fn rect_in_frame_of_node_reach(
+    stack: &LayerStack,
+    node_index: PlacementNodeIndex,
+    composite_offsets: &[IntPoint],
+    spaces_to_frame: &[SpaceToFrame],
+    viewport_rect: IntRect,
+) -> IntRect {
+    let node = &stack.nodes[node_index.0];
+    let composite_clip = stack.composite_clip_of_node_in_viewport(node_index, composite_offsets);
+    match node.reach_in_parent_node {
+        Reach::Within(rect) => rect_in_frame_of_space(
+            rect,
+            spaces_to_frame[node.raster_space_index.0],
+            composite_clip,
+            viewport_rect,
+        ),
+        Reach::Nothing => IntRect::default(),
+        Reach::Anywhere => composite_clip.map_or(viewport_rect, |composite_clip| {
+            viewport_rect.intersected(composite_clip)
+        }),
+    }
 }
 
 fn frame_rect_in_space_unless_viewport_or_transformed(
@@ -949,6 +1010,8 @@ fn damage_of_layers_moved_by_animated_transforms(
 struct CompositedEffectsOfFrame {
     stale_rect: IntRect,
     read_reaches_in_frame: Vec<IntRect>,
+    /// The effects that filter a backdrop within a rect the frame knows, each with which read reach is its own.
+    backdrop_reads: Vec<BackdropReadOfFrame>,
     content_hash_by_composited_node: HashMap<PlacementNodeIdentity, ContentHash>,
 }
 
@@ -966,6 +1029,7 @@ fn composited_effects_of_frame(
     let mut effects = CompositedEffectsOfFrame {
         stale_rect: IntRect::default(),
         read_reaches_in_frame: Vec::new(),
+        backdrop_reads: Vec::new(),
         content_hash_by_composited_node: HashMap::new(),
     };
     for composited in &stack.composited_effects {
@@ -978,11 +1042,13 @@ fn composited_effects_of_frame(
             Reach::Nothing => IntRect::default(),
             Reach::Anywhere => rect_if_anywhere,
         };
-        let viewport_rect_within_composite_clip = composite_clip.map_or(viewport_rect, |composite_clip| {
-            viewport_rect.intersected(composite_clip)
-        });
-        let node_reach_in_frame =
-            rect_in_frame_of_reach(node.reach_in_parent_node, viewport_rect_within_composite_clip);
+        let node_reach_in_frame = rect_in_frame_of_node_reach(
+            stack,
+            composited.placement_node_index,
+            composite_offsets,
+            spaces_to_frame,
+            viewport_rect,
+        );
         let content_hash =
             tile_keying_by_raster_space[node.raster_space_index.0].content_hash_of_composited_effect(composited.effect);
         if content_hash_by_composited_node_of_painted_frame
@@ -999,6 +1065,12 @@ fn composited_effects_of_frame(
         } else if composited.reads_what_is_composited_below_it {
             let backdrop_read_reach =
                 backdrop_filter_read_reach(tree, &geometries[node.raster_space_index.0], composited.effect);
+            if matches!(backdrop_read_reach, Reach::Within(_)) {
+                effects.backdrop_reads.push(BackdropReadOfFrame {
+                    placement_node_index: composited.placement_node_index,
+                    read_reach_index: effects.read_reaches_in_frame.len(),
+                });
+            }
             effects
                 .read_reaches_in_frame
                 .push(rect_in_frame_of_reach(backdrop_read_reach, node_reach_in_frame));
@@ -1469,7 +1541,7 @@ impl ContextPresenting {
             rect_of_raster_shown,
             &compositing_of_layers,
         );
-        let layer_update = LayerUpdate {
+        let mut layer_update = LayerUpdate {
             layers: PaintedLayers {
                 stack: stack_the_frame_draws_with,
                 compositing_of_layers,
@@ -1482,6 +1554,7 @@ impl ContextPresenting {
                 media_replayed_by_identity,
             },
             read_reaches_of_composited_effects_in_frame: composited_effects.read_reaches_in_frame,
+            backdrops: Vec::new(),
             shown_tiles_by_layer,
             composited_filter_read_reach_by_layer,
             composite_offsets,
@@ -1490,6 +1563,18 @@ impl ContextPresenting {
             media_shown_by_window_server_changed,
             work_counts,
         };
+        let mut backdrops = backdrops_of_frame(
+            &layer_update,
+            &composited_effects.backdrop_reads,
+            FrameUnderBackdrops {
+                rect_of_raster_shown,
+                surface_clear_color,
+                root_group_color,
+            },
+            |identity| self.layer_overlay.hides_layer(identity),
+        );
+        self.layers.kept_backdrops.note_frame(&mut backdrops);
+        layer_update.backdrops = backdrops;
         Some((layer_update, stale_rect))
     }
 
@@ -1942,11 +2027,29 @@ impl ContextPresenting {
         rects_painted_straight: &[IntRect],
         paints_ui_overlays: bool,
     ) -> IntRect {
+        // The filtered backdrops are in the pixels of the raster, of a frame that composites all it shows from its
+        // layers. A frame enters effects over those the context holds only where the painter can draw each of them.
+        let frame_keeps_backdrops = frame.frame_inputs.raster_to_frame.is_none() && rects_painted_straight.is_empty();
+        let enters_effects_over_kept_backdrops = frame_keeps_backdrops
+            && layer_update
+                .backdrops
+                .iter()
+                .filter(|backdrop| backdrop.is_kept)
+                .all(|backdrop| {
+                    self.layers
+                        .kept_backdrops
+                        .surface_holding(backdrop)
+                        .is_some_and(|kept| kept.shares_backend_with(surface))
+                });
         // A store can miss the damage of several frames, which joined can reach part of what a composited effect reads.
         // A frame that maps the raster to its pixels through a transform repaints all of them, and what effects read is
         // in the pixels of the raster.
         if frame.frame_inputs.raster_to_frame.is_none() {
-            damage_rect = layer_update.damage_grown_over_what_composited_effects_read(damage_rect);
+            damage_rect = if enters_effects_over_kept_backdrops {
+                layer_update.damage_grown_over_what_composited_effects_read(damage_rect)
+            } else {
+                layer_update.damage_grown_over_all_that_composited_effects_read(damage_rect)
+            };
         }
         let raster = env.raster;
         let save_count = raster.save(surface);
@@ -1979,6 +2082,19 @@ impl ContextPresenting {
                     .copy_into(raster, surface, damage_rect_in_raster, base_layer_compositing, sampling);
             }
         }
+        let raster_size = self.raster_size();
+        let mut backdrops_of_pass = BackdropsOfPass {
+            backdrops: if frame_keeps_backdrops {
+                &layer_update.backdrops
+            } else {
+                &[]
+            },
+            enters_over_kept: enters_effects_over_kept_backdrops,
+            most_pixels_kept: MAXIMUM_RASTERS_OF_FILTERED_BACKDROPS_KEPT
+                * raster_size.width.max(0) as u64
+                * raster_size.height.max(0) as u64,
+            kept_by_pass: Vec::new(),
+        };
         self.composite_layers_above_base_of_stack(
             env,
             surface,
@@ -1987,7 +2103,11 @@ impl ContextPresenting {
             &layer_update.layers,
             &layer_update.composited_filter_read_reach_by_layer,
             LayersToComposite::HeldByFrame,
+            &mut backdrops_of_pass,
         );
+        for (backdrop, kept) in backdrops_of_pass.kept_by_pass {
+            self.layers.kept_backdrops.keep(&backdrop, kept);
+        }
         let window_server_shows_layers = layer_update.shown_by_window_server();
         if !window_server_shows_layers {
             let selection_painting_straight = ReplaySelection {
@@ -2053,6 +2173,7 @@ impl ContextPresenting {
             painted,
             &[],
             LayersToComposite::ShownByWindowServer,
+            &mut BackdropsOfPass::none(),
         );
         raster.restore_to_count(surface, save_count);
     }
@@ -2067,6 +2188,7 @@ impl ContextPresenting {
         painted_layers: &PaintedLayers,
         composited_filter_read_reach_by_layer: &[i32],
         layers_to_composite: LayersToComposite,
+        backdrops_of_pass: &mut BackdropsOfPass<'_>,
     ) {
         let (stack, compositing_of_layers) = (&painted_layers.stack, &painted_layers.compositing_of_layers);
         if !compositing_of_layers
@@ -2107,7 +2229,41 @@ impl ContextPresenting {
                         let effect = stack.nodes[stack.bands[band_index.0].placement_node_index.0]
                             .composited_effect
                             .expect("a composited band is of a composited node");
-                        compositing_session.enter_effect(effect);
+                        let Some(backdrop) = backdrops_of_pass.of_band(band_index).copied() else {
+                            compositing_session.enter_effect(effect);
+                            return;
+                        };
+                        let read_reach = backdrop.read_reach_in_frame;
+                        let kept = Some(&self.layers.kept_backdrops)
+                            .filter(|_| backdrops_of_pass.enters_over_kept)
+                            .and_then(|kept_backdrops| kept_backdrops.surface_holding(&backdrop));
+                        if let Some(kept) = kept {
+                            // The frame repaints nothing outside the damage, and so nothing of the backdrop there.
+                            let repainted = read_reach.intersected(damage_rect);
+                            let kept_pixels_repainted = (!repainted.is_empty()).then(|| KeptFilteredBackdrop {
+                                surface: kept.as_ffi().cast_mut().cast(),
+                                source_rect: repainted.translated(-read_reach.x, -read_reach.y),
+                                target_rect: repainted,
+                            });
+                            compositing_session.enter_effect_over_kept_filtered_backdrop(effect, kept_pixels_repainted);
+                            return;
+                        }
+                        let surface_holds_filtered_backdrop = compositing_session
+                            .enter_effect_telling_whether_surface_holds_its_filtered_backdrop(effect);
+                        // A backdrop that the frame before did not have is likely to be another in the frame after, as
+                        // while the page scrolls below the effect. Keeping it would cost a copy and save nothing.
+                        if surface_holds_filtered_backdrop
+                            && backdrop.stayed_since_frame_before
+                            && damage_rect.contains_rect(read_reach)
+                            && let Some(kept) = self.surface_keeping_filtered_backdrop(
+                                env,
+                                surface,
+                                &backdrop,
+                                backdrops_of_pass.most_pixels_kept,
+                            )
+                        {
+                            backdrops_of_pass.kept_by_pass.push((backdrop, kept));
+                        }
                         return;
                     }
                     CompositionStep::LeaveInnermostBandEntered => {
@@ -2176,6 +2332,33 @@ impl ContextPresenting {
             });
         });
     }
+
+    /// A surface of the effect of `backdrop`, made like `surface`, with what `surface` holds of what the effect reads:
+    /// all that the frame composited below the effect, with the backdrop filtered in place, where the effect was just
+    /// entered and the frame repaints all of what it reads. None where the surfaces of the context would hold more
+    /// pixels than `most_pixels_kept`, or where no surface could be had or copied into.
+    fn surface_keeping_filtered_backdrop(
+        &self,
+        env: &PresentingEnvironment<'_>,
+        surface: &Rc<PaintingSurface>,
+        backdrop: &BackdropOfFrame,
+        most_pixels_kept: u64,
+    ) -> Option<Rc<PaintingSurface>> {
+        let kept_backdrops = &self.layers.kept_backdrops;
+        if !kept_backdrops.can_keep(backdrop, most_pixels_kept) {
+            return None;
+        }
+        let raster = env.raster;
+        let read_reach = backdrop.read_reach_in_frame;
+        let kept = match kept_backdrops
+            .spare_surface_for(backdrop)
+            .filter(|spare| spare.shares_backend_with(surface))
+        {
+            Some(spare) => spare.clone(),
+            None => raster.create_surface(size_of(read_reach), Some(surface), false)?,
+        };
+        raster.copy_part_of_surface(&kept, surface, read_reach).then_some(kept)
+    }
 }
 
 #[cfg(test)]
@@ -2185,6 +2368,7 @@ mod tests {
     use libcompositing_rust::display_list::commands::{
         ContextRef, EffectNodeIndex, FillRect, SpatialNodeIndex, VISUAL_VIEWPORT_NODE_INDEX,
     };
+    use libcompositing_rust::display_list::layers::BarrierCutsOfCell;
     use libcompositing_rust::display_list::storage::DisplayListStorage;
     use libcompositing_rust::display_list::tiles::TileCoord;
     use libcompositing_rust::visual_context::{SpatialData, TransformData, TransformDataRole};
@@ -2482,6 +2666,7 @@ mod tests {
                 media_replayed_by_identity: HashMap::new(),
             },
             read_reaches_of_composited_effects_in_frame,
+            backdrops: Vec::new(),
             frame_allows_lcd_text: false,
             media_shown_by_window_server_changed: false,
             work_counts: FrameWorkCounts::default(),
@@ -2518,6 +2703,129 @@ mod tests {
         assert!(
             layer_update_with_read_reaches(long_chain).damage_grown_over_what_composited_effects_read(read_apart)
                 == read_apart
+        );
+    }
+
+    // A frosted bar along the top of the viewport, with something that animates inside it, and a frosted panel farther
+    // down. The context holds the filtered backdrop of the bar, and not that of the panel.
+    #[test]
+    fn damage_does_not_grow_over_what_an_effect_reads_whose_filtered_backdrop_is_kept() {
+        let read_of_bar = IntRect::new(0, 0, 800, 76);
+        let read_of_panel = IntRect::new(0, 300, 400, 100);
+        let backdrop_of_bar = |is_kept: bool| BackdropOfFrame {
+            band_index: BandIndex(1),
+            identity: (PlacementNodeIdentity(7), 0),
+            read_reach_in_frame: read_of_bar,
+            read_reach_index: 0,
+            content_hash: 1,
+            is_kept,
+            stayed_since_frame_before: true,
+        };
+        let animation_in_bar = IntRect::new(700, 20, 20, 20);
+        let mut layer_update = layer_update_with_read_reaches(vec![read_of_bar, read_of_panel]);
+        layer_update.backdrops = vec![backdrop_of_bar(false)];
+        assert_eq!(
+            layer_update.damage_grown_over_what_composited_effects_read(animation_in_bar),
+            read_of_bar
+        );
+
+        layer_update.backdrops = vec![backdrop_of_bar(true)];
+        assert_eq!(
+            layer_update.damage_grown_over_what_composited_effects_read(animation_in_bar),
+            animation_in_bar
+        );
+        let change_in_panel = IntRect::new(10, 310, 5, 5);
+        assert_eq!(
+            layer_update.damage_grown_over_what_composited_effects_read(change_in_panel),
+            read_of_panel
+        );
+        // A frame that cannot enter the bar over what is kept filters its backdrop anew.
+        assert_eq!(
+            layer_update.damage_grown_over_all_that_composited_effects_read(animation_in_bar),
+            read_of_bar
+        );
+        // So does a frame that holds other layers than it was to hold.
+        layer_update.hold_every_layer_in_frame();
+        assert_eq!(
+            layer_update.damage_grown_over_what_composited_effects_read(animation_in_bar),
+            read_of_bar
+        );
+    }
+
+    // A page of one layer below a frosted bar that reads the top 76 pixels of the viewport. The first row of the
+    // tiles of the page shows there, and the second row does not.
+    #[test]
+    fn the_hash_of_a_backdrop_tells_the_tiles_below_the_effect_that_show_in_what_it_reads() {
+        let tree = tree_of_viewport();
+        let display_list = empty_display_list(&tree);
+        let stack = Rc::new(one_layer_of(&display_list, VIEWPORT));
+        let not_scrolled = [IntPoint::default()];
+        let at_origin = [SpaceToFrame::Offset(IntPoint::default())];
+        let page = compositing_of_layer(&stack, LayerIndex(0), &not_scrolled, &at_origin);
+        let read_of_bar = IntRect::new(0, 0, 800, 76);
+        let tile = |row: i32, content_hash: ContentHash| TileShownInFrame {
+            coord: TileCoord::new(0, row),
+            content_hash,
+            part_of_cell_needed: TileCoord::new(0, row).cell_rect(),
+            cuts: BarrierCutsOfCell::BitPerCut(0),
+            raster_margin_in_device_pixels: Some(0),
+            coverage: TileCoverage::Unknown,
+        };
+        let white = Color::from_rgb(255, 255, 255);
+        let hash_of =
+            |tiles: Vec<TileShownInFrame>, reads_of_effects: Vec<IntRect>, clear_color: Color, hidden: bool| {
+                let mut layer_update = layer_update_of(stack.clone(), vec![page.clone()], reads_of_effects);
+                layer_update.shown_tiles_by_layer = vec![tiles];
+                layer_update.composite_offsets = not_scrolled.to_vec();
+                layer_update.spaces_to_frame = at_origin.to_vec();
+                content_hash_of_backdrop(
+                    &layer_update,
+                    BandIndex(0),
+                    &layer_update.layers.compositing_of_layers,
+                    read_of_bar,
+                    FrameUnderBackdrops {
+                        rect_of_raster_shown: VIEWPORT,
+                        surface_clear_color: clear_color,
+                        root_group_color: Color::TRANSPARENT,
+                    },
+                    &|_| hidden,
+                )
+            };
+        let hash = hash_of(vec![tile(0, 1), tile(1, 2)], vec![read_of_bar], white, false);
+        assert_eq!(
+            hash,
+            hash_of(vec![tile(0, 1), tile(1, 2)], vec![read_of_bar], white, false)
+        );
+        // The second row changes, as where something animates farther down the page.
+        assert_eq!(
+            hash,
+            hash_of(vec![tile(0, 1), tile(1, 3)], vec![read_of_bar], white, false)
+        );
+        assert_ne!(
+            hash,
+            hash_of(vec![tile(0, 3), tile(1, 2)], vec![read_of_bar], white, false)
+        );
+        assert_ne!(hash, hash_of(vec![tile(1, 2)], vec![read_of_bar], white, false));
+        assert_ne!(
+            hash,
+            hash_of(
+                vec![tile(0, 1), tile(1, 2)],
+                vec![read_of_bar],
+                Color::TRANSPARENT,
+                false
+            )
+        );
+        assert_ne!(
+            hash,
+            hash_of(vec![tile(0, 1), tile(1, 2)], vec![read_of_bar], white, true)
+        );
+
+        // Another effect reads from under the bar down into the second row, so the bar reads what that one reads.
+        let read_of_effect_below = IntRect::new(0, 50, 100, 500);
+        let reads = || vec![read_of_bar, read_of_effect_below];
+        assert_ne!(
+            hash_of(vec![tile(0, 1), tile(1, 2)], reads(), white, false),
+            hash_of(vec![tile(0, 1), tile(1, 3)], reads(), white, false)
         );
     }
 

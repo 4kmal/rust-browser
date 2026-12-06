@@ -249,6 +249,11 @@ pub struct FfiRasterHost {
         SurfaceBlend,
         SurfaceSampling,
     ) -> bool,
+    /// Copies the pixels of a rect of the source, as it is drawn so far, to the top left of the target, in place of
+    /// what the target holds there. Arguments: the target, the source, and the rect of the source, which lies within
+    /// it. Answers false where no snapshot of the rect could be taken, which then copies nothing.
+    pub surface_copy_part_of_surface:
+        unsafe extern "C" fn(*const PaintingSurface, *const PaintingSurface, IntRect) -> bool,
     pub flush_surface: unsafe extern "C" fn(*const PaintingSurface),
 
     /// Arguments: the host, the context, the surface, whose resources it draws with, whether it allows LCD text,
@@ -578,6 +583,19 @@ impl RasterHost {
                 sampling,
             )
         }
+    }
+
+    /// Copies the pixels of `source_rect` of the source, as it is drawn so far, to the top left of the target, in place
+    /// of what the target holds there. Unlike `draw_surface`, it takes no snapshot of all of the source, which copies
+    /// all of a surface such as a store. Answers false where nothing was copied.
+    pub fn copy_part_of_surface(
+        &self,
+        target: &Rc<PaintingSurface>,
+        source: &Rc<PaintingSurface>,
+        source_rect: IntRect,
+    ) -> bool {
+        // SAFETY: Both surfaces are live.
+        unsafe { (self.0.surface_copy_part_of_surface)(Rc::as_ptr(target), Rc::as_ptr(source), source_rect) }
     }
 
     pub fn flush(&self, surface: &Rc<PaintingSurface>) {

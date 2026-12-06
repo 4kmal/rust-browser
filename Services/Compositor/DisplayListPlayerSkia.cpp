@@ -422,7 +422,7 @@ void DisplayListPlayerSkia::draw_surface(RustFFI::SurfaceDraw const& draw)
     if (!image)
         return;
     SkPaint paint;
-    paint.setBlendMode(SkBlendMode::kSrcOver);
+    paint.setBlendMode(draw.replaces_what_is_below ? SkBlendMode::kSrc : SkBlendMode::kSrcOver);
     Gfx::draw_tile_image_rect(surface().canvas(), *image, to_skia_rect(draw.source_rect), to_skia_rect(draw.target_rect), draw.filtered, paint);
 }
 
@@ -1686,6 +1686,8 @@ void DisplayListPlayerSkia::push_layer(ReplayLayer const& layer)
         // Source-over is associative, so compositing the filtered backdrop in place and painting the
         // content over it gives the same pixels without a layer the size of the clip. The plain save
         // balances the pop that closes the layer.
+        // NB: The replay tells this case apart as it is told apart here, to keep what the surface then holds of the
+        //     filtered backdrop: painter_draws_filtered_backdrop_of_layer_in_place() in LibCompositing's replay.rs.
         canvas.save();
         clip_to_rounded_rect(canvas, layer.backdrop_region, layer.backdrop_corner_radii, SkClipOp::kIntersect);
         canvas.saveLayer(SkCanvas::SaveLayerRec(nullptr, nullptr, backdrop_image_filter(layer, false).get(), 0));

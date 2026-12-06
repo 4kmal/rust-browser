@@ -15,6 +15,7 @@
 //! where each of those effects shows (`precomposited_effects_of_frame`), composites those whose surface holds something
 //! else than the frame composites into it (`precomposite_effects`), and has the window server show the surfaces.
 
+use super::kept_backdrops::BackdropsOfPass;
 use super::{LayerCompositingInFrame, LayerUpdate, LayersToComposite};
 use crate::presenting::{ContextPresenting, FrameToPaint, PresentingEnvironment, size_of};
 use crate::surfaces::painting_surface::PaintingSurface;
@@ -129,22 +130,34 @@ fn rect_in_raster_and_surface_size(
 
 /// Hashes what a surface holds of the raster. Where something is in the raster is hashed from the top left of what the
 /// surface holds, so that the hash stays while all of it moves together, as when the page scrolls.
-struct HasherOfSurfaceContent {
+pub(super) struct HasherOfSurfaceContent {
     top_left_in_raster: IntPoint,
     hasher: DefaultHasher,
 }
 
 impl HasherOfSurfaceContent {
-    fn write(&mut self, value: impl Hash) {
+    /// Hashes what a surface holds of the raster from `top_left_in_raster` on.
+    pub(super) fn of_surface_holding_from(top_left_in_raster: IntPoint) -> Self {
+        Self {
+            top_left_in_raster,
+            hasher: DefaultHasher::new(),
+        }
+    }
+
+    pub(super) fn finish(&self) -> u64 {
+        self.hasher.finish()
+    }
+
+    pub(super) fn write(&mut self, value: impl Hash) {
         value.hash(&mut self.hasher);
     }
 
-    fn write_rect_in_raster(&mut self, rect: Option<IntRect>) {
+    pub(super) fn write_rect_in_raster(&mut self, rect: Option<IntRect>) {
         let top_left = self.top_left_in_raster;
         self.write(rect.map(|rect| rect.translated(-top_left.x, -top_left.y)));
     }
 
-    fn write_space_to_frame(&mut self, space_to_frame: SpaceToFrame) {
+    pub(super) fn write_space_to_frame(&mut self, space_to_frame: SpaceToFrame) {
         let top_left = self.top_left_in_raster;
         self.write(std::mem::discriminant(&space_to_frame));
         match space_to_frame {
@@ -259,6 +272,7 @@ impl ContextPresenting {
             &layer_update.layers,
             &layer_update.composited_filter_read_reach_by_layer,
             LayersToComposite::InsidePrecompositedEffect(precomposited.band_index),
+            &mut BackdropsOfPass::none(),
         );
         raster.restore_to_count(surface, save_count);
     }
@@ -273,13 +287,10 @@ impl ContextPresenting {
         let painted = &layer_update.layers;
         let stack = &painted.stack;
         let rect_in_raster = precomposited.rect_in_raster;
-        let mut hasher = HasherOfSurfaceContent {
-            top_left_in_raster: IntPoint {
-                x: rect_in_raster.x,
-                y: rect_in_raster.y,
-            },
-            hasher: DefaultHasher::new(),
-        };
+        let mut hasher = HasherOfSurfaceContent::of_surface_holding_from(IntPoint {
+            x: rect_in_raster.x,
+            y: rect_in_raster.y,
+        });
         hasher.write((rect_in_raster.width, rect_in_raster.height));
         let layers_composited = painted
             .compositing_of_layers
@@ -319,6 +330,6 @@ impl ContextPresenting {
                 }
             }
         }
-        hasher.hasher.finish()
+        hasher.finish()
     }
 }

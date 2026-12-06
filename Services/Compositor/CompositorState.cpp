@@ -36,6 +36,7 @@
 #include <LibMediaCodecs/VideoSurface.h>
 #include <core/SkCanvas.h>
 #include <core/SkImage.h>
+#include <core/SkSurface.h>
 
 #ifdef USE_DIRECTX
 #    include <LibGfx/Direct3DContext.h>
@@ -1924,6 +1925,22 @@ RustFFI::FfiRasterHost CompositorState::raster_host(CompositorState& state)
             paint.setBlendMode(blend == RustFFI::SurfaceBlend::Source ? SkBlendMode::kSrc : SkBlendMode::kSrcOver);
             // Only tiles are drawn filtered.
             Gfx::draw_tile_image_rect(canvas_of(target), *image, Gfx::to_skia_rect(source_rect), Gfx::to_skia_rect(target_rect), sampling == RustFFI::SurfaceSampling::Linear, paint);
+            return true; },
+        .surface_copy_part_of_surface = [](Gfx::PaintingSurface const* target, Gfx::PaintingSurface const* source, Gfx::IntRect source_rect) {
+            auto part = SkIRect::MakeXYWH(source_rect.x(), source_rect.y(), source_rect.width(), source_rect.height());
+            if (part.isEmpty() || !SkIRect::MakeWH(source->size().width(), source->size().height()).contains(part))
+                return false;
+            // A snapshot of the part alone: one of all of a surface that wraps a render target copies all of it.
+            auto image = source->sk_surface().makeImageSnapshot(part);
+            if (!image)
+                return false;
+            SkPaint paint;
+            paint.setBlendMode(SkBlendMode::kSrc);
+            auto& canvas = canvas_of(target);
+            canvas.save();
+            canvas.resetMatrix();
+            canvas.drawImage(image.get(), 0, 0, SkSamplingOptions {}, &paint);
+            canvas.restore();
             return true; },
         .flush_surface = [](Gfx::PaintingSurface const* surface) { DisplayListPlayerSkia::flush(mutable_surface(surface)); },
         .begin_painting = [](void* host, u64 context_id, Gfx::PaintingSurface const* surface, RustFFI::PaintingResources resources, bool allows_lcd_text, Compositing::RustFFI::FfiRasterPainter* painter) { *painter = state_of(host).begin_painting(Context { context_id }, mutable_surface(surface), resources, allows_lcd_text); },

@@ -809,6 +809,12 @@ struct ReplayDriver<'a, Painter: ReplayPainter + ?Sized> {
     clips_left_to_composite_around_composited_effect: Vec<bool>,
     content_reads_layer_by_effect_index: Option<Vec<bool>>,
     first_backdrop_drawn_by_masks_by_reading_mask: std::cell::OnceCell<Vec<EffectNodeIndex>>,
+    /// The effect that the next switch enters over its filtered backdrop, which the painter's surface holds already,
+    /// so that the switch does not have the painter filter the backdrop.
+    effect_entered_over_its_filtered_backdrop: Option<EffectNodeIndex>,
+    /// The effect whose filtered backdrop the latest switch had the painter draw straight onto its surface, outside
+    /// every layer.
+    effect_whose_filtered_backdrop_latest_switch_drew_onto_surface: Option<EffectNodeIndex>,
 }
 
 fn effects_and_clips_left_to_composite_around(
@@ -902,6 +908,18 @@ fn plain_layer_of_bounds(content_bounds: Option<FloatRect>) -> ReplayLayer {
         filter_cache_key: 0,
         content_bounds: OptionalFloatRect::from(content_bounds),
     }
+}
+
+/// Whether a painter draws the filtered backdrop of the layer straight onto what it paints into, and what the layer
+/// holds over that with no layer between: a layer with a backdrop filter and nothing that needs what it holds
+/// composited as a group, as `DisplayListPlayerSkia::push_layer()` tells them apart.
+fn painter_draws_filtered_backdrop_of_layer_in_place(layer: &ReplayLayer) -> bool {
+    let composites_what_it_holds_as_a_group = layer.opacity < 1.0
+        || layer.blend_mode != libgfx_rust::CompositingAndBlendingOperator::Normal
+        || layer.filter_bytes_size != 0;
+    layer.backdrop_filter_bytes_size != 0
+        && !composites_what_it_holds_as_a_group
+        && !layer.can_draw_directly_for_lcd_text
 }
 
 pub(crate) fn backdrop_is_drawn_by_masks(tree: &VisualContextTree, effect: EffectNodeIndex) -> bool {
@@ -1032,6 +1050,15 @@ impl<Painter: ReplayPainter + ?Sized> ReplayDriver<'_, Painter> {
     fn effect_layer_is_pushed(&self, effect: EffectNodeIndex) -> bool {
         self.tree.effect_pushes_layer_at_replay(effect)
             && !(self.selection.skip_root_isolation_layer && self.tree.root_isolation_effect == Some(effect))
+    }
+
+    /// Whether nothing entered so far pushed a layer, so that what is drawn next goes straight into the painter's
+    /// surface.
+    fn nothing_entered_pushed_a_layer(&self) -> bool {
+        self.canvas_stack.iter().all(|entry| match *entry {
+            CanvasStackEntry::Clip(_) => true,
+            CanvasStackEntry::Effect(effect) => !self.effect_layer_is_pushed(effect),
+        })
     }
 
     fn ensure_canvas_matrix_in_draw_space_of(&mut self, spatial: SpatialNodeIndex) {
@@ -1328,6 +1355,7 @@ impl<Painter: ReplayPainter + ?Sized> ReplayDriver<'_, Painter> {
     // OPTIMIZATION: A layer whose whole output the clips entered so far cull is not pushed, which spares off-screen
     //               elements a saveLayer/restore. Those clips are all outside the layer, so the test is conservative.
     fn switch_to_context(&mut self, context: ContextRef, may_cull_layers: bool) -> SwitchResult {
+        self.effect_whose_filtered_backdrop_latest_switch_drew_onto_surface = None;
         if self.clip_and_effect_of_canvas_stack == Some((context.clip, context.effect)) {
             return SwitchResult::Switched;
         }
@@ -1415,7 +1443,23 @@ impl<Painter: ReplayPainter + ?Sized> ReplayDriver<'_, Painter> {
                                 layer.can_draw_directly_for_lcd_text = self.selection.allows_lcd_text
                                     && tree.root_isolation_effect == Some(effect)
                                     && !effects.needs_layer();
-                                self.painter.push_layer(&layer);
+                                let surface_gets_filtered_backdrop =
+                                    painter_draws_filtered_backdrop_of_layer_in_place(&layer)
+                                        && self.nothing_entered_pushed_a_layer();
+                                let enters_over_filtered_backdrop =
+                                    self.effect_entered_over_its_filtered_backdrop == Some(effect);
+                                debug_assert!(!enters_over_filtered_backdrop || surface_gets_filtered_backdrop);
+                                if enters_over_filtered_backdrop && surface_gets_filtered_backdrop {
+                                    // The surface holds the filtered backdrop already. Of what the painter does for
+                                    // such a layer, only the save that closing the layer pops is left.
+                                    self.painter.push_transform(&AffineTransform::identity());
+                                } else {
+                                    self.painter.push_layer(&layer);
+                                    if surface_gets_filtered_backdrop {
+                                        self.effect_whose_filtered_backdrop_latest_switch_drew_onto_surface =
+                                            Some(effect);
+                                    }
+                                }
                                 if self.effect_isolates_content_from_filtered_backdrop(effect) {
                                     self.painter.push_layer(&plain_layer_of_bounds(content_bounds));
                                 }
@@ -1687,6 +1731,8 @@ impl<'a, Painter: ReplayPainter + ?Sized> ReplayDriver<'a, Painter> {
             clips_left_to_composite_around_composited_effect: clips_left_to_composite,
             content_reads_layer_by_effect_index: None,
             first_backdrop_drawn_by_masks_by_reading_mask: OnceCell::new(),
+            effect_entered_over_its_filtered_backdrop: None,
+            effect_whose_filtered_backdrop_latest_switch_drew_onto_surface: None,
         }
     }
 
@@ -1724,6 +1770,51 @@ impl<Painter: ReplayPainter + ?Sized> CompositingInsideEffects<'_, '_, Painter> 
             .push(self.driver.canvas_stack.len());
     }
 
+    /// Enters `effect` as `enter_effect` does, and answers whether that had the painter draw the effect's filtered
+    /// backdrop straight onto the surface, outside every layer: the surface then holds what is composited below the
+    /// effect with the backdrop filtered in place, and what is drawn inside the effect goes over that. It does for an
+    /// effect that filters its own backdrop and composites what it holds as it is, with no layer open around it.
+    #[must_use]
+    pub fn enter_effect_telling_whether_surface_holds_its_filtered_backdrop(
+        &mut self,
+        effect: EffectNodeIndex,
+    ) -> bool {
+        self.enter_effect(effect);
+        self.driver
+            .effect_whose_filtered_backdrop_latest_switch_drew_onto_surface
+            .take()
+            == Some(effect)
+    }
+
+    /// Enters `effect`, which no entered effect is around, over its filtered backdrop as `kept` holds it: pixels a
+    /// surface kept of the one composited into once `enter_effect_telling_whether_surface_holds_its_filtered_backdrop`
+    /// had answered true for the effect, while all that is composited below the effect and how the effect filters it
+    /// stayed the same. They go in place of what the surface holds, outside every clip of the tree, as they hold what
+    /// those clips left of the filtered backdrop, and the backdrop is not filtered anew. Without `kept`, the surface
+    /// holds the filtered backdrop wherever the painter draws.
+    pub fn enter_effect_over_kept_filtered_backdrop(
+        &mut self,
+        effect: EffectNodeIndex,
+        kept: Option<KeptFilteredBackdrop>,
+    ) {
+        debug_assert!(self.canvas_stack_lengths_inside_entered_effects.is_empty());
+        self.return_to_innermost_entered_effect();
+        if let Some(kept) = kept {
+            self.driver.painter.set_matrix(&self.canvas_matrix_of_raster_pixels);
+            self.driver.draw_space_of_canvas_matrix = None;
+            self.driver.painter.draw_surface(&SurfaceDraw {
+                surface: kept.surface,
+                source_rect: kept.source_rect,
+                target_rect: kept.target_rect,
+                filtered: false,
+                replaces_what_is_below: true,
+            });
+        }
+        self.driver.effect_entered_over_its_filtered_backdrop = Some(effect);
+        self.enter_effect(effect);
+        self.driver.effect_entered_over_its_filtered_backdrop = None;
+    }
+
     /// Leaves the innermost effect entered, which composites what was drawn inside it.
     pub fn leave_effect(&mut self) {
         self.canvas_stack_lengths_inside_entered_effects.pop();
@@ -1757,6 +1848,7 @@ impl<Painter: ReplayPainter + ?Sized> CompositingInsideEffects<'_, '_, Painter> 
                 source_rect,
                 target_rect,
                 filtered,
+                replaces_what_is_below: false,
             });
         });
     }
@@ -1825,6 +1917,15 @@ impl<Painter: ReplayPainter + ?Sized> CompositingInsideEffects<'_, '_, Painter> 
 
 fn moves_by_whole_pixels_only(matrix: &FloatMatrix4x4) -> bool {
     matrix.is_2d_affine() && matrix.extract_2d_affine().is_whole_pixel_translation()
+}
+
+/// Pixels that a surface kept of the one rasters are composited into: those of `source_rect` of `surface`, which
+/// `target_rect` of the surface composited into held.
+#[derive(Clone, Copy)]
+pub struct KeptFilteredBackdrop {
+    pub surface: *mut std::ffi::c_void,
+    pub source_rect: IntRect,
+    pub target_rect: IntRect,
 }
 
 /// The clips a raster is composited within, in the pixels of the surface it is composited into: a rect, and rounded
@@ -2017,6 +2118,10 @@ mod tests {
         run_record_sizes: Vec<usize>,
         filled_rects: Vec<IntRect>,
         begun_isolated_groups: usize,
+        transforms_pushed: usize,
+        /// The source and target rects of each surface drawn in place of what is below it, and how many events came
+        /// before it.
+        surfaces_replacing_what_is_below: Vec<(IntRect, IntRect, usize)>,
     }
 
     impl RecordingPainter {
@@ -2032,6 +2137,8 @@ mod tests {
                 run_record_sizes: Vec::new(),
                 filled_rects: Vec::new(),
                 begun_isolated_groups: 0,
+                transforms_pushed: 0,
+                surfaces_replacing_what_is_below: Vec::new(),
             }
         }
     }
@@ -2078,7 +2185,9 @@ mod tests {
         fn push_device_space_plane_clip(&mut self, vertices: &[FloatVector3]) {
             self.events.push(PainterEvent::PushPlaneClip(vertices.len()));
         }
-        fn push_transform(&mut self, _transform: &AffineTransform) {}
+        fn push_transform(&mut self, _transform: &AffineTransform) {
+            self.transforms_pushed += 1;
+        }
 
         fn push_clip_path_bytes(&mut self, _path_bytes: &[u8], _winding_rule: WindingRule, _mode: ClipMode) {}
 
@@ -2107,7 +2216,12 @@ mod tests {
             VectorImageReplay::Skipped
         }
         fn end_vector_image(&mut self) {}
-        fn draw_surface(&mut self, _draw: &SurfaceDraw) {}
+        fn draw_surface(&mut self, draw: &SurfaceDraw) {
+            if draw.replaces_what_is_below {
+                self.surfaces_replacing_what_is_below
+                    .push((draw.source_rect, draw.target_rect, self.events.len()));
+            }
+        }
 
         fn execute_run<'t>(&mut self, run_index: usize, records: &'t [u8], _context: &RecordsContext<'_, 't>) {
             self.events.push(PainterEvent::Run(run_index));
@@ -3184,6 +3298,161 @@ mod tests {
             },
         );
         assert_eq!(painter.masks_drawing_backdrop, vec![true]);
+    }
+
+    fn blurring_its_backdrop(opacity: f32) -> EffectNodeData {
+        let EffectNodeData::Effects(effects) =
+            with_backdrop_filter(libgfx_rust::filter::Filter::blur(2.0, 2.0, None).serialize())
+        else {
+            unreachable!()
+        };
+        EffectNodeData::Effects(EffectsData { opacity, ..effects })
+    }
+
+    // What the painter is asked for while `composite` composites inside the effects of `tree`, whose list draws
+    // something inside each of `effects_drawn_inside`, within the clip each is given with.
+    fn composited_inside_effects(
+        tree: &VisualContextTree,
+        effects_drawn_inside: &[(EffectNodeIndex, ClipNodeIndex)],
+        composite: impl FnOnce(&mut CompositingInsideEffects<'_, '_, RecordingPainter>),
+    ) -> RecordingPainter {
+        let runs: Vec<DisplayListCommandRun> = effects_drawn_inside
+            .iter()
+            .map(|&(effect, clip)| run(VISUAL_VIEWPORT_NODE_INDEX, context_of(clip, effect), visible_bounds()))
+            .collect();
+        let mut painter = RecordingPainter::new();
+        composite_inside_effects(
+            tree,
+            &list_of_runs(&runs),
+            Color::TRANSPARENT,
+            &ReplayFrame::unscrolled(0),
+            CompositedInto::SurfaceOfFrame,
+            &mut painter,
+            composite,
+        );
+        painter
+    }
+
+    fn layers_pushed(painter: &RecordingPainter) -> usize {
+        painter
+            .events
+            .iter()
+            .filter(|event| matches!(event, PainterEvent::PushLayer(_)))
+            .count()
+    }
+
+    // A frosted bar within a clip, with a raster of what is inside it.
+    #[test]
+    fn an_effect_entered_over_its_kept_filtered_backdrop_does_not_have_the_painter_filter_it() {
+        let mut tree = identity_tree();
+        let clip_around_bar = root_clip(&mut tree, FloatRect::new(0.0, 0.0, 300.0, 300.0));
+        let frosted_bar = effect_under(
+            &mut tree,
+            blurring_its_backdrop(1.0),
+            EffectNodeIndex::NONE,
+            clip_around_bar,
+        );
+        let inside_bar = IntRect::new(2, 2, 4, 4);
+        let draw_raster_inside = |compositing: &mut CompositingInsideEffects<'_, '_, RecordingPainter>| {
+            compositing.draw_raster(
+                std::ptr::null_mut(),
+                inside_bar,
+                inside_bar,
+                CompositeClipsOfRaster::default(),
+                None,
+            );
+            compositing.leave_effect();
+        };
+
+        let drawn_inside = [(frosted_bar, clip_around_bar)];
+        let filtered_anew = composited_inside_effects(&tree, &drawn_inside, |compositing| {
+            assert!(compositing.enter_effect_telling_whether_surface_holds_its_filtered_backdrop(frosted_bar));
+            draw_raster_inside(compositing);
+        });
+        assert_eq!(layers_pushed(&filtered_anew), 1);
+        assert_eq!(filtered_anew.backdrop_base_colors.len(), 1);
+        assert!(filtered_anew.surfaces_replacing_what_is_below.is_empty());
+
+        let kept = KeptFilteredBackdrop {
+            surface: std::ptr::null_mut(),
+            source_rect: IntRect::new(5, 0, 20, 10),
+            target_rect: IntRect::new(105, 200, 20, 10),
+        };
+        let over_kept = composited_inside_effects(&tree, &drawn_inside, |compositing| {
+            compositing.enter_effect_over_kept_filtered_backdrop(frosted_bar, Some(kept));
+            draw_raster_inside(compositing);
+        });
+        assert_eq!(layers_pushed(&over_kept), 0);
+        assert!(over_kept.backdrop_base_colors.is_empty());
+        // The kept pixels go at the pixels of the surface, outside the clip around the bar.
+        let first_clip_pushed = over_kept
+            .events
+            .iter()
+            .position(|event| matches!(event, PainterEvent::PushClip(_)))
+            .expect("the bar is entered within its clip");
+        assert_eq!(
+            over_kept.surfaces_replacing_what_is_below,
+            [(kept.source_rect, kept.target_rect, 1)]
+        );
+        assert_eq!(over_kept.events[0], PainterEvent::SetMatrix(over_kept.base_matrix));
+        assert!(first_clip_pushed >= 1);
+        // A save stands in for the layer, so that leaving the bar pops as much as it does after filtering anew.
+        let pops = |painter: &RecordingPainter| {
+            painter
+                .events
+                .iter()
+                .filter(|event| **event == PainterEvent::Pop)
+                .count()
+        };
+        assert_eq!(over_kept.transforms_pushed, filtered_anew.transforms_pushed + 1);
+        assert_eq!(pops(&over_kept), pops(&filtered_anew));
+
+        // Where the frame repaints nothing of the backdrop, nothing is drawn of it.
+        let nothing_repainted = composited_inside_effects(&tree, &drawn_inside, |compositing| {
+            compositing.enter_effect_over_kept_filtered_backdrop(frosted_bar, None);
+            draw_raster_inside(compositing);
+        });
+        assert_eq!(layers_pushed(&nothing_repainted), 0);
+        assert!(nothing_repainted.surfaces_replacing_what_is_below.is_empty());
+        assert_eq!(pops(&nothing_repainted), pops(&filtered_anew));
+    }
+
+    #[test]
+    fn the_surface_holds_the_filtered_backdrop_only_of_an_effect_the_painter_filters_it_in_place_for() {
+        let mut tree = identity_tree();
+        let frosted = effect_under(
+            &mut tree,
+            blurring_its_backdrop(1.0),
+            EffectNodeIndex::NONE,
+            ClipNodeIndex::NONE,
+        );
+        // The painter composites the filtered backdrop of a translucent effect with what the effect holds.
+        let translucent_frosted = effect_under(
+            &mut tree,
+            blurring_its_backdrop(0.5),
+            EffectNodeIndex::NONE,
+            ClipNodeIndex::NONE,
+        );
+        // The filtered backdrop of an effect inside a group goes into the layer of the group.
+        let group = effect_under(&mut tree, effects(0.5), EffectNodeIndex::NONE, ClipNodeIndex::NONE);
+        let frosted_in_group = effect_under(&mut tree, blurring_its_backdrop(1.0), group, ClipNodeIndex::NONE);
+        let mut surface_holds = Vec::new();
+        let drawn_inside = [frosted, translucent_frosted, frosted_in_group].map(|effect| (effect, ClipNodeIndex::NONE));
+        let painter = composited_inside_effects(&tree, &drawn_inside, |compositing| {
+            for effect in [frosted, translucent_frosted, group] {
+                surface_holds
+                    .push(compositing.enter_effect_telling_whether_surface_holds_its_filtered_backdrop(effect));
+                if effect == group {
+                    surface_holds.push(
+                        compositing.enter_effect_telling_whether_surface_holds_its_filtered_backdrop(frosted_in_group),
+                    );
+                    compositing.leave_effect();
+                }
+                compositing.leave_effect();
+            }
+        });
+        assert_eq!(surface_holds, [true, false, false, false]);
+        assert_eq!(layers_pushed(&painter), 4);
     }
 
     #[test]

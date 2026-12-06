@@ -97,6 +97,58 @@ pub struct RecordingOutput {
     pub(crate) record_notes: Option<Arc<crate::painting::display_list::recorder::RecordNotes>>,
 }
 
+impl RecordingOutput {
+    /// Whether a compositor that holds the display list of `held` would hold the same after it took this one, but for
+    /// the id: the same chunks in the same order, which are named by what they hold, and beside the tape the same
+    /// window, tree structure, colours and scrolling metadata, drawing the same fonts and image frames. A recording
+    /// that notes where its records come from is left out, as its notes go by offsets that are its own.
+    ///
+    /// The metadata places the viewport at the scroll offset the document had. Where
+    /// `compositor_keeps_viewport_scroll_offset`, the compositor has a scroll node for the viewport, places the viewport
+    /// at the offset it holds for that node whatever a display list says, and two lists may differ there.
+    pub(crate) fn repeats_display_list_of(
+        &self,
+        held: &RecordingOutput,
+        compositor_keeps_viewport_scroll_offset: bool,
+    ) -> bool {
+        let same_scrolling_metadata = match (&self.async_scrolling_metadata, &held.async_scrolling_metadata) {
+            (Some(metadata), Some(held)) if compositor_keeps_viewport_scroll_offset => {
+                let mut held = held.clone();
+                held.viewport_rect.x = metadata.viewport_rect.x;
+                held.viewport_rect.y = metadata.viewport_rect.y;
+                *metadata == held
+            }
+            (metadata, held) => metadata == held,
+        };
+        let same_chunk = |chunk: &Arc<order_tree::RecordedChunk>, held: &Arc<order_tree::RecordedChunk>| {
+            Arc::ptr_eq(chunk, held)
+                || (chunk.latest().id == held.latest().id
+                    && chunk.latest().id != crate::painting::display_list::chunks::ChunkId::UNSET)
+        };
+        fn same_ids<T>(ids: &std::collections::HashMap<u64, T>, held: &std::collections::HashMap<u64, T>) -> bool {
+            ids.len() == held.len() && ids.keys().all(|id| held.contains_key(id))
+        }
+        self.recorded_structural_epoch == held.recorded_structural_epoch
+            && self.window == held.window
+            && self.surface_clear_color == held.surface_clear_color
+            && self.root_group_color == held.root_group_color
+            && same_scrolling_metadata
+            && self.has_blocking_wheel_event_listeners == held.has_blocking_wheel_event_listeners
+            && self.wheel_event_listener_state_generation == held.wheel_event_listener_state_generation
+            && self.record_notes.is_none()
+            && held.record_notes.is_none()
+            && same_ids(&self.resources.fonts, &held.resources.fonts)
+            && same_ids(&self.resources.image_frames, &held.resources.image_frames)
+            && (Arc::ptr_eq(&self.chunks, &held.chunks)
+                || (self.chunks.len() == held.chunks.len()
+                    && self
+                        .chunks
+                        .iter()
+                        .zip(held.chunks.iter())
+                        .all(|(chunk, held)| same_chunk(chunk, held))))
+    }
+}
+
 pub(crate) struct RecordingResult {
     pub(crate) output: RecordingOutput,
     pub(crate) resources: resources::RecordingResourceManifest,

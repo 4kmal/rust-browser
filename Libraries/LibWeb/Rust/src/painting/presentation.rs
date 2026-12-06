@@ -40,6 +40,19 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+/// Whether a display list that repeats the one the compositor holds is sent again where a recording gave it another
+/// id, as every such list was before: LADYBIRD_REPEATED_DISPLAY_LISTS=send.
+fn sends_repeated_display_lists() -> bool {
+    static SENDS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SENDS.get_or_init(|| {
+        sends_repeated_display_lists_for(std::env::var("LADYBIRD_REPEATED_DISPLAY_LISTS").ok().as_deref())
+    })
+}
+
+fn sends_repeated_display_lists_for(setting: Option<&str>) -> bool {
+    setting == Some("send")
+}
+
 /// What presented a navigable's last frame: the recording of a frame a rendering update committed, or a tick of the
 /// document's clock lane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +95,9 @@ struct PresenterState {
     last_committed_generation: u64,
     /// The scroll offsets the last frame the presenter presented sent the compositor.
     last_presented_scroll_state: Option<ScrollStateSnapshot>,
+    /// Whether the tree the compositor took last has a scroll node for the viewport. The compositor keeps the scroll
+    /// offset of a node it knows as its own, and places the viewport by it.
+    compositor_scrolls_viewport: bool,
 }
 
 /// A navigable's presenter, which its navigable and what presents a frame of it beside the event loop share: the Paint
@@ -239,6 +255,15 @@ fn empty_async_scrolling_metadata() -> Compositing_AsyncScrollingMetadata {
     }
 }
 
+/// Whether `visual_context_tree` gives the compositor a scroll node for the viewport.
+fn scrolls_viewport(visual_context_tree: &VisualContextTree) -> bool {
+    visual_context_tree
+        .compositor_scroll_table()
+        .nodes
+        .iter()
+        .any(|node| node.is_viewport)
+}
+
 /// What travels beside the tape of `output`'s display list.
 pub(crate) fn display_list_properties_of(output: &RecordingOutput) -> Compositing_DisplayListProperties {
     Compositing_DisplayListProperties {
@@ -304,6 +329,25 @@ impl PresenterState {
         visual_context_tree: &Arc<VisualContextTree>,
         scroll_state: &ScrollStateSnapshot,
     ) -> CompositorFrame {
+        self.build_frame_sending_repeated_display_lists(
+            sends_repeated_display_lists(),
+            seal,
+            published,
+            visual_context_tree,
+            scroll_state,
+        )
+    }
+
+    /// [`Self::build_frame`], where `sends_repeated_display_lists` says whether a display list that repeats the one the
+    /// compositor holds under another id is sent again.
+    fn build_frame_sending_repeated_display_lists(
+        &mut self,
+        sends_repeated_display_lists: bool,
+        seal: &Seal,
+        published: Option<&Arc<RecordingOutput>>,
+        visual_context_tree: &Arc<VisualContextTree>,
+        scroll_state: &ScrollStateSnapshot,
+    ) -> CompositorFrame {
         // Keyboard eligibility belongs to this publication, not to the cached paint commands. Refresh it even if recording
         // was skipped or repeated the display list, and send it with the corresponding scroll state.
         let mut keyboard_scroll_state = empty_keyboard_scroll_state();
@@ -326,7 +370,24 @@ impl PresenterState {
                 .as_ref()
                 .is_some_and(|held| held.output.display_list_id == published.display_list_id)
         });
-        if let Some(published) = published.filter(|_| !display_list_is_unchanged) {
+        // A recording gives its display list a new id wherever anything it reads changed, as the document's hit-test
+        // items do with every write to a page. Where the list still holds what the compositor's does, the compositor
+        // keeps its own, under its id, and takes only the tree the frame goes with, which a display list always brings
+        // along.
+        let tree_scrolls_viewport = scrolls_viewport(visual_context_tree);
+        // A tree that brings the compositor its first scroll node for the viewport, or takes it away, leaves the
+        // viewport where the display list says.
+        let compositor_keeps_viewport_scroll_offset = self.compositor_scrolls_viewport && tree_scrolls_viewport;
+        let repeats_compositor_display_list = !display_list_is_unchanged
+            && !sends_repeated_display_lists
+            && published.is_some_and(|published| {
+                self.compositor_display_list.as_ref().is_some_and(|held| {
+                    visual_context_tree.structural_epoch == held.output.recorded_structural_epoch
+                        && published.repeats_display_list_of(&held.output, compositor_keeps_viewport_scroll_offset)
+                })
+            });
+        let compositor_keeps_its_display_list = display_list_is_unchanged || repeats_compositor_display_list;
+        if let Some(published) = published.filter(|_| !compositor_keeps_its_display_list) {
             let output = published.clone();
             let command_resources = output.resources.with_vector_image_resources();
             let mut image_frames: Vec<ImageFrameHandle> = command_resources.image_frames.values().cloned().collect();
@@ -353,13 +414,22 @@ impl PresenterState {
                 command_resources,
             });
             self.compositor_display_list_paint_config = Some(seal.paint_config);
+            self.compositor_scrolls_viewport = tree_scrolls_viewport;
             return frame;
         }
 
-        if display_list_is_unchanged {
+        if compositor_keeps_its_display_list {
             self.compositor_display_list_paint_config = Some(seal.paint_config);
         }
-        if seal.sends_visual_context_tree {
+        if repeats_compositor_display_list && let Some(published) = published {
+            // The presenter goes on with the recording that came last, which holds what the filters of its tree draw:
+            // the compositor knows the same list by the id of the one it was sent.
+            self.compositor_display_list = Some(CompositorDisplayList {
+                output: published.clone(),
+                command_resources: published.resources.with_vector_image_resources(),
+            });
+        }
+        if seal.sends_visual_context_tree || repeats_compositor_display_list {
             let held_epoch = self
                 .compositor_display_list
                 .as_ref()
@@ -380,6 +450,7 @@ impl PresenterState {
                 scroll_state: scroll_state.clone(),
                 keyboard_scroll_state,
             });
+            self.compositor_scrolls_viewport = tree_scrolls_viewport;
         } else {
             frame.scroll_state_update = Some(ScrollStateUpdate {
                 visual_context_tree_structural_epoch: visual_context_tree.structural_epoch,
@@ -1051,7 +1122,13 @@ mod tests {
     use super::*;
     use crate::painting::display_list::builder::DisplayListBuilder;
     use crate::painting::display_list::commands::{ContextRef, EffectNodeIndex, FillRect};
-    use libgfx_rust::{Color, CompositingAndBlendingOperator};
+    use libcompositing_rust::node_slot_id::NodeSlotId;
+    use libcompositing_rust::visual_context::scroll_state::NO_SCROLL_STATE_SLOT;
+    use libcompositing_rust::visual_context::{
+        CompositorScrollNodeKind, CompositorScrollNodeRecord, CompositorScrollTable, ScrollData, SpatialData,
+        VISUAL_VIEWPORT_NODE_INDEX,
+    };
+    use libgfx_rust::{Color, CompositingAndBlendingOperator, FloatPoint};
 
     // A window can be dragged larger than the viewports the compositor takes plans within.
     #[test]
@@ -1098,5 +1175,376 @@ mod tests {
             sent.layer_plan_for_scroll_state(&scroll_state, Some(viewport_past_the_limit))
                 .is_none()
         );
+    }
+
+    fn chunk_holding(records: &[u8]) -> Arc<RecordedChunk> {
+        RecordedChunk::new(Chunk::named(records.to_vec(), Vec::new()), false)
+    }
+
+    /// The structural epoch of the trees and recordings below. Each tree made gets an epoch of its own.
+    const EPOCH: u64 = 1 << 40;
+
+    fn tree_of_the_epoch() -> Arc<VisualContextTree> {
+        let mut tree = VisualContextTree::create_identity();
+        tree.structural_epoch = EPOCH;
+        Arc::new(tree)
+    }
+
+    /// A recording of `chunks` against a tree of the epoch, under `id`.
+    fn recording(id: u64, chunks: &[Arc<RecordedChunk>]) -> RecordingOutput {
+        RecordingOutput {
+            display_list_id: id,
+            recorded_structural_epoch: EPOCH,
+            chunks: chunks.to_vec().into(),
+            async_scrolling_metadata: Some(empty_async_scrolling_metadata()),
+            ..Default::default()
+        }
+    }
+
+    fn window_at(scroll_offset: f32) -> Option<Arc<RecordedWindow>> {
+        Some(Arc::new(RecordedWindow::placed_at(
+            libgfx_rust::IntSize {
+                width: 800,
+                height: 600,
+            },
+            1.0,
+            Arc::from([libgfx_rust::FloatPoint {
+                x: 0.0,
+                y: scroll_offset,
+            }]),
+        )))
+    }
+
+    /// A recording like [`recording`], whose metadata places the viewport at `scroll_offset`.
+    fn recording_scrolled_to(id: u64, scroll_offset: i32, chunks: &[Arc<RecordedChunk>]) -> RecordingOutput {
+        RecordingOutput {
+            async_scrolling_metadata: Some(Compositing_AsyncScrollingMetadata {
+                viewport_rect: IntRect::new(0, scroll_offset, 800, 600),
+                ..empty_async_scrolling_metadata()
+            }),
+            ..recording(id, chunks)
+        }
+    }
+
+    /// A tree of the epoch with a scroll node for the viewport.
+    fn tree_that_scrolls_the_viewport() -> Arc<VisualContextTree> {
+        let mut tree = VisualContextTree::create_identity();
+        let viewport = tree.append_spatial(
+            SpatialData::Scroll(ScrollData {
+                state_slot: NO_SCROLL_STATE_SLOT,
+                owner_paintable: NodeSlotId::INVALID,
+            }),
+            VISUAL_VIEWPORT_NODE_INDEX,
+        );
+        tree.set_compositor_scroll_table(CompositorScrollTable {
+            nodes: vec![CompositorScrollNodeRecord {
+                scroll_node_index: viewport,
+                parent_scroll_node_index: VISUAL_VIEWPORT_NODE_INDEX,
+                scrollport_rect: IntRect::new(0, 0, 800, 600),
+                max_scroll_offset: FloatPoint { x: 0.0, y: 5000.0 },
+                scroll_node_kind: CompositorScrollNodeKind::Viewport,
+                is_viewport: true,
+                can_be_wheel_scrolled_vertically: true,
+                ..Default::default()
+            }]
+            .into(),
+            ..Default::default()
+        });
+        tree.structural_epoch = EPOCH;
+        Arc::new(tree)
+    }
+
+    #[test]
+    fn a_recording_of_the_same_chunks_repeats_the_display_list_whatever_its_id() {
+        let held = recording(1, &[chunk_holding(b"canvas"), chunk_holding(b"posts")]);
+        // Chunks that another recording made of the same records have the same names.
+        let again = recording(2, &[chunk_holding(b"canvas"), chunk_holding(b"posts")]);
+        assert!(again.repeats_display_list_of(&held, false));
+        // The rows' hit-test items say nothing of what the list draws.
+        let with_other_hit_test_items = RecordingOutput {
+            hit_test_items_stamp: 9,
+            ..recording(3, &[chunk_holding(b"canvas"), chunk_holding(b"posts")])
+        };
+        assert!(with_other_hit_test_items.repeats_display_list_of(&held, false));
+    }
+
+    #[test]
+    fn a_recording_that_holds_anything_else_does_not_repeat_the_display_list() {
+        let chunks = || [chunk_holding(b"canvas"), chunk_holding(b"posts")];
+        let held = RecordingOutput {
+            window: window_at(100.0),
+            ..recording(1, &chunks())
+        };
+        let like_held = || RecordingOutput {
+            window: window_at(100.0),
+            ..recording(2, &chunks())
+        };
+        assert!(like_held().repeats_display_list_of(&held, false));
+
+        let others = [
+            RecordingOutput {
+                chunks: [chunk_holding(b"posts"), chunk_holding(b"canvas")].to_vec().into(),
+                ..like_held()
+            },
+            RecordingOutput {
+                chunks: [chunk_holding(b"canvas")].to_vec().into(),
+                ..like_held()
+            },
+            RecordingOutput {
+                chunks: [chunk_holding(b"canvas"), chunk_holding(b"other posts")]
+                    .to_vec()
+                    .into(),
+                ..like_held()
+            },
+            RecordingOutput {
+                window: window_at(900.0),
+                ..like_held()
+            },
+            RecordingOutput {
+                window: None,
+                ..like_held()
+            },
+            RecordingOutput {
+                recorded_structural_epoch: held.recorded_structural_epoch + 1,
+                ..like_held()
+            },
+            RecordingOutput {
+                surface_clear_color: Some(Color(0xff00_00ff)),
+                ..like_held()
+            },
+            RecordingOutput {
+                root_group_color: Color(0xff00_00ff),
+                ..like_held()
+            },
+            RecordingOutput {
+                async_scrolling_metadata: Some(Compositing_AsyncScrollingMetadata {
+                    viewport_rect: IntRect::new(0, 1, 800, 600),
+                    ..empty_async_scrolling_metadata()
+                }),
+                ..like_held()
+            },
+            RecordingOutput {
+                async_scrolling_metadata: None,
+                ..like_held()
+            },
+            RecordingOutput {
+                has_blocking_wheel_event_listeners: true,
+                ..like_held()
+            },
+            RecordingOutput {
+                wheel_event_listener_state_generation: 5,
+                ..like_held()
+            },
+        ];
+        for (index, other) in others.iter().enumerate() {
+            assert!(!other.repeats_display_list_of(&held, false), "recording {index}");
+            assert!(
+                !held.repeats_display_list_of(other, false),
+                "recording {index}, the other way"
+            );
+        }
+    }
+
+    #[test]
+    fn chunks_that_can_still_change_are_the_same_only_where_they_are_one_chunk() {
+        let unnamed = || RecordedChunk::new(Chunk::default(), true);
+        let shared = unnamed();
+        let held = recording(1, &[shared.clone()]);
+        assert!(recording(2, &[shared]).repeats_display_list_of(&held, false));
+        assert!(!recording(3, &[unnamed()]).repeats_display_list_of(&held, false));
+    }
+
+    fn seal_of_a_committed_frame(sends_visual_context_tree: bool) -> Seal {
+        Seal {
+            paint_config: FfiPaintConfig::default(),
+            visual_context_tree_structural_epoch: None,
+            sends_visual_context_tree,
+            presented_other_scroll_offsets: false,
+            scroll_requests: Vec::new(),
+            keyboard_scroll_state: None,
+            paint_command_cache_source: None,
+            publishes_recording: true,
+            context_id: CompositorContextId(1),
+            present_viewport_rect: None,
+            presented_by: FfiPresentedBy::Commit,
+            published: None,
+            visual_context_tree_mismatches_for_testing: false,
+            generation: 1,
+        }
+    }
+
+    /// What a frame hands the compositor: a display list, a tree alone, or a scroll state alone.
+    fn parts_of(frame: &CompositorFrame) -> (bool, bool, bool) {
+        (
+            frame.display_list_update.is_some(),
+            frame.visual_context_tree_update.is_some(),
+            frame.scroll_state_update.is_some(),
+        )
+    }
+
+    const DISPLAY_LIST: (bool, bool, bool) = (true, false, false);
+    const TREE_ALONE: (bool, bool, bool) = (false, true, false);
+    const SCROLL_STATE_ALONE: (bool, bool, bool) = (false, false, true);
+
+    #[test]
+    fn a_display_list_that_repeats_the_compositors_under_another_id_goes_as_its_tree_alone() {
+        let tree = tree_of_the_epoch();
+        let scroll_state = ScrollStateSnapshot::default();
+        let chunks = || [chunk_holding(b"canvas"), chunk_holding(b"posts")];
+        let seal = seal_of_a_committed_frame(false);
+        let mut state = PresenterState::default();
+        let present = |state: &mut PresenterState, recording: RecordingOutput| {
+            let published = Arc::new(recording);
+            let frame =
+                state.build_frame_sending_repeated_display_lists(false, &seal, Some(&published), &tree, &scroll_state);
+            parts_of(&frame)
+        };
+
+        assert_eq!(present(&mut state, recording(1, &chunks())), DISPLAY_LIST);
+        // The page wrote something that moved the rows' hit-test items on, and recorded the same list under a new id.
+        assert_eq!(present(&mut state, recording(2, &chunks())), TREE_ALONE);
+        assert_eq!(
+            state.compositor_display_list.as_ref().unwrap().output.display_list_id,
+            2
+        );
+        // The same id again is the list the presenter went on with, which takes nothing but the scroll state.
+        assert_eq!(present(&mut state, recording(2, &chunks())), SCROLL_STATE_ALONE);
+        // The id of the list the compositor was sent, as a recording made from an older one comes with.
+        assert_eq!(present(&mut state, recording(1, &chunks())), TREE_ALONE);
+        // A list that draws anything else goes over whole.
+        let changed = [chunk_holding(b"canvas"), chunk_holding(b"other posts")];
+        assert_eq!(present(&mut state, recording(3, &changed)), DISPLAY_LIST);
+        assert_eq!(present(&mut state, recording(4, &changed)), TREE_ALONE);
+    }
+
+    #[test]
+    fn a_repeated_display_list_goes_over_whole_where_the_setting_says_so_or_the_tree_is_of_another_structure() {
+        let tree = tree_of_the_epoch();
+        let scroll_state = ScrollStateSnapshot::default();
+        let chunks = || [chunk_holding(b"canvas"), chunk_holding(b"posts")];
+        let seal = seal_of_a_committed_frame(false);
+
+        let mut state = PresenterState::default();
+        for id in 1..=3 {
+            let published = Arc::new(recording(id, &chunks()));
+            let frame =
+                state.build_frame_sending_repeated_display_lists(true, &seal, Some(&published), &tree, &scroll_state);
+            assert_eq!(parts_of(&frame), DISPLAY_LIST, "recording {id}");
+        }
+
+        let mut state = PresenterState::default();
+        let first = Arc::new(recording(1, &chunks()));
+        let frame = state.build_frame_sending_repeated_display_lists(false, &seal, Some(&first), &tree, &scroll_state);
+        assert_eq!(parts_of(&frame), DISPLAY_LIST);
+        let mut restructured = VisualContextTree::create_identity();
+        restructured.structural_epoch = EPOCH + 1;
+        let restructured = Arc::new(restructured);
+        let second = Arc::new(recording(2, &chunks()));
+        let frame =
+            state.build_frame_sending_repeated_display_lists(false, &seal, Some(&second), &restructured, &scroll_state);
+        assert_eq!(parts_of(&frame), DISPLAY_LIST);
+    }
+
+    #[test]
+    fn a_recording_scrolled_elsewhere_repeats_the_display_list_only_where_the_compositor_keeps_the_offset() {
+        let chunks = || [chunk_holding(b"canvas"), chunk_holding(b"posts")];
+        let held = recording_scrolled_to(1, 100, &chunks());
+        let scrolled_on = recording_scrolled_to(2, 137, &chunks());
+        assert!(scrolled_on.repeats_display_list_of(&held, true));
+        assert!(held.repeats_display_list_of(&scrolled_on, true));
+        assert!(!scrolled_on.repeats_display_list_of(&held, false));
+
+        // The size of the viewport, and the rest of the metadata, are the compositor's to take from a display list.
+        let resized = RecordingOutput {
+            async_scrolling_metadata: Some(Compositing_AsyncScrollingMetadata {
+                viewport_rect: IntRect::new(0, 137, 800, 500),
+                ..empty_async_scrolling_metadata()
+            }),
+            ..recording(3, &chunks())
+        };
+        assert!(!resized.repeats_display_list_of(&held, true));
+        let of_another_scale = RecordingOutput {
+            async_scrolling_metadata: Some(Compositing_AsyncScrollingMetadata {
+                viewport_rect: IntRect::new(0, 137, 800, 600),
+                device_pixels_per_css_pixel: 2.0,
+                ..empty_async_scrolling_metadata()
+            }),
+            ..recording(4, &chunks())
+        };
+        assert!(!of_another_scale.repeats_display_list_of(&held, true));
+        let without_metadata = RecordingOutput {
+            async_scrolling_metadata: None,
+            ..recording(5, &chunks())
+        };
+        assert!(!without_metadata.repeats_display_list_of(&held, true));
+        assert!(!held.repeats_display_list_of(&without_metadata, true));
+    }
+
+    #[test]
+    fn a_repeated_display_list_scrolled_elsewhere_goes_as_its_tree_alone_once_the_compositor_scrolls_the_viewport() {
+        let scroll_state = ScrollStateSnapshot::default();
+        let chunks = || [chunk_holding(b"canvas"), chunk_holding(b"posts")];
+        let seal = seal_of_a_committed_frame(false);
+        let present = |state: &mut PresenterState, tree: &Arc<VisualContextTree>, recording: RecordingOutput| {
+            let published = Arc::new(recording);
+            let frame =
+                state.build_frame_sending_repeated_display_lists(false, &seal, Some(&published), tree, &scroll_state);
+            parts_of(&frame)
+        };
+        let scrolling = tree_that_scrolls_the_viewport();
+        let still = tree_of_the_epoch();
+
+        // The compositor took a scroll node for the viewport with the first list, and keeps its offset from then on.
+        let mut state = PresenterState::default();
+        assert_eq!(
+            present(&mut state, &scrolling, recording_scrolled_to(1, 0, &chunks())),
+            DISPLAY_LIST
+        );
+        assert_eq!(
+            present(&mut state, &scrolling, recording_scrolled_to(2, 40, &chunks())),
+            TREE_ALONE
+        );
+        assert_eq!(
+            present(&mut state, &scrolling, recording_scrolled_to(3, 80, &chunks())),
+            TREE_ALONE
+        );
+        // A tree without the node leaves the viewport where the display list says, so the list goes over.
+        assert_eq!(
+            present(&mut state, &still, recording_scrolled_to(4, 120, &chunks())),
+            DISPLAY_LIST
+        );
+        // So does the tree that brings the node back, which the compositor has no offset for yet.
+        assert_eq!(
+            present(&mut state, &scrolling, recording_scrolled_to(5, 160, &chunks())),
+            DISPLAY_LIST
+        );
+        assert_eq!(
+            present(&mut state, &scrolling, recording_scrolled_to(6, 200, &chunks())),
+            TREE_ALONE
+        );
+
+        // A compositor that never took a scroll node for the viewport takes each such list.
+        let mut state = PresenterState::default();
+        assert_eq!(
+            present(&mut state, &still, recording_scrolled_to(1, 0, &chunks())),
+            DISPLAY_LIST
+        );
+        assert_eq!(
+            present(&mut state, &still, recording_scrolled_to(2, 40, &chunks())),
+            DISPLAY_LIST
+        );
+        // Lists that place the viewport alike repeat each other there too.
+        assert_eq!(
+            present(&mut state, &still, recording_scrolled_to(3, 40, &chunks())),
+            TREE_ALONE
+        );
+    }
+
+    #[test]
+    fn only_the_setting_sends_repeated_display_lists() {
+        assert!(sends_repeated_display_lists_for(Some("send")));
+        assert!(!sends_repeated_display_lists_for(None));
+        assert!(!sends_repeated_display_lists_for(Some("")));
+        assert!(!sends_repeated_display_lists_for(Some("1")));
     }
 }

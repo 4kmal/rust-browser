@@ -134,6 +134,11 @@ copy of a WebGL canvas that a 2D canvas makes. Windows passed all 49 groups in r
 test that times out under the runner's load. Linux failed `RustWorkspace` in both and `TestLibWebView` in run 35; both
 are in the table below.
 
+Run 36 (6 December 2026) tested the 42 commits taken from upstream and the fix of this fork's test. Every group
+passed on both systems, 49 on Windows and 105 on Linux, the JIT's tests on Linux among them. The commits change files
+that most of the browser includes, so little came from the compiler cache: the run took 94 minutes, 88 of them for
+Windows to build and test.
+
 What failed, and what came of it:
 
 | Failure | Cause | Now |

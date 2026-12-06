@@ -413,6 +413,27 @@ another. Stalls at even distances have one cause that repeats:
 python Fork\bench\stalls.py stalls
 ```
 
+## Where a frame of a three.js game goes
+
+A three.js game (r128, a canvas of 1064 by 860, about 3,700 WebGL calls and 700 draws a frame, 54 small float
+textures uploaded each frame for its skeletons) ran at 40 to 60 frames a second in release `20261206-192911-62cdfe9`.
+To see where a frame went, its page was given wrappers around `requestAnimationFrame`, the WebGL functions and the 2D
+canvas functions, the same in Chromium, both from a fresh profile and in the same scene (7 December 2026):
+
+| For each frame | This browser | Chromium |
+|---|---:|---:|
+| The page's script | 17.3 ms | 7.7 ms |
+| of it before the first draw: the game's own work | 10.3 ms | 4.8 ms |
+| of it from the first draw to the last: three.js | 6.9 ms | 2.8 ms |
+| In 2D canvas calls (104 a frame) | 0.24 ms | 0.11 ms |
+
+A WebGL call took about 1 µs here with the 0.6 µs that timing it costs, so all of a frame's calls take under 2 ms.
+The compositor painted a frame in 1.1 ms and the GPU finished it 1.5 ms later (`LADYBIRD_FRAME_LOG=1`). Once the game
+ran, compiled JavaScript left for the interpreter at most four times a second (`LIBJS_JIT=log-exits`), and with
+`LIBJS_JIT=off` a frame took over 35 ms. So the game's JavaScript runs about 2.2 times slower than in Chromium, evenly
+over the game's work and three.js, and neither WebGL nor the compositor holds such a page back. The numbers of
+Chromium are from a window that was not in front.
+
 ## Four frame rates
 
 A WebGL frame passes four places, and each has a rate of its own:

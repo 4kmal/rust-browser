@@ -192,6 +192,7 @@ async fn wait_for_disconnect(disconnected: &watch::Receiver<bool>) {
 /// Run the dispatch loop on the given transport. Returns when the peer
 /// disconnects or an unrecoverable error occurs.
 pub async fn run(transport: Transport, network_access: NetworkAccess) -> Result<()> {
+    crate::mdns::apply_reach_from_environment();
     let transport: SharedWriter = Arc::new(transport);
     let reader = transport.clone();
     let state = Arc::new(State::new(transport, network_access));

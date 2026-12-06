@@ -9,6 +9,7 @@
 pub mod ipc;
 #[cfg(feature = "test-tools")]
 pub mod media;
+pub mod mdns;
 pub mod peer;
 pub mod service;
 pub mod signal;

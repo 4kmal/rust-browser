@@ -43,8 +43,14 @@ members = [
 ]
 exclude = [
     "Libraries/LibJS/Flap",
+    "Libraries/LibWebRTC/Patched/webrtc-mdns",
 ]
 resolver = "2"
+
+# webrtc-mdns with a way to keep its questions and answers to this computer, which is how the WebRTC helper asks no
+# leave of the Windows firewall. Libraries/LibWebRTC/Patched/webrtc-mdns/README.md has the whole of it.
+[patch.crates-io]
+webrtc-mdns = { path = "Libraries/LibWebRTC/Patched/webrtc-mdns" }
 
 [profile.release]
 panic = "abort"

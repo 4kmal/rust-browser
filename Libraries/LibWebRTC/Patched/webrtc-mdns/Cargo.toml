@@ -1,0 +1,34 @@
+# The webrtc-mdns crate of the webrtc-rs project, version 0.17.3, with one addition of the browser's. README.md here
+# says what was added and why. The root Cargo.toml puts this in place of the crate from crates.io.
+[package]
+name = "webrtc-mdns"
+version = "0.17.3"
+authors = ["Rain Liu <yliu@webrtc.rs>"]
+edition = "2021"
+description = "A pure Rust implementation of mDNS"
+license = "MIT/Apache-2.0"
+repository = "https://github.com/webrtc-rs/webrtc/tree/master/mdns"
+publish = false
+
+[features]
+default = ["reuse_port"]
+reuse_port = []
+
+[dependencies]
+util = { package = "webrtc-util", version = "0.17.1", default-features = false, features = ["ifaces"] }
+
+tokio = { version = "1.32.0", features = [
+    "fs",
+    "io-util",
+    "io-std",
+    "macros",
+    "net",
+    "parking_lot",
+    "rt",
+    "rt-multi-thread",
+    "sync",
+    "time",
+] }
+socket2 = { version = "0.5", features = ["all"] }
+log = "0.4"
+thiserror = "1"

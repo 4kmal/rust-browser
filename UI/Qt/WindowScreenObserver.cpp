@@ -32,8 +32,17 @@ static Optional<u64> display_id_for_screen(QScreen* screen)
     if (!screen)
         return {};
 
-    // Qt does not expose a portable physical display identifier. Away from macOS the compositor only needs a
-    // stable per-process grouping key for Qt-backed windows.
+#    if defined(AK_OS_WINDOWS)
+    // The compositor waits for the vertical blanks of the monitor that shows the window, which it finds by the handle
+    // of the monitor. The handle is the same in every process of the session.
+    if (auto* windows_screen = screen->nativeInterface<QNativeInterface::QWindowsScreen>()) {
+        if (auto monitor = windows_screen->handle())
+            return static_cast<u64>(reinterpret_cast<uintptr_t>(monitor));
+    }
+#    endif
+
+    // Qt does not expose a portable physical display identifier. Away from macOS and Windows the compositor only
+    // needs a stable per-process grouping key for Qt-backed windows.
     static u64 next_display_id = 1;
     static HashMap<QScreen*, u64> display_ids;
     return display_ids.ensure(screen, [] {
@@ -151,7 +160,8 @@ void WindowScreenObserver::connect_screen_signals(QScreen* screen)
         });
     }
     QObject::connect(screen, &QScreen::refreshRateChanged, this, [this](qreal refresh_rate) {
-        update_display_metadata(m_display_id, refresh_rate, m_screen_shows_high_dynamic_range);
+        // NB: Windows may give a monitor another handle where its mode changes.
+        update_display_metadata(display_id_for_window(m_window, m_current_screen), refresh_rate, m_screen_shows_high_dynamic_range);
     });
 }
 

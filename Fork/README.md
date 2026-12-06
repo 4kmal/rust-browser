@@ -80,6 +80,26 @@ processor. Run 16:
 | Test groups (`ctest`) | 49 of 49 passed (`test-js-jit` left out, below) | 105 of 105 passed |
 | Page tests | all passed (run 6: 20,868 passed, 142 skipped, 1 timed out) | all passed |
 
+Runs 17 to 28 (5 and 6 December 2026) tested the work on WebGL canvases without alpha, Web Audio and video frames.
+Seven of them finished and one failed to build; runs 19, 21, 22 and 27 were replaced by the next push while they
+waited for the run before them. The workflow goes on past a test that fails, so that the other tests still run, and
+the run is then green all the same: what passed is read from the logs of the two build-and-test jobs
+(`gh run view --job <id> --log`), where `ctest` and the page tests each print a total.
+
+| Run | Commit | Windows, test groups | Linux, test groups |
+|---|---|---|---|
+| 17 | `e2a965c` | 49 of 49 | 105 of 105 |
+| 18 | `1344e2a` | 49 of 49 | 105 of 105 |
+| 20 | `31fc522` | 49 of 49 | 105 of 105 |
+| 23 | `1341de8` | 49 of 49 | did not build (below) |
+| 24 | `f7b8fd7` | 49 of 49 | 104 of 105: one page test of 21,016 timed out (below) |
+| 25 | `5fb2d37` | 49 of 49 | 105 of 105 |
+| 26 | `cdaeaa5` | 49 of 49 | 105 of 105 |
+| 28 | `ab801ac` | 49 of 49 | 105 of 105 |
+
+Run 28 took 73 minutes from the push's turn to the last job: 43 minutes for Windows to build and test, 70 for Linux,
+whose tests alone took 37 minutes there against 23 to 30 in the runs before.
+
 What failed, and what came of it:
 
 | Failure | Cause | Now |
@@ -87,7 +107,8 @@ What failed, and what came of it:
 | Linux, `TestRequestServer` (passed the run before) | `FileSystem::remove` followed a link to a directory when it removed a tree recursively, emptying the link's target and then failing to remove the link as a directory. `TestResourceMapSandbox` cleans up a folder that holds such a link, and whether that failed depended on the order the file system listed it in. | Fixed in `Libraries/LibFileSystem/FileSystem.cpp`, with a test in `Tests/LibCore/TestLibCoreDirectory.cpp` |
 | Windows, `test-js-jit` | With the JIT on, two of Ladybird's tests near the call stack's limit (`Runtime/long-environment-chain-lookups.js`, `Runtime/reference-text-near-stack-limit.js`) overflow the stack, on this PC as on the runner. The fork changes nothing in LibJS. | Left out on Windows in `fork-ci.yml`; check again after a rebase |
 | Windows, `Text/input/HTML/render-blocking-resource-cancellation.html` timed out | The runner's load: it passes three times in three on this PC | Watched; not left out |
-| Linux, one media page test in runs 13 and 15: `Text/input/HTML/createImageBitmap-video.html` failed (a pixel's colour) in 13, `Text/input/HTML/media-source-waiting-at-end-of-appended-audio.html` timed out in 15 | Each passed in the other runs; most likely the runner's load | Watched; not left out |
+| Linux, one media page test in runs 13, 15 and 24: `Text/input/HTML/createImageBitmap-video.html` failed (a pixel's colour) in 13, `Text/input/HTML/media-source-waiting-at-end-of-appended-audio.html` timed out in 15 and again in 24 | Each passed in the other runs, the second in seven of the eight Linux runs since 15; most likely the runner's load | Watched; not left out |
+| Linux build, run 23: `Libraries/LibAudio/PumpThreadPriority.h`, "private field 'm_task' is not used" | Only Windows has something to give back when the audio pump ends, so nothing read the two fields that keep it elsewhere, and Clang refuses such a field when warnings are errors. The build on this PC is the Windows one | Fixed (commit `f7b8fd7`): the fields are marked as possibly unused. Run 24 built |
 | Oxide's launcher, `holds_a_second_launch_until_the_browser_is_up` (run 15) | The test reads the stand-in browser's `runs.jsonl` while it is written, and `writeln!` wrote each line in pieces, so the test read half a line | Fixed in `stable/crates/oxide` (commit `b72e87e`): one write per line, and the tests skip an unfinished last line |
 
 **The Windows compiler cache.** Every Windows build compiled everything (65 and 67 minutes in runs 6 and 9), while Linux

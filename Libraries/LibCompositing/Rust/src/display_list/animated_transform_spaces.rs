@@ -283,6 +283,35 @@ pub(crate) fn easing_stays_within_unit_interval(easing: &Easing) -> bool {
     }
 }
 
+/// Why where a transform animation takes content cannot be bounded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WhySweepHasNoBounds {
+    NoTransformAnimation,
+    SeveralTransformAnimations,
+    AnEasingGoesPastItsKeyframes,
+    AnOperationWhoseSweepIsNotFollowed(FfiVisualAnimationTransformOperationKind),
+    KeyframesDifferInTheirOperations,
+    ItIsNotFinite,
+}
+
+impl std::fmt::Display for WhySweepHasNoBounds {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            WhySweepHasNoBounds::NoTransformAnimation => "no animation of its transform is known",
+            WhySweepHasNoBounds::SeveralTransformAnimations => "several animations change its transform",
+            WhySweepHasNoBounds::AnEasingGoesPastItsKeyframes => "an easing takes it past its keyframes",
+            WhySweepHasNoBounds::AnOperationWhoseSweepIsNotFollowed(kind) => {
+                return write!(
+                    formatter,
+                    "its keyframes hold a {kind:?} operation, whose sweep is not followed"
+                );
+            }
+            WhySweepHasNoBounds::KeyframesDifferInTheirOperations => "its keyframes differ in their operations",
+            WhySweepHasNoBounds::ItIsNotFinite => "where its keyframes take it is not finite",
+        })
+    }
+}
+
 #[derive(Clone, Copy)]
 struct ValueRange {
     lowest: f32,
@@ -343,7 +372,7 @@ fn x_and_y_of_operation(operation: &VisualAnimationTransformOperation) -> Option
     })
 }
 
-fn swept_operations_of(animation: &VisualAnimation) -> Option<Vec<SweptOperation>> {
+fn swept_operations_of(animation: &VisualAnimation) -> Result<Vec<SweptOperation>, WhySweepHasNoBounds> {
     use FfiVisualAnimationTransformOperationKind as Kind;
     if !easing_stays_within_unit_interval(&animation.easing)
         || !animation
@@ -351,18 +380,19 @@ fn swept_operations_of(animation: &VisualAnimation) -> Option<Vec<SweptOperation
             .iter()
             .all(|keyframe| easing_stays_within_unit_interval(&keyframe.easing))
     {
-        return None;
+        return Err(WhySweepHasNoBounds::AnEasingGoesPastItsKeyframes);
     }
     let mut swept_operations: Option<Vec<SweptOperation>> = None;
     for keyframe in &animation.keyframes {
         let VisualAnimationValue::Transform(operations) = &keyframe.value else {
-            return None;
+            return Err(WhySweepHasNoBounds::NoTransformAnimation);
         };
         let operations_of_keyframe = operations
             .iter()
             .map(|operation| {
-                let (x, y) = x_and_y_of_operation(operation)?;
-                Some(match operation.kind {
+                let (x, y) = x_and_y_of_operation(operation)
+                    .ok_or(WhySweepHasNoBounds::AnOperationWhoseSweepIsNotFollowed(operation.kind))?;
+                Ok(match operation.kind {
                     Kind::Translate | Kind::TranslateX | Kind::TranslateY => SweptOperation::Translate {
                         x: ValueRange::of(x),
                         y: ValueRange::of(y),
@@ -374,12 +404,12 @@ fn swept_operations_of(animation: &VisualAnimation) -> Option<Vec<SweptOperation
                     _ => SweptOperation::Rotate,
                 })
             })
-            .collect::<Option<Vec<_>>>()?;
+            .collect::<Result<Vec<_>, WhySweepHasNoBounds>>()?;
         swept_operations = Some(match swept_operations {
             None => operations_of_keyframe,
             Some(swept_so_far) => {
                 if swept_so_far.len() != operations_of_keyframe.len() {
-                    return None;
+                    return Err(WhySweepHasNoBounds::KeyframesDifferInTheirOperations);
                 }
                 swept_so_far
                     .into_iter()
@@ -408,11 +438,12 @@ fn swept_operations_of(animation: &VisualAnimation) -> Option<Vec<SweptOperation
                         (SweptOperation::Rotate, SweptOperation::Rotate) => Some(SweptOperation::Rotate),
                         _ => None,
                     })
-                    .collect::<Option<Vec<_>>>()?
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or(WhySweepHasNoBounds::KeyframesDifferInTheirOperations)?
             }
         });
     }
-    swept_operations
+    swept_operations.ok_or(WhySweepHasNoBounds::NoTransformAnimation)
 }
 
 fn swept_through(operation: SweptOperation, rect: FloatRect) -> FloatRect {
@@ -471,20 +502,22 @@ fn swept_through(operation: SweptOperation, rect: FloatRect) -> FloatRect {
 
 /// Where content within `content_rect`, in the coordinates of `anchor`'s content, can show in those of the anchor's
 /// parent wherever the compositor's animation of the anchor takes it, or what the tree holds while the animation shows
-/// nothing; none where that cannot be bounded, as for a skew or an easing that overshoots.
+/// nothing; or why that cannot be bounded, as for a skew or an easing that overshoots.
 pub fn swept_bounds_in_parent(
     tree: &VisualContextTree,
     anchor: SpatialNodeIndex,
     content_rect: FloatRect,
-) -> Option<FloatRect> {
+) -> Result<FloatRect, WhySweepHasNoBounds> {
     let SpatialData::Transform(transform) = &tree.spatial_nodes[anchor.0 as usize].data else {
-        return None;
+        return Err(WhySweepHasNoBounds::NoTransformAnimation);
     };
     let mut animations_of_anchor =
         transform_animations_of(tree).filter(|animation| animation.node_indices.contains(&anchor.0));
-    let animation = animations_of_anchor.next()?;
+    let animation = animations_of_anchor
+        .next()
+        .ok_or(WhySweepHasNoBounds::NoTransformAnimation)?;
     if animations_of_anchor.next().is_some() {
-        return None;
+        return Err(WhySweepHasNoBounds::SeveralTransformAnimations);
     }
     let origin = transform.origin;
     let mut swept = content_rect.translated(-origin.x, -origin.y);
@@ -497,5 +530,8 @@ pub fn swept_bounds_in_parent(
         .extract_2d_affine()
         .map_rect(content_rect);
     let bounds = swept.united(where_tree_holds_it);
-    crate::display_list::placement::is_finite_rect(bounds).then_some(bounds)
+    if !crate::display_list::placement::is_finite_rect(bounds) {
+        return Err(WhySweepHasNoBounds::ItIsNotFinite);
+    }
+    Ok(bounds)
 }

@@ -17,6 +17,10 @@ use crate::display_list::storage::ListPosition;
 use libgfx_rust::{CornerRadii, IntRect};
 use std::collections::HashMap;
 
+/// How the line begins that the dump, and a note line of a plan, tells of a node the compositor animates whose content
+/// was not given layers of its own.
+pub const BEGINNING_OF_LINE_OF_ANIMATION_WITHOUT_LAYER: &str = "no layer for animated ";
+
 impl PlannedLayers {
     // Each effect the stack composites, with why it is composited and what it reads of what is composited below it, as
     // where it is placed tells.
@@ -114,8 +118,9 @@ impl PlannedLayers {
     }
 
     /// The lines the overlay of layers shows of the stack past its layers, which WebContent sends with the plan: those
-    /// of the effects the compositor composites, of the live content without layers, and of the effects that read only
-    /// their own layer, with nodes named by their indices, as many and as long as a plan holds.
+    /// of the effects the compositor composites, of the live content without layers, of the animations without layers,
+    /// which the log of how frames come about tells too, and of the effects that read only their own layer, with nodes
+    /// named by their indices, as many and as long as a plan holds.
     /// A stack of one layer that replays the whole list has none.
     pub fn note_lines_for_layers_overlay(&self) -> Vec<String> {
         if self.stack.replays_whole_list() {
@@ -125,6 +130,7 @@ impl PlannedLayers {
         wire::note_lines_a_plan_holds(
             self.lines_of_composited_effects(&NodeNamesFromIndices, &presentation_of_no_frame)
                 .chain(self.lines_of_media_without_layers())
+                .chain(self.lines_of_animations_without_layers(&NodeNamesFromIndices))
                 .chain(self.lines_of_effects_reading_only_own_layer(&NodeNamesFromIndices)),
         )
     }
@@ -142,7 +148,7 @@ impl PlannedLayers {
                     AnimatedNode::Transform(spatial) => node_namer.name_of_spatial_node(*spatial),
                     AnimatedNode::Effect(effect) => node_namer.name_of_effect_node(*effect),
                 };
-                format!("no layer for animated {node_name}: {why_no_layer}")
+                format!("{BEGINNING_OF_LINE_OF_ANIMATION_WITHOUT_LAYER}{node_name}: {why_no_layer}")
             })
     }
 

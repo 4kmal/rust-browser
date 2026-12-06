@@ -441,6 +441,11 @@ impl CompositorCore {
         let environment = self.environment(context_id, now, &nested_contexts);
         let mut presenting = presenting.borrow_mut();
         let painting_began = self.frame_pace_log.as_ref().map(|_| std::time::Instant::now());
+        let note_lines_of_layer_plan = self
+            .frame_pace_log
+            .as_ref()
+            .and_then(|_| frame_inputs.as_ref()?.layer_plan.as_ref())
+            .map(|layer_plan| layer_plan.note_lines.clone());
         let prepared_frame = presenting.prepare_frame(&environment, pending_frame, display_list.as_ref(), frame_inputs);
         if let Some(presentation_id) = bound_presentation
             && let Some(layers) = presenting.take_description_of_layers_to_publish(now)
@@ -480,6 +485,14 @@ impl CompositorCore {
                 took_plan_of_layers_into_use: work_counts.took_plan_into_use,
             };
             log.borrow_mut().frame_was_painted(context_id.0, token, painting, now);
+            if work_counts.took_plan_into_use
+                && let Some(note_lines) = &note_lines_of_layer_plan
+                && let Some(lines) = log
+                    .borrow_mut()
+                    .plan_of_layers_was_taken_into_use(context_id.0, note_lines)
+            {
+                let _ = writeln!(std::io::stderr(), "{lines}");
+            }
         }
         let shows_in_remote_layer = presenting.store_publication() == StorePublication::ShownInRemoteLayer;
         // A window server that reads what it shows in no order with the GPU work is handed a frame once that work is

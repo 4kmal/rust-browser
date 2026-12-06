@@ -26,7 +26,9 @@ use super::{
     NodeOfPlan, PlacementNodeIndex, StackOnWire, WhyCompositorCannotCompositeEffect, WhyListIsOneLayer, media_name,
     rect_at_raster_scale,
 };
-use crate::display_list::animated_transform_spaces::{effect_reads_below_it, spatial_nodes_under_transform_animations};
+use crate::display_list::animated_transform_spaces::{
+    WhySweepHasNoBounds, effect_reads_below_it, spatial_nodes_under_transform_animations,
+};
 use crate::display_list::builder::{
     bounding_rect_computed_from_payload, for_each_command, has_inline_clip_in_its_own_space, record_can_paint_within,
 };
@@ -56,6 +58,8 @@ use std::sync::Arc;
 mod lines_of_plan;
 mod placement_tables;
 mod raster_spaces_for_placing;
+
+pub use lines_of_plan::BEGINNING_OF_LINE_OF_ANIMATION_WITHOUT_LAYER;
 
 use placement_tables::{
     PlacementTables, RunsReachingOutsideTheirContext, SpacesOfRuns, lowest_common_ancestor_space,
@@ -98,6 +102,28 @@ pub enum AnimatedNode {
     Effect(EffectNodeIndex),
 }
 
+/// What nothing bounds, of a node whose transform the compositor animates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WhatNothingBounds {
+    /// Content of the node that moves by itself inside it, as an animation of a node inside it moves it or a filter the
+    /// compositor animates spreads it, with no clip of the node around it.
+    ContentMovingInsideIt,
+    /// The node it is in, which moves by itself within its space.
+    WhatItIsIn,
+    /// Where its own animation takes it.
+    WhereItsAnimationTakesIt(WhySweepHasNoBounds),
+}
+
+impl std::fmt::Display for WhatNothingBounds {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WhatNothingBounds::ContentMovingInsideIt => formatter.write_str("content inside it moves by itself"),
+            WhatNothingBounds::WhatItIsIn => formatter.write_str("what it is in moves by itself"),
+            WhatNothingBounds::WhereItsAnimationTakesIt(why) => write!(formatter, "{why}"),
+        }
+    }
+}
+
 /// Why what the compositor animates stays in the tiles of the layers around it, which it keys anew as it changes,
 /// rather than getting layers of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,7 +134,7 @@ pub enum WhyAnimationHasNoLayer {
     ItHoldsRecordsThatBlendWithWhatIsBelowThem,
     ALaterEffectReadsItAsBackdrop,
     SortedByDepthInA3DSortingContext,
-    NothingBoundsWhereItMoves,
+    NothingBoundsWhereItMoves(WhatNothingBounds),
     ItCanShowOverAnEarlierCanvasOrVideo,
     MoreAnimationsThanLayersFor,
 }
@@ -128,7 +154,9 @@ impl std::fmt::Display for WhyAnimationHasNoLayer {
             }
             WhyAnimationHasNoLayer::ALaterEffectReadsItAsBackdrop => "a later effect reads it as backdrop",
             WhyAnimationHasNoLayer::SortedByDepthInA3DSortingContext => "sorted by depth in a 3D sorting context",
-            WhyAnimationHasNoLayer::NothingBoundsWhereItMoves => "nothing bounds where it moves",
+            WhyAnimationHasNoLayer::NothingBoundsWhereItMoves(what) => {
+                return write!(formatter, "nothing bounds where it moves: {what}");
+            }
             WhyAnimationHasNoLayer::ItCanShowOverAnEarlierCanvasOrVideo => {
                 "it can show over an earlier canvas or video"
             }
@@ -1165,7 +1193,11 @@ impl<'a> ListBeingPlaced<'a> {
         });
         let content_rect_in_anchor_space = match content_reach_in_space {
             Reach::Nothing => return Ok(IntRect::default()),
-            Reach::Anywhere => return Err(WhyAnimationHasNoLayer::NothingBoundsWhereItMoves),
+            Reach::Anywhere => {
+                return Err(WhyAnimationHasNoLayer::NothingBoundsWhereItMoves(
+                    WhatNothingBounds::ContentMovingInsideIt,
+                ));
+            }
             Reach::Within(rect) => libgfx_rust::FloatRect::new(
                 rect.x as f32 / raster_scale,
                 rect.y as f32 / raster_scale,
@@ -1181,29 +1213,36 @@ impl<'a> ListBeingPlaced<'a> {
             run_indices_of_space.iter().fold(Reach::Nothing, |reach, &run_index| {
                 reach.united(parent_geometry.reach_of_content(filters_and_clips, None, list.run(run_index).context))
             });
-        let swept_bounds_in_parent_space = (!tables.spatial_moves_within_space(parent_of_anchor, parent_space))
-            .then(|| {
-                crate::display_list::animated_transform_spaces::swept_bounds_in_parent(
-                    tree,
-                    raster_space.anchor,
-                    content_rect_in_anchor_space,
-                )
-            })
-            .flatten()
+        let swept_bounds_in_parent_space = if tables.spatial_moves_within_space(parent_of_anchor, parent_space) {
+            Err(WhatNothingBounds::WhatItIsIn)
+        } else {
+            crate::display_list::animated_transform_spaces::swept_bounds_in_parent(
+                tree,
+                raster_space.anchor,
+                content_rect_in_anchor_space,
+            )
             .map(|bounds| parent_geometry.raster.world.map_rect_to_root(parent_of_anchor, bounds))
-            .filter(|bounds| is_finite_rect(*bounds));
+            .and_then(|bounds| {
+                if is_finite_rect(bounds) {
+                    Ok(bounds)
+                } else {
+                    Err(WhySweepHasNoBounds::ItIsNotFinite)
+                }
+            })
+            .map_err(WhatNothingBounds::WhereItsAnimationTakesIt)
+        };
         let swept_reach = match swept_bounds_in_parent_space {
-            Some(bounds) => {
+            Ok(bounds) => {
                 let margin = crate::display_list::placement::ANTIALIASING_MARGIN_IN_DEVICE_PIXELS;
                 let swept_rect =
                     enclosing_int_rect_within_extent_limit(bounds).inflated_edges(margin, margin, margin, margin);
                 reach_within_clips_fixed_in_parent_space.limited_to(swept_rect)
             }
-            None => reach_within_clips_fixed_in_parent_space,
+            Err(what_nothing_bounds) => match reach_within_clips_fixed_in_parent_space {
+                Reach::Anywhere => return Err(WhyAnimationHasNoLayer::NothingBoundsWhereItMoves(what_nothing_bounds)),
+                reach_within_clips => reach_within_clips,
+            },
         };
-        if swept_reach == Reach::Anywhere {
-            return Err(WhyAnimationHasNoLayer::NothingBoundsWhereItMoves);
-        }
         let swept_reach = parent_geometry.part_of_extent_reached_by(swept_reach);
 
         for (space_of_media, reach_of_media) in canvases_and_videos_placed_before {
@@ -3925,14 +3964,69 @@ mod tests {
             [
                 (
                     AnimatedNode::Transform(skewed.spatial),
-                    WhyAnimationHasNoLayer::NothingBoundsWhereItMoves
+                    WhyAnimationHasNoLayer::NothingBoundsWhereItMoves(WhatNothingBounds::WhereItsAnimationTakesIt(
+                        WhySweepHasNoBounds::AnOperationWhoseSweepIsNotFollowed(Kind::SkewX)
+                    ))
                 ),
                 (
                     AnimatedNode::Transform(overshooting.spatial),
-                    WhyAnimationHasNoLayer::NothingBoundsWhereItMoves
+                    WhyAnimationHasNoLayer::NothingBoundsWhereItMoves(WhatNothingBounds::WhereItsAnimationTakesIt(
+                        WhySweepHasNoBounds::AnEasingGoesPastItsKeyframes
+                    ))
                 )
             ]
         );
+        assert_eq!(
+            planned.note_lines_for_layers_overlay(),
+            [
+                concat!(
+                    "no layer for animated s1: nothing bounds where it moves: ",
+                    "its keyframes hold a SkewX operation, whose sweep is not followed"
+                ),
+                "no layer for animated s2: nothing bounds where it moves: an easing takes it past its keyframes"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_slide_around_a_spinner_stays_in_the_tiles_around_it_as_nothing_bounds_the_spinner() {
+        let (mut tree, viewport) = tree_with_root_isolation_effect(1.0);
+        let slider = transformed_context(&mut tree, viewport, FloatRect::new(0.0, 0.0, 100.0, 50.0));
+        let spinner = transformed_context(&mut tree, slider, FloatRect::new(10.0, 10.0, 30.0, 30.0));
+        tree.set_visual_animations(vec![sliding(slider.spatial), spinning(spinner.spatial)]);
+        let list = ListOfOneChunk::default()
+            .with(fill(IntRect::new(0, 0, 100, 50), GREEN), slider)
+            .with(fill(IntRect::new(10, 10, 30, 30), GREEN), spinner);
+        let planned = list.planned(&tree, &[]);
+        // Only the outermost of the two has a space, and the spinner moves within it.
+        assert_eq!(
+            planned.placement.animations_without_layers,
+            [(
+                AnimatedNode::Transform(slider.spatial),
+                WhyAnimationHasNoLayer::NothingBoundsWhereItMoves(WhatNothingBounds::ContentMovingInsideIt)
+            )]
+        );
+        assert_eq!(
+            planned.note_lines_for_layers_overlay(),
+            ["no layer for animated s1: nothing bounds where it moves: content inside it moves by itself"]
+        );
+
+        // A clip of the slider around the spinner bounds it.
+        let (mut tree, viewport) = tree_with_root_isolation_effect(1.0);
+        let slider = transformed_context(&mut tree, viewport, FloatRect::new(0.0, 0.0, 100.0, 50.0));
+        let clipped_slider = clipped_context(
+            &mut tree,
+            slider,
+            IntRect::new(0, 0, 100, 50),
+            libgfx_rust::CornerRadii::uniform(0),
+        );
+        let spinner = transformed_context(&mut tree, clipped_slider, FloatRect::new(10.0, 10.0, 30.0, 30.0));
+        tree.set_visual_animations(vec![sliding(slider.spatial), spinning(spinner.spatial)]);
+        let planned = ListOfOneChunk::default()
+            .with(fill(IntRect::new(0, 0, 100, 50), GREEN), clipped_slider)
+            .with(fill(IntRect::new(10, 10, 30, 30), GREEN), spinner)
+            .planned(&tree, &[]);
+        assert!(planned.placement.animations_without_layers.is_empty());
     }
 
     #[test]
@@ -4442,6 +4536,21 @@ mod tests {
                 WhyAnimationHasNoLayer::ItCanShowOverAnEarlierCanvasOrVideo
             )]
         );
+    }
+
+    #[test]
+    fn the_note_lines_of_a_plan_tell_of_animations_without_layers() {
+        use crate::host::FfiVisualAnimationTransformOperationKind as Kind;
+        let (mut tree, viewport) = tree_with_root_isolation_effect(1.0);
+        let skewed = transformed_context(&mut tree, viewport, FloatRect::new(50.0, 50.0, 40.0, 40.0));
+        tree.set_visual_animations(vec![transform_animation_of(skewed.spatial, Kind::SkewX, 0.0, 0.3)]);
+        let planned = ListOfOneChunk::default()
+            .with(fill(IntRect::new(50, 50, 40, 40), GREEN), skewed)
+            .planned(&tree, &[]);
+        let note_lines = planned.note_lines_for_layers_overlay();
+        assert_eq!(note_lines.len(), 1);
+        assert!(note_lines[0].starts_with(BEGINNING_OF_LINE_OF_ANIMATION_WITHOUT_LAYER));
+        assert!(note_lines[0].starts_with("no layer for animated s1: nothing bounds where it moves"));
     }
 
     // Before the animation starts, at its first keyframe, between its keyframes, at its last keyframe and after its

@@ -11,7 +11,12 @@
 //! were painted, how many tiles were rastered for them, how many ticks were held back because the GPU had not finished
 //! the frame before, how long the painting took, how long the GPU took from there, and how many display lists came
 //! from the page meanwhile, and how many visual context trees without one.
+//!
+//! And for each plan of layers a frame takes into use: which of the nodes the compositor animates the plan gives no
+//! layers of their own, and why, where that is not what the plan before said. Content of such a node stays in the tiles
+//! of the layer around it, which are rastered anew for every frame it moves in.
 
+use libcompositing_rust::display_list::layers::planning::BEGINNING_OF_LINE_OF_ANIMATION_WITHOUT_LAYER;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -25,6 +30,8 @@ pub struct FramePaceLog {
     seconds: HashMap<u64, Second>,
     // By the token of a frame: its context, and when it went to the GPU.
     frames_with_the_gpu: HashMap<u64, (u64, Instant)>,
+    // By context: what the plan it took into use last tells of animations without layers.
+    animations_without_layers: HashMap<u64, Vec<String>>,
 }
 
 /// What painting a frame took.
@@ -151,6 +158,38 @@ impl FramePaceLog {
         self.frames_with_the_gpu.insert(token, (context_id, now));
     }
 
+    /// A frame of the context took a plan of layers into use, which holds these note lines. Gives the lines to log:
+    /// what the plan tells of animations without layers, where the plan the context took into use before did not tell
+    /// the same.
+    pub fn plan_of_layers_was_taken_into_use(&mut self, context_id: u64, note_lines: &[String]) -> Option<String> {
+        let told_by_plan: Vec<String> = note_lines
+            .iter()
+            .filter_map(|line| line.strip_prefix(BEGINNING_OF_LINE_OF_ANIMATION_WITHOUT_LAYER))
+            .map(str::to_owned)
+            .collect();
+        let told_before = self.animations_without_layers.entry(context_id).or_default();
+        if *told_before == told_by_plan {
+            return None;
+        }
+        let mut lines = if told_by_plan.is_empty() {
+            format!(
+                "Compositor: the plan of layers of context {context_id} now gives every animation layers of its own"
+            )
+        } else {
+            format!(
+                "Compositor: the plan of layers of context {context_id} gives no layers of their own to {} of the \
+                 page's animations:",
+                told_by_plan.len()
+            )
+        };
+        for animation_and_why in &told_by_plan {
+            lines.push_str("\nCompositor:     animated ");
+            lines.push_str(animation_and_why);
+        }
+        *told_before = told_by_plan;
+        Some(lines)
+    }
+
     pub fn gpu_finished_frame(&mut self, token: u64, now: Instant) {
         if let Some((context_id, since)) = self.frames_with_the_gpu.remove(&token) {
             self.second_of(context_id, now)
@@ -170,6 +209,7 @@ impl FramePaceLog {
 
     pub fn context_was_removed(&mut self, context_id: u64) {
         self.seconds.remove(&context_id);
+        self.animations_without_layers.remove(&context_id);
         self.frames_with_the_gpu
             .retain(|_, (context_of_frame, _)| *context_of_frame != context_id);
     }
@@ -254,6 +294,48 @@ mod tests {
                 .unwrap()
                 .contains("context 1 in 1.00 s: 1 ticks, 1 wanted")
         );
+    }
+
+    #[test]
+    fn a_plan_taken_into_use_tells_its_animations_without_layers_once() {
+        let lines = |lines: &[&str]| lines.iter().map(|line| (*line).to_owned()).collect::<Vec<_>>();
+        let mut log = FramePaceLog::default();
+        // A plan that gives every animation a layer says nothing, whatever else it notes.
+        let every_animation_has_a_layer = lines(&["composited e1 space=document: the compositor animates it"]);
+        assert_eq!(log.plan_of_layers_was_taken_into_use(4, &[]), None);
+        assert_eq!(
+            log.plan_of_layers_was_taken_into_use(4, &every_animation_has_a_layer),
+            None
+        );
+
+        let two_without_layers = lines(&[
+            "composited e1 space=document: the compositor animates it",
+            "no layer for vertical scroll bar: past the most media that get layers",
+            "no layer for animated s7: nothing bounds where it moves",
+            "no layer for animated e3: it can show over an earlier canvas or video",
+        ]);
+        assert_eq!(
+            log.plan_of_layers_was_taken_into_use(4, &two_without_layers).as_deref(),
+            Some(
+                "Compositor: the plan of layers of context 4 gives no layers of their own to 2 of the page's \
+                 animations:\n\
+                 Compositor:     animated s7: nothing bounds where it moves\n\
+                 Compositor:     animated e3: it can show over an earlier canvas or video"
+            )
+        );
+        // The next plan of the context says the same, as the plan of a scroll does, and that of another context does
+        // for the first time.
+        assert_eq!(log.plan_of_layers_was_taken_into_use(4, &two_without_layers), None);
+        assert!(log.plan_of_layers_was_taken_into_use(5, &two_without_layers).is_some());
+
+        assert_eq!(
+            log.plan_of_layers_was_taken_into_use(4, &every_animation_has_a_layer)
+                .as_deref(),
+            Some("Compositor: the plan of layers of context 4 now gives every animation layers of its own")
+        );
+        // A context that went and came again is told of anew.
+        log.context_was_removed(5);
+        assert!(log.plan_of_layers_was_taken_into_use(5, &two_without_layers).is_some());
     }
 
     #[test]

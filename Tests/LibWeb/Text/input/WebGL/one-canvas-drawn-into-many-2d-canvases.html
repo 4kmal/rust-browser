@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<script src="../include.js"></script>
+<script>
+    // A page may keep one WebGL canvas, draw one thing into it, copy that out into a 2D canvas with drawImage(), and
+    // go on to the next thing, many times within one frame. Each 2D canvas holds what the WebGL canvas held when it
+    // was drawn, whatever the page draws into the WebGL canvas afterwards.
+    promiseTest(async () => {
+        const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+        const lines = [];
+        const colors = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0], [255, 0, 255], [0, 255, 255], [255, 128, 0]];
+        for (const contextType of ["webgl", "webgl2"]) {
+            const shared = document.createElement("canvas");
+            shared.width = 8;
+            shared.height = 8;
+            const gl = shared.getContext(contextType);
+            const targets = colors.map((color, index) => {
+                const canvas = document.createElement("canvas");
+                canvas.width = 8;
+                canvas.height = 8;
+                document.body.append(canvas);
+                // NB: Every other one is kept in memory, where a browser has a GPU to keep the others on.
+                return canvas.getContext("2d", index % 2 ? { willReadFrequently: true } : undefined);
+            });
+
+            for (let frame = 0; frame < 3; ++frame) {
+                colors.forEach((color, index) => {
+                    // A part of the canvas, as a page that draws things of different sizes into one canvas does.
+                    gl.enable(gl.SCISSOR_TEST);
+                    gl.scissor(0, 0, 6, 6);
+                    gl.clearColor(color[0] / 255, color[1] / 255, color[2] / 255, 1);
+                    gl.clear(gl.COLOR_BUFFER_BIT);
+                    gl.disable(gl.SCISSOR_TEST);
+                    targets[index].clearRect(0, 0, 8, 8);
+                    targets[index].drawImage(shared, 0, 2, 6, 6, 0, 0, 6, 6);
+                });
+                await nextFrame();
+            }
+
+            targets.forEach((target, index) => {
+                const drawn = Array.from(target.getImageData(3, 3, 1, 1).data).join(",");
+                const outside = Array.from(target.getImageData(7, 7, 1, 1).data).join(",");
+                lines.push(`[${contextType}] canvas ${index}: ${drawn}, outside what was drawn: ${outside}`);
+            });
+            lines.push(`[${contextType}] error: ${gl.getError()}`);
+        }
+        lines.forEach((line) => println(line));
+    });
+</script>

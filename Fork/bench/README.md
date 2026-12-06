@@ -187,6 +187,22 @@ buffer without alpha, and `details.bands` has the pixels read. On the screen the
 where the buffer has alpha, the middle one is nearly white and the right one pale. `-Loads 'alpha=1'` asks for a
 drawing buffer with alpha, where the bands are meant to differ.
 
+## Checking that a copy of a WebGL canvas is the picture it held
+
+Pages that draw glass, or many small charts, keep one WebGL canvas that is not in the document: they draw one
+element into its corner, copy that out with `drawImage()` into the element's own 2D canvas, and go on to the next
+element, many times within one frame. `scenes/copycheck.html` draws eight canvases that way, each a shape of its own
+colour, and reads the middle of each back every fifth frame. It is not part of the suite:
+
+```powershell
+.\Fork\bench\run-suite.ps1 -Label copycheck -Scenes copycheck -Runs 1 -Monitor DISPLAY1 -Loads 'frames=600'
+```
+
+In the result, `details.right` is true where every canvas held its own picture each time, and `details.wrong` lists
+what was not and how often, such as "canvas 2 has the picture of canvas 7". On the screen each shape has its own
+colour. With `LADYBIRD_WEBGL_COPY_OUT=unordered` the browser copies as it did before, and one canvas has the picture
+of another in every check.
+
 ## Checking that Web Audio keeps up
 
 A game with synthesised sound runs a graph of a few dozen nodes all the time. `scenes/audiograph.html` builds one of

@@ -34,6 +34,7 @@ extern "C" {
 #include <Compositor/OpenGLContext.h>
 #include <Compositor/SkiaBackendContext.h>
 #include <Compositor/SkiaUtils.h>
+#include <Compositor/WebGLColorBufferTurns.h>
 
 #include <core/SkCanvas.h>
 #include <core/SkImage.h>
@@ -71,6 +72,11 @@ struct OpenGLContext::ColorBuffer {
     EGLImage egl_image { EGL_NO_IMAGE };
 #endif
     GLuint texture { 0 };
+#ifdef USE_DIRECTX
+    // Where Skia's queue stood after it was last given a drawing of this buffer into a 2D canvas: see
+    // keep_presented_frame_until_copied_out().
+    Optional<u64> mark_behind_copies_out {};
+#endif
 
     bool is_allocated() const { return painting_surface; }
 };
@@ -217,6 +223,9 @@ void OpenGLContext::free_color_buffer([[maybe_unused]] ColorBuffer& color_buffer
 #    endif
 #    if defined(AK_OS_MACOS) || defined(USE_DIRECTX)
     color_buffer.presentable_surface = nullptr;
+#    endif
+#    ifdef USE_DIRECTX
+    color_buffer.mark_behind_copies_out = {};
 #    endif
 #endif
 }
@@ -1068,7 +1077,8 @@ void OpenGLContext::present_drawing_buffer([[maybe_unused]] bool preserve_drawin
     auto& presented_color_buffer = m_impl->color_buffers[presented_index];
     presented_color_buffer.painting_surface->notify_content_will_change();
 
-    auto next_index = next_color_buffer_index_after(presented_index);
+    auto next = next_color_buffer(presented_index);
+    auto next_index = next.index;
     auto& next_color_buffer = m_impl->color_buffers[next_index];
     // NB: Without a second color buffer the page keeps drawing into the presented one, which a frame composited
     //     while it draws can catch half drawn.
@@ -1076,6 +1086,14 @@ void OpenGLContext::present_drawing_buffer([[maybe_unused]] bool preserve_drawin
         return;
     if (!next_color_buffer.is_allocated() && !allocate_color_buffer(next_color_buffer))
         return;
+#    ifdef USE_DIRECTX
+    // What the page draws into the buffer from here on must not get into a 2D canvas that drew the frame before. The
+    // GPU does such a drawing within a few milliseconds, unless it has stopped responding.
+    static constexpr u32 longest_wait_for_copies_out_ms = 100;
+    if (next.is_waited_for && next_color_buffer.mark_behind_copies_out.has_value())
+        m_skia_backend_context->direct3d_context().wait_for_work_before(*next_color_buffer.mark_behind_copies_out, longest_wait_for_copies_out_ms);
+    next_color_buffer.mark_behind_copies_out = {};
+#    endif
 
     if (preserve_drawing_buffer) {
         glCopySubTextureCHROMIUM(presented_color_buffer.texture, 0, color_buffer_texture_target(), next_color_buffer.texture, 0,
@@ -1087,30 +1105,23 @@ void OpenGLContext::present_drawing_buffer([[maybe_unused]] bool preserve_drawin
 }
 
 #ifdef ENABLE_WEBGL
-// The buffer after the presented one, unless the window server still reads it or a frame on its way there holds it.
-// Then the other usual buffer, and when that one is busy too, the spare.
-size_t OpenGLContext::next_color_buffer_index_after(size_t presented_index) const
+// The buffer after the presented one, unless the window server still reads it, a frame on its way there holds it, or
+// the GPU has yet to draw it into a 2D canvas. Then the other usual buffer, and when that one is busy too, the spare.
+NextColorBuffer OpenGLContext::next_color_buffer(size_t presented_index) const
 {
     auto& color_buffers = m_impl->color_buffers;
-    auto is_busy = [&](size_t index) {
+    Array<ColorBufferUse, Impl::usual_color_buffer_count + 1> uses {};
+    for (size_t index = 0; index < color_buffers.size(); ++index) {
 #    if defined(AK_OS_MACOS) || defined(USE_DIRECTX)
         auto const& presentable_surface = color_buffers[index].presentable_surface;
-        return presentable_surface && presentable_surface->is_busy();
-#    else
-        (void)index;
-        return false;
+        uses[index].is_shown = presentable_surface && presentable_surface->is_busy();
 #    endif
-    };
-    auto spare_index = Impl::usual_color_buffer_count;
-    auto buffer_count = color_buffers[spare_index].is_allocated() ? color_buffers.size() : Impl::usual_color_buffer_count;
-    for (size_t step = 1; step < buffer_count; ++step) {
-        auto index = (presented_index + step) % buffer_count;
-        if (!is_busy(index))
-            return index;
+#    ifdef USE_DIRECTX
+        auto const& mark = color_buffers[index].mark_behind_copies_out;
+        uses[index].is_being_copied_out = mark.has_value() && !m_skia_backend_context->direct3d_context().has_done_work_before(*mark);
+#    endif
     }
-    if (!color_buffers[spare_index].is_allocated())
-        return spare_index;
-    return (presented_index + 1) % buffer_count;
+    return next_color_buffer_after(presented_index, uses, color_buffers[Impl::usual_color_buffer_count].is_allocated());
 }
 
 bool OpenGLContext::allocate_color_buffer(ColorBuffer& color_buffer)
@@ -1158,6 +1169,30 @@ bool OpenGLContext::supports_copy_texture()
     return *m_impl->supports_copy_texture;
 }
 #endif
+
+// A 2D canvas that draws this canvas draws the presented buffer, and Skia hands that drawing to the GPU without
+// waiting for it. Three presents later the page draws into the same buffer again, and a page that draws one canvas
+// into many others, as a page does that draws its glass with one WebGL canvas, presents that often within a
+// millisecond. So a buffer that a 2D canvas drew is left alone until the GPU has done that drawing.
+//
+// Answers false where no mark can be set on Skia's queue. The caller then waits for the GPU itself.
+bool OpenGLContext::keep_presented_frame_until_copied_out()
+{
+    // The CPU painting surface is a copy made when presenting, which Skia copies in turn before a present writes it.
+    if (m_impl->uses_cpu_painting_surface)
+        return true;
+#ifdef USE_DIRECTX
+    if (!m_impl->presented_color_buffer_index.has_value())
+        return true;
+    auto mark = m_skia_backend_context->direct3d_context().mark_end_of_queued_work();
+    if (!mark.has_value())
+        return false;
+    m_impl->color_buffers[*m_impl->presented_color_buffer_index].mark_behind_copies_out = mark;
+    return true;
+#else
+    return false;
+#endif
+}
 
 // WebGL 2 runs on OpenGL ES 3, where this pixel store state is core. WebGL 1 runs on OpenGL ES 2, which only holds it
 // while ANGLE has the extension for it enabled.

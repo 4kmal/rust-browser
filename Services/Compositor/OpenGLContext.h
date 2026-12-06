@@ -15,6 +15,7 @@
 #include <AK/Vector.h>
 #include <Compositor/PaintingSurface.h>
 #include <Compositor/PresentableSurface.h>
+#include <Compositor/WebGLColorBufferTurns.h>
 #include <LibCompositing/WebGL/Types.h>
 #include <LibGfx/Forward.h>
 #include <LibGfx/Size.h>
@@ -67,6 +68,9 @@ public:
     RefPtr<Gfx::PaintingSurface> presented_surface();
     // Null where the window server cannot show the presented buffer as it is.
     RefPtr<PresentableSurface> presented_presentable_surface();
+    // Keeps the page from drawing into the presented buffer until the GPU has done what Skia's queue holds now. Answers
+    // false where that cannot be arranged.
+    bool keep_presented_frame_until_copied_out();
 
     u32 default_framebuffer() const;
     u32 default_renderbuffer() const;
@@ -90,7 +94,7 @@ private:
     void free_surface_resources();
     void free_color_buffer(ColorBuffer&);
     bool allocate_color_buffer(ColorBuffer&);
-    size_t next_color_buffer_index_after(size_t presented_index) const;
+    NextColorBuffer next_color_buffer(size_t presented_index) const;
     bool allocate_shared_color_buffer(ColorBuffer&, Gfx::IntSize, Gfx::PaintingSurface::Origin, bool has_alpha);
     void attach_color_buffer_to_default_framebuffer(ColorBuffer const&);
     void clear_new_drawing_buffer_without_alpha();

@@ -612,6 +612,8 @@ void Canvas2DCommandPlayer::play_command(Canvas2DDrawCanvas const& command)
     if (!image)
         return;
     draw_image(*image, command.dst_rect, command.src_rect, command.scaling_mode, command.compositing);
+    if (m_resolvers.did_draw_canvas)
+        m_resolvers.did_draw_canvas(command.source_canvas_id.value(), *m_surface);
 }
 
 void Canvas2DCommandPlayer::play_command(Canvas2DDrawVideoFrame const& command)

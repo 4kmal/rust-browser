@@ -8,6 +8,7 @@ set(TEST_SOURCES
     TestGpuDeviceLoss.cpp
     TestVideoFrameHolds.cpp
     TestVSyncScheduler.cpp
+    TestWebGLColorBufferTurns.cpp
 )
 
 # These drive Skia directly, and the compositor keeps its Skia dependency private.

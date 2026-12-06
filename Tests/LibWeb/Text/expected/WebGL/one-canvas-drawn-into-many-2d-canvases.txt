@@ -1,0 +1,16 @@
+[webgl] canvas 0: 255,0,0,255, outside what was drawn: 0,0,0,0
+[webgl] canvas 1: 0,255,0,255, outside what was drawn: 0,0,0,0
+[webgl] canvas 2: 0,0,255,255, outside what was drawn: 0,0,0,0
+[webgl] canvas 3: 255,255,0,255, outside what was drawn: 0,0,0,0
+[webgl] canvas 4: 255,0,255,255, outside what was drawn: 0,0,0,0
+[webgl] canvas 5: 0,255,255,255, outside what was drawn: 0,0,0,0
+[webgl] canvas 6: 255,128,0,255, outside what was drawn: 0,0,0,0
+[webgl] error: 0
+[webgl2] canvas 0: 255,0,0,255, outside what was drawn: 0,0,0,0
+[webgl2] canvas 1: 0,255,0,255, outside what was drawn: 0,0,0,0
+[webgl2] canvas 2: 0,0,255,255, outside what was drawn: 0,0,0,0
+[webgl2] canvas 3: 255,255,0,255, outside what was drawn: 0,0,0,0
+[webgl2] canvas 4: 255,0,255,255, outside what was drawn: 0,0,0,0
+[webgl2] canvas 5: 0,255,255,255, outside what was drawn: 0,0,0,0
+[webgl2] canvas 6: 255,128,0,255, outside what was drawn: 0,0,0,0
+[webgl2] error: 0

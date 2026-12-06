@@ -48,6 +48,8 @@ public:
         FontResolver font;
         ImageFrameResolver image_frame;
         VideoFrameImageResolver video_frame_image;
+        // Called after the canvas with the id was drawn into the surface. Skia has only noted the drawing by then.
+        Function<void(u64 source_canvas_id, Gfx::PaintingSurface& destination)> did_draw_canvas {};
     };
 
     // The pixels of the surface, and the colors of the commands, are in the color space. Fails when a surface of the

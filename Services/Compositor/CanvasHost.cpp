@@ -15,6 +15,7 @@
 #include <Compositor/VideoFrameSkia.h>
 #include <LibCompositing/CanvasSize.h>
 #include <LibCompositing/DisplayList/RegisteredImageFrames.h>
+#include <LibCore/Environment.h>
 #include <LibGfx/Bitmap.h>
 #include <LibGfx/ColorSpace.h>
 #include <LibMediaCodecs/VideoFrame.h>
@@ -94,6 +95,9 @@ OwnPtr<Canvas2DCommandPlayer> CanvasHost::create_2d_command_player(Gfx::IntSize 
             .font = move(font_resolver),
             .image_frame = move(image_frame_resolver),
             .video_frame_image = move(video_frame_image_resolver),
+            .did_draw_canvas = [this](u64 source_canvas_id, Gfx::PaintingSurface& destination) {
+                did_draw_canvas_into_2d_canvas(Compositing::CanvasId { source_canvas_id }, destination);
+            },
         });
     // NB: Memory for a canvas of a size that passed the check above can still run out.
     if (player_or_error.is_error()) {
@@ -117,6 +121,34 @@ static ErrorOr<NonnullRefPtr<PresentableSurface>> present_into_surface_of_pool(P
     auto surface = TRY(pool.surface_for_next_content(source.size(), skia_backend_context));
     surface->painting_surface().copy_from_surface(source);
     return surface;
+}
+
+// A 2D canvas drew a WebGL canvas, which is to say the buffer that the WebGL canvas presented last. Skia has noted the
+// drawing, and hands it to the GPU when the 2D canvas is next flushed. The WebGL canvas takes its buffers in turn, so a
+// page that has presented a few more times by then has drawn something else into that buffer, and that is what the 2D
+// canvas got: a page that draws many 2D canvases from one WebGL canvas, one after the other, showed some of them with
+// the picture of another.
+//
+// So the drawing goes to the GPU now, and the WebGL canvas leaves the buffer alone until the GPU has done it.
+// LADYBIRD_WEBGL_COPY_OUT=unordered leaves both out, as before.
+void CanvasHost::did_draw_canvas_into_2d_canvas(Compositing::CanvasId source_canvas_id, Gfx::PaintingSurface& destination)
+{
+    static bool const is_left_unordered = [] {
+        auto value = Core::Environment::get("LADYBIRD_WEBGL_COPY_OUT"sv);
+        return value.has_value() && *value == "unordered"sv;
+    }();
+    if (is_left_unordered)
+        return;
+    auto* source = context(source_canvas_id);
+    if (!source || !source->has<WebGLContext>())
+        return;
+    // A 2D canvas that draws in memory read the pixels as it drew.
+    auto skia_backend_context = destination.skia_backend_context();
+    if (!skia_backend_context)
+        return;
+    skia_backend_context->flush_and_submit_async(destination, [] { });
+    if (!source->get<WebGLContext>()->keep_presented_frame_until_copied_out())
+        skia_backend_context->flush_and_submit(destination);
 }
 
 bool CanvasHost::create_2d_context(Compositing::CanvasId canvas_id, Gfx::IntSize size, bool alpha, bool will_read_frequently, Gfx::ColorSpace const& color_space)

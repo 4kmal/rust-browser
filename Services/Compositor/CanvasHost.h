@@ -95,6 +95,7 @@ private:
     Context* context(Compositing::CanvasId);
     OwnPtr<Canvas2DCommandPlayer> create_2d_command_player(Gfx::IntSize, bool alpha, bool will_read_frequently, Gfx::ColorSpace const&);
     Canvas2DContext& canvas_2d_context(Compositing::CanvasId);
+    void did_draw_canvas_into_2d_canvas(Compositing::CanvasId source_canvas_id, Gfx::PaintingSurface& destination);
     sk_sp<SkImage> held_video_frame_image(Media::VideoSinkHandle, u64 generation, RefPtr<Gfx::SkiaBackendContext> const& skia_backend_context_of_canvas);
 
     RefPtr<Gfx::SkiaBackendContext> m_skia_backend_context;

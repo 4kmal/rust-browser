@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>copycheck</title>
+<link rel="stylesheet" href="../bench.css">
+<style>
+body.scene { background: #111; }
+canvas.view { position: absolute; outline: 1px solid #333; }
+</style>
+</head>
+<body class="scene">
+<script type="module">
+// Not a benchmark: shows whether a 2D canvas that draws a WebGL canvas gets the picture the WebGL canvas held then.
+//
+// Pages that draw glass, or many small charts, keep one WebGL canvas that is not in the document, draw one element
+// into its corner, copy that out with drawImage() into the 2D canvas of the element, and go on to the next element:
+// many times within one frame. A browser that does such a copy later than it was asked for, after the page has drawn
+// the next elements, shows an element with the picture of another.
+//
+// Eight 2D canvases of different sizes each get a rounded shape of their own colour that way. Not every one is drawn
+// in every frame, and some frames copy a part of the WebGL canvas and some all of it, as such pages do. Every fifth
+// frame (check=n for every n-th, check=0 for never) and half a second after the last one, the middle of each canvas is
+// read back: it must have the colour of its own shape, and its corner must be empty. The canvases with odd numbers are
+// made to be read often, which browsers keep in memory instead of on the GPU.
+//
+// details.right says whether all of it was, and details.wrong lists what was not and how often. frames=n sets how
+// many frames are drawn (600).
+
+import { finish, numberParam, stringParam, summarize } from '../harness.js';
+
+const frames = numberParam('frames', 600);
+const checkEvery = numberParam('check', 5);
+
+const shared = document.createElement('canvas');
+shared.width = 16;
+shared.height = 16;
+const gl = shared.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false });
+const problems = [];
+
+function shader(type, source) {
+    const made = gl.createShader(type);
+    gl.shaderSource(made, source);
+    gl.compileShader(made);
+    if (!gl.getShaderParameter(made, gl.COMPILE_STATUS))
+        problems.push(`shader: ${gl.getShaderInfoLog(made)}`);
+    return made;
+}
+
+const program = gl.createProgram();
+gl.attachShader(program, shader(gl.VERTEX_SHADER, `#version 300 es
+void main() {
+    vec2 corner = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+    gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
+}`));
+gl.attachShader(program, shader(gl.FRAGMENT_SHADER, `#version 300 es
+precision highp float;
+uniform vec2 size;
+uniform vec3 color;
+uniform float radius;
+uniform sampler2D behind;
+out vec4 result;
+void main() {
+    vec2 fromMiddle = abs(gl_FragCoord.xy - size * 0.5) - (size * 0.5 - vec2(radius) - 2.0);
+    float distance = length(max(fromMiddle, 0.0)) + min(max(fromMiddle.x, fromMiddle.y), 0.0) - radius;
+    float inside = 1.0 - smoothstep(-0.5, 0.5, distance);
+    // The texture is read as such pages read what lies behind their glass, and adds nothing here.
+    result = vec4(color * inside, inside) + texture(behind, gl_FragCoord.xy / size) * 0.0;
+}`));
+gl.linkProgram(program);
+if (!gl.getProgramParameter(program, gl.LINK_STATUS))
+    problems.push(`program: ${gl.getProgramInfoLog(program)}`);
+gl.useProgram(program);
+const sizeAt = gl.getUniformLocation(program, 'size');
+const colorAt = gl.getUniformLocation(program, 'color');
+const radiusAt = gl.getUniformLocation(program, 'radius');
+gl.uniform1i(gl.getUniformLocation(program, 'behind'), 0);
+gl.bindVertexArray(gl.createVertexArray());
+gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+
+const shapes = [
+    { w: 200, h: 40, color: [255, 0, 0] }, { w: 36, h: 36, color: [0, 255, 0] },
+    { w: 120, h: 32, color: [0, 0, 255] }, { w: 300, h: 200, color: [255, 255, 0] },
+    { w: 48, h: 28, color: [255, 0, 255] }, { w: 400, h: 60, color: [0, 255, 255] },
+    { w: 28, h: 28, color: [255, 128, 0] }, { w: 160, h: 48, color: [128, 0, 255] },
+];
+let left = 10;
+let top = 60;
+const views = shapes.map((shape, index) => {
+    const canvas = document.createElement('canvas');
+    canvas.className = 'view';
+    canvas.width = shape.w;
+    canvas.height = shape.h;
+    canvas.style.left = `${left}px`;
+    canvas.style.top = `${top}px`;
+    left += shape.w + 12;
+    if (left > 900) {
+        left = 10;
+        top += 210;
+    }
+    document.body.append(canvas);
+    const behind = document.createElement('canvas');
+    behind.width = shape.w;
+    behind.height = shape.h;
+    const behindContext = behind.getContext('2d');
+    behindContext.fillStyle = '#234';
+    behindContext.fillRect(0, 0, shape.w, shape.h);
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, shape.w, shape.h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const context = canvas.getContext('2d', index % 2 ? { willReadFrequently: true } : undefined);
+    return { ...shape, index, context, behind, texture, timesDrawn: 0 };
+});
+
+function draw(view, frame) {
+    // The shared canvas only grows, and each view is drawn into its bottom left corner.
+    if (shared.width < view.w || shared.height < view.h) {
+        shared.width = Math.max(shared.width, view.w);
+        shared.height = Math.max(shared.height, view.h);
+    }
+    gl.viewport(0, 0, view.w, view.h);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, view.texture);
+    if (frame % 7 === view.index % 7)
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, view.behind);
+    gl.uniform2f(sizeAt, view.w, view.h);
+    gl.uniform3f(colorAt, view.color[0] / 255, view.color[1] / 255, view.color[2] / 255);
+    gl.uniform1f(radiusAt, Math.min(view.w, view.h) / 2 - 2);
+    const part = (frame + view.index) % 3 ? { x: 1, y: 1, w: view.w - 2, h: view.h - 2 } : null;
+    if (part) {
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(part.x, view.h - part.y - part.h, part.w, part.h);
+    }
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    view.context.clearRect(0, 0, view.w, view.h);
+    if (part) {
+        gl.disable(gl.SCISSOR_TEST);
+        view.context.drawImage(shared, part.x, shared.height - view.h + part.y, part.w, part.h, part.x, part.y, part.w, part.h);
+    } else {
+        view.context.drawImage(shared, 0, shared.height - view.h, view.w, view.h, 0, 0, view.w, view.h);
+    }
+    ++view.timesDrawn;
+}
+
+const wrong = {};
+function note(what) {
+    wrong[what] = (wrong[what] || 0) + 1;
+}
+
+function isNear(pixel, color) {
+    return Math.abs(pixel[0] - color[0]) < 6 && Math.abs(pixel[1] - color[1]) < 6 && Math.abs(pixel[2] - color[2]) < 6;
+}
+
+function check(view) {
+    const middle = view.context.getImageData(view.w >> 1, view.h >> 1, 1, 1).data;
+    const corner = view.context.getImageData(0, 0, 1, 1).data;
+    if (middle[3] < 250) {
+        note(`canvas ${view.index} is empty in the middle`);
+    } else if (!isNear(middle, view.color)) {
+        const other = views.find((candidate) => isNear(middle, candidate.color));
+        note(other ? `canvas ${view.index} has the picture of canvas ${other.index}` : `canvas ${view.index} has the colour ${Array.from(middle)}`);
+    }
+    if (corner[3] > 5)
+        note(`canvas ${view.index} is not empty in its corner`);
+}
+
+let hiddenDuringRun = document.visibilityState !== 'visible';
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible')
+        hiddenDuringRun = true;
+});
+
+const gaps = [];
+let frame = 0;
+let previous = -1;
+let began = 0;
+
+function step(now) {
+    if (previous >= 0 && now > previous)
+        gaps.push(now - previous);
+    else
+        began = now;
+    previous = now;
+    ++frame;
+    for (const view of views) {
+        if (view.timesDrawn === 0 || (frame * 31 + view.index * 17) % 5 < 3)
+            draw(view, frame);
+    }
+    if (checkEvery > 0 && frame % checkEvery === 0)
+        views.forEach(check);
+    if (frame < frames)
+        requestAnimationFrame(step);
+    else
+        setTimeout(() => end(now), 500);
+}
+
+async function end(last) {
+    // What the canvases hold with nothing drawn since.
+    views.forEach(check);
+    const error = gl.getError();
+    if (error)
+        problems.push(`WebGL error ${error}`);
+    const seconds = (last - began) / 1000;
+    const details = { right: Object.keys(wrong).length === 0 && problems.length === 0, wrong, problems, frames, checkEvery };
+    const result = {
+        label: stringParam('label', 'unlabelled'),
+        scene: 'copycheck',
+        when: new Date().toISOString(),
+        ...summarize(gaps, []),
+        width: innerWidth,
+        height: innerHeight,
+        devicePixelRatio: window.devicePixelRatio,
+        hiddenDuringRun,
+        userAgent: navigator.userAgent,
+        params: Object.fromEntries(new URLSearchParams(location.search)),
+        details,
+    };
+    // NB: collect.py takes the time the scene was measured for from these two.
+    result.frames = frame;
+    result.avgFps = seconds > 0 ? Math.round((frame - 1) / seconds * 10) / 10 : 0;
+    const lines = Object.entries(wrong).map(([what, times]) => `  ${what}, ${times} times`).concat(problems.map((problem) => `  ${problem}`));
+    await finish(result, [
+        `copycheck   [${result.label}]`,
+        details.right ? 'every canvas held its own picture' : `WRONG:\n${lines.join('\n')}`,
+        `${frame} frames at ${result.avgFps} a second`,
+    ].join('\n'));
+}
+
+requestAnimationFrame(step);
+</script>
+</body>
+</html>

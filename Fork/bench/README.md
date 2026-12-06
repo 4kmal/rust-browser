@@ -331,6 +331,54 @@ The last line comes again whenever the ticks move. They move when the place they
 from where they are (a quarter of the time between two refreshes where that is less), and no more often than once a
 second.
 
+## Scrolling a page with the wheel
+
+`scrollfeed.html` is a page laid out the way the feeds of social sites are: a bar that stays at the top and blurs what
+goes under it, columns at the sides that stay, and a long column of posts with pictures between them. It scrolls
+nothing itself. `wheel.py` turns the mouse wheel over the browser's window at a steady rate, by posting the messages
+that Windows sends a window for its wheel, so the turns take the way a user's do from the window on. The pointer stays
+where the user has it, and no window but the first one of the development build is sent anything.
+
+```powershell
+.\Fork\bench\run-suite.ps1 -Label scroll -Scenes scrollfeed -Runs 1 -Seconds 40 -Monitor DISPLAY2 -KeepLog -Environment 'LADYBIRD_FRAME_LOG=1' -Loads 'writes.scrollfeed=1'
+```
+
+```powershell
+python Fork\bench\wheel.py --seconds 20 --wait 30
+```
+
+The second goes in another terminal beside the first. `--notches` is how many turns a second (10) and `--delta` how
+far each goes (120, one notch of a wheel); `--bounce` turns the other way after that many seconds, so that a page of
+any length will do.
+
+The scene reports how its own animation frames saw the scroll go: how far the page went, in how many frames, how
+many frames amid the scroll stood still, and the longest standstill. The browser scrolls a page in its GPU process,
+ahead of the page's own frames, so what the user sees is told by the frames that process hands to Windows
+(`Shown fps`) and by `refreshes.py`, and why frames were lost by the log that `LADYBIRD_FRAME_LOG=1` turns on. Once a
+second, for each page that wanted a frame:
+
+```
+Compositor: frames of context 3 in 1.00 s: 200 ticks, 200 wanted a frame (200 while animating), 192 painted, 8 held back by the frame before; 23 tiles rastered in 23 frames, 8 frames with a new plan of layers; painting median 0.9 ms, 99% 2.6, longest 3.1; GPU median 1.4 ms, 99% 2.4, longest 2.9; 8 display lists, 192 trees alone
+```
+
+A tick that wanted a frame and painted none was held back because the GPU had not finished the frame before, or came
+while the painting of that frame still ran. `display lists` and `trees alone` are what the page sent meanwhile: a
+whole display list is the costly one, and a page that is only scrolled should send few.
+
+What the page is made to do besides being scrolled is chosen by parameters:
+
+| Parameter | Meaning |
+|---|---|
+| `posts` | How many posts (400) |
+| `blur=0` | Leaves the bar at the top without its blur |
+| `every` | A picture in every so-many-th post (3) |
+| `pulse=1` | A few small bars in the bar at the top move without end, by a CSS animation of their transform |
+| `pulse=2` | The page's script moves those bars instead, in every animation frame |
+| `where=feed` | Puts the bars into the first post, where they scroll out of view |
+| `writes=1` | The page's script lays the page out again in every animation frame without changing a pixel of it, as the scripts of a site do while it scrolls |
+| `timeline=1` | The title of the bar fades in by an animation whose timeline is the scroll of the page |
+| `timeline=2` | The edges of the left column fade by animations of custom properties whose timeline is the column's own scroll |
+
 ## Looking at stalls
 
 An average hides a page that runs smoothly for a second and then stands still for half of one. With `series=1` a
@@ -445,6 +493,7 @@ python Fork\bench\drawn.py drawn
 | `window-manager.py` | Times the passes of Windows' window manager, the most frames a second that anything can show |
 | `on-screen.py` | Counts how often the picture on one monitor changes, without looking at the picture |
 | `refreshes.py` | Counts what each refresh of one monitor showed of a window, by the window manager's own account of its frames |
+| `wheel.py` | Turns the mouse wheel over the browser's window at a steady rate, without touching the mouse |
 | `results/` | Recorded results; see [results/README.md](results/README.md) |
 | `harness.js` | Shared timing, statistics and reporting |
 | `scenes/` | The scenes |

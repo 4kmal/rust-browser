@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>scrollfeed</title>
+<link rel="stylesheet" href="../bench.css">
+<style>
+/* A page laid out the way the feeds of social sites are: a bar that stays at the top and blurs what goes under it,
+   columns at the sides that stay, and a long column of posts between them. */
+html { height: auto; }
+body.feed { height: auto; background: #0b0d10; }
+.feed .bar {
+    position: sticky; top: 0; z-index: 2; height: 52px; display: flex; align-items: center; gap: 24px;
+    padding: 0 20px; background: rgba(11, 13, 16, 0.72); border-bottom: 1px solid #262a30;
+}
+.feed.blur .bar { backdrop-filter: blur(12px); }
+.feed .bar b { font-size: 18px; }
+.feed .bar span { color: #8b93a1; }
+.feed .columns { display: grid; grid-template-columns: 260px minmax(0, 620px) 340px; justify-content: center; gap: 24px; }
+.feed .side { position: sticky; top: 68px; align-self: start; display: grid; gap: 10px; }
+.feed .side div { height: 44px; border-radius: 22px; background: #14181d; }
+.feed .side .card { height: 220px; border-radius: 16px; border: 1px solid #262a30; }
+.feed .post { display: grid; grid-template-columns: 48px 1fr; gap: 12px; padding: 14px 16px; border-bottom: 1px solid #262a30; }
+.feed .post:hover { background: #0f1216; }
+.feed .avatar { width: 44px; height: 44px; border-radius: 50%; }
+.feed .name { font-weight: 600; }
+.feed .name span { font-weight: 400; color: #8b93a1; }
+.feed .text { margin: 2px 0 10px; font-size: 15px; }
+.feed .text a { color: #4aa3ff; text-decoration: none; }
+.feed .picture { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 16px; border: 1px solid #262a30; display: block; }
+.feed .quote { border: 1px solid #262a30; border-radius: 16px; padding: 10px 12px; color: #c3c9d2; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.5); }
+.feed .actions { display: flex; justify-content: space-between; max-width: 420px; margin-top: 10px; color: #8b93a1; font-size: 13px; }
+/* A few small bars that never stop moving, as the mark of a live broadcast does on a social site. */
+.feed .live { position: relative; display: inline-block; width: 16px; height: 12px; }
+.feed .live i { position: absolute; bottom: 0; width: 2px; height: 10px; background: #4aa3ff; transform-origin: 50% 100%; }
+.feed.pulse .live i { animation: live-pulse 1s ease-in-out infinite; }
+@keyframes live-pulse { 0%, 100% { transform: scaleY(0.3); } 50% { transform: scaleY(1); } }
+/* An edge of the bar that fades in as the page scrolls, by a timeline that follows the scroll. */
+@keyframes edge-fade { from { opacity: 0; } to { opacity: 1; } }
+.feed.timeline .bar b { animation: edge-fade linear both; animation-timeline: scroll(root); animation-range: 0 400px; }
+/* A column that scrolls by itself and fades at the edge it can be scrolled towards: a mask whose stops are custom
+   properties, which animations move by a timeline that follows the column's own scroll. */
+@property --fade-start { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --fade-end { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@keyframes fade-start { from { --fade-start: 0px; } to { --fade-start: 32px; } }
+@keyframes fade-end { from { --fade-end: 32px; } to { --fade-end: 0px; } }
+.feed.selftimeline .side:first-child {
+    overflow: auto; max-height: calc(100vh - 80px);
+    mask-image: linear-gradient(transparent, #000 var(--fade-start), #000 calc(100% - var(--fade-end)), transparent);
+    animation: fade-start linear both, fade-end linear both; animation-timeline: scroll(self);
+    animation-range: 0 32px, calc(100% - 32px) 100%;
+}
+.feed .actions svg { width: 17px; height: 17px; vertical-align: -4px; margin-right: 6px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+</style>
+</head>
+<body class="feed">
+<script type="module">
+// A long feed that something outside the page scrolls: wheel.py turns the wheel over the window, which goes the way a
+// user's wheel does. The page only watches. Each animation frame it notes where the page is scrolled to, and from
+// that how evenly the page itself saw the scroll go. What the screen showed is refreshes.py's to tell.
+//
+//   posts    how many posts (400)
+//   blur     0 leaves the bar at the top without its blur
+//   every    a picture in every so-many-th post (3)
+//   pulse    1 has a few small bars in the bar at the top move without end, by a CSS animation of their transform
+//            2 has the page's script move them instead, in every animation frame, as a site's own code would
+//   where    "feed" puts those bars into the first post instead, where they scroll out of view
+//   writes   1 has the page's script lay the page out again in every animation frame without changing a pixel of
+//            it, as the scripts of a site do while it scrolls: the width of a box that nothing shows
+//   timeline 1 fades the title of the bar in by an animation whose timeline is the scroll of the page
+//            2 fades the edges of the left column by animations of custom properties whose timeline is the column's
+//            own scroll, which nothing scrolls
+
+import { numberParam, stringParam, summarize, show, finish } from '../harness.js';
+
+const posts = Math.max(1, Math.floor(numberParam('posts', 400)));
+const pictureEvery = Math.max(1, Math.floor(numberParam('every', 3)));
+const warmupMs = numberParam('warmup', 3) * 1000;
+const measureMs = numberParam('seconds', 12) * 1000;
+if (numberParam('blur', 1) === 1)
+    document.body.classList.add('blur');
+if (numberParam('pulse', 0) === 1)
+    document.body.classList.add('pulse');
+if (numberParam('timeline', 0) === 1)
+    document.body.classList.add('timeline');
+if (numberParam('timeline', 0) === 2)
+    document.body.classList.add('selftimeline');
+const live = '<span class="live">' + [0, 1, 2, 3, 4].map((bar) => `<i style="left: ${bar * 3}px; animation-delay: ${-bar * 0.17}s"></i>`).join('') + '</span>';
+
+// The same feed every run.
+let seed = 20261206;
+function random() {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+}
+const words = 'the of a to and in is it that for on with as was at by this have from or one had not but what all were we when your can said there use an each which she do how their if will up other about out many then them these so some her would make like him into time has look two more write go see number no way could people my than first water been call who oil its now find long down day did get come made may part'.split(' ');
+function sentence(count) {
+    const picked = [];
+    for (let i = 0; i < count; i++)
+        picked.push(words[Math.floor(random() * words.length)]);
+    const text = picked.join(' ');
+    return text[0].toUpperCase() + text.slice(1) + '.';
+}
+
+// Pictures the page makes for itself, so that nothing is fetched and they still have to be decoded and scaled.
+async function makePictures(count) {
+    const urls = [];
+    const canvas = document.createElement('canvas');
+    canvas.width = 1200;
+    canvas.height = 675;
+    const context = canvas.getContext('2d');
+    for (let i = 0; i < count; i++) {
+        const hue = Math.floor(random() * 360);
+        const gradient = context.createLinearGradient(0, 0, canvas.width, canvas.height);
+        gradient.addColorStop(0, `hsl(${hue} 70% 45%)`);
+        gradient.addColorStop(1, `hsl(${(hue + 80) % 360} 70% 25%)`);
+        context.fillStyle = gradient;
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        for (let shape = 0; shape < 60; shape++) {
+            context.fillStyle = `hsl(${Math.floor(random() * 360)} 80% ${30 + Math.floor(random() * 50)}% / 0.55)`;
+            context.beginPath();
+            context.arc(random() * canvas.width, random() * canvas.height, 20 + random() * 120, 0, Math.PI * 2);
+            context.fill();
+        }
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+        urls.push(URL.createObjectURL(blob));
+    }
+    return urls;
+}
+
+const icon = '<svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 1 3.2 6.4L4 20l1.2-3.6A8 8 0 0 1 4 12z"/></svg>';
+function build(pictures) {
+    const bar = document.createElement('div');
+    bar.className = 'bar';
+    const liveIsInTheFeed = stringParam('where', 'bar') === 'feed';
+    bar.innerHTML = `<b>Feed</b><span>For you</span><span>Following</span>${liveIsInTheFeed ? '' : live}`;
+    const columns = document.createElement('div');
+    columns.className = 'columns';
+    const left = document.createElement('div');
+    left.className = 'side';
+    left.innerHTML = '<div></div>'.repeat(8);
+    const right = document.createElement('div');
+    right.className = 'side';
+    right.innerHTML = '<div></div><div class="card"></div><div class="card"></div>';
+    const column = document.createElement('div');
+    for (let i = 0; i < posts; i++) {
+        const post = document.createElement('div');
+        post.className = 'post';
+        const hue = Math.floor(random() * 360);
+        let body = `<div class="name">${sentence(2).slice(0, -1)} <span>@${words[Math.floor(random() * words.length)]}${i} · ${1 + Math.floor(random() * 23)}h</span></div>`;
+        body += `<div class="text">${sentence(8 + Math.floor(random() * 40))} <a href="#">#${words[Math.floor(random() * words.length)]}</a></div>`;
+        if (i % pictureEvery === 0)
+            body += `<img class="picture" alt="" src="${pictures[i % pictures.length]}">`;
+        else if (i % pictureEvery === 1)
+            body += `<div class="quote">${sentence(12 + Math.floor(random() * 20))}</div>`;
+        body += `<div class="actions"><span>${icon}${Math.floor(random() * 900)}</span><span>${icon}${Math.floor(random() * 900)}</span><span>${icon}${Math.floor(random() * 9000)}</span><span>${icon}</span></div>`;
+        if (i === 0 && liveIsInTheFeed)
+            body += live;
+        post.innerHTML = `<div class="avatar" style="background: linear-gradient(135deg, hsl(${hue} 70% 55%), hsl(${(hue + 120) % 360} 70% 35%))"></div><div>${body}</div>`;
+        column.appendChild(post);
+    }
+    columns.append(left, column, right);
+    document.body.append(bar, columns);
+}
+
+// A layout in every animation frame that leaves every pixel as it was.
+function layOutWithoutChangingAnything() {
+    const box = document.createElement('div');
+    box.style.cssText = 'position: absolute; left: 0; top: 0; width: 1px; height: 1px; visibility: hidden;';
+    document.body.append(box);
+    let wide = false;
+    function write() {
+        wide = !wide;
+        box.style.width = wide ? '2px' : '1px';
+        requestAnimationFrame(write);
+    }
+    requestAnimationFrame(write);
+}
+
+// The bars as a script moves them: a write to the style of each in every animation frame.
+function moveBarsByScript() {
+    const bars = [...document.querySelectorAll('.live i')];
+    function move(now) {
+        bars.forEach((bar, index) => {
+            const phase = (now / 1000 + index * 0.17) % 1;
+            bar.style.transform = `scaleY(${(0.65 - 0.35 * Math.cos(phase * Math.PI * 2)).toFixed(4)})`;
+        });
+        requestAnimationFrame(move);
+    }
+    requestAnimationFrame(move);
+}
+
+function round(value, digits = 2) {
+    const factor = 10 ** digits;
+    return Math.round(value * factor) / factor;
+}
+
+show('scrollfeed: making the pictures');
+build(await makePictures(12));
+if (numberParam('pulse', 0) === 2)
+    moveBarsByScript();
+if (numberParam('writes', 0) === 1)
+    layOutWithoutChangingAnything();
+await Promise.all([...document.images].map((image) => image.decode().catch(() => {})));
+let hiddenDuringRun = document.visibilityState !== 'visible';
+document.addEventListener('visibilitychange', () => { hiddenDuringRun = true; });
+
+const samples = [];
+const start = performance.now();
+let scrollEvents = 0;
+window.addEventListener('scroll', () => { scrollEvents++; }, { passive: true });
+function sample(now) {
+    const elapsed = now - start;
+    if (elapsed >= warmupMs)
+        samples.push([now, window.scrollY]);
+    if (elapsed < warmupMs + measureMs) {
+        if (samples.length % 30 === 0)
+            show(`scrollfeed: ${elapsed < warmupMs ? 'warming up' : 'watching'}, at ${Math.round(window.scrollY)} of ${document.documentElement.scrollHeight - innerHeight}`);
+        requestAnimationFrame(sample);
+        return;
+    }
+    report();
+}
+requestAnimationFrame(sample);
+
+async function report() {
+    const gaps = [];
+    // A frame is one of a scroll under way where the page moved in it, or in the frame before and the frame after.
+    let framesOfScrolling = 0;
+    let framesThatStoodStill = 0;
+    let longestStandstillMs = 0;
+    let standstillBegan = null;
+    let distance = 0;
+    const steps = [];
+    for (let i = 1; i < samples.length; i++) {
+        gaps.push(samples[i][0] - samples[i - 1][0]);
+        const step = samples[i][1] - samples[i - 1][1];
+        steps.push(step);
+        distance += Math.abs(step);
+    }
+    for (let i = 1; i + 1 < steps.length; i++) {
+        const moved = steps[i] !== 0;
+        const amidMovement = steps[i - 1] !== 0 && steps[i + 1] !== 0;
+        if (moved || amidMovement)
+            framesOfScrolling++;
+        if (!moved && amidMovement)
+            framesThatStoodStill++;
+    }
+    // A page that has reached its top or its bottom stands still as it should.
+    const lowest = document.documentElement.scrollHeight - innerHeight;
+    const atAnEnd = (y) => y <= 0 || y >= lowest - 1;
+    for (let i = 0; i < steps.length; i++) {
+        if (steps[i] === 0) {
+            if (!atAnEnd(samples[i][1]))
+                standstillBegan ??= samples[i][0];
+        } else {
+            if (standstillBegan !== null && i > 0 && distance > 0)
+                longestStandstillMs = Math.max(longestStandstillMs, samples[i][0] - standstillBegan);
+            standstillBegan = null;
+        }
+    }
+    const moving = steps.filter((step) => step !== 0).map(Math.abs).sort((a, b) => a - b);
+    const measuredSeconds = samples.length > 1 ? (samples.at(-1)[0] - samples[0][0]) / 1000 : 0;
+    const details = {
+        posts,
+        pageHeight: document.documentElement.scrollHeight,
+        scrolledPx: Math.round(distance),
+        scrollEvents,
+        framesOfScrolling,
+        framesThatStoodStill,
+        longestStandstillMs: round(longestStandstillMs, 1),
+        stepPx: moving.length ? { median: round(moving[Math.floor(moving.length / 2)], 1), largest: round(moving.at(-1), 1) } : null,
+    };
+    if (numberParam('series', 0) === 1)
+        details.series = samples.map(([now, y]) => [round(now, 1), round(y, 1)]);
+    const result = {
+        label: stringParam('label', 'unlabelled'),
+        scene: 'scrollfeed',
+        when: new Date().toISOString(),
+        ...summarize(gaps, []),
+        width: innerWidth,
+        height: innerHeight,
+        devicePixelRatio: window.devicePixelRatio,
+        hiddenDuringRun,
+        userAgent: navigator.userAgent,
+        params: Object.fromEntries(new URLSearchParams(location.search)),
+        details,
+    };
+    // NB: collect.py takes the time the scene was measured for from these two.
+    result.frames = samples.length;
+    result.avgFps = measuredSeconds > 0 ? round(samples.length / measuredSeconds) : 0;
+    await finish(result, [
+        `scrollfeed     [${result.label}]${hiddenDuringRun ? '   INVALID: the page was hidden during the run' : ''}`,
+        `page           ${posts} posts, ${details.pageHeight} px tall`,
+        `scrolled       ${details.scrolledPx} px in ${round(measuredSeconds, 1)} s, ${scrollEvents} scroll events`,
+        `as the page saw it   ${framesOfScrolling} frames of scrolling, ${framesThatStoodStill} of them stood still, longest ${details.longestStandstillMs} ms`,
+        `animation frames     ${result.avgFps} a second`,
+    ].join('\n'));
+}
+</script>
+</body>
+</html>

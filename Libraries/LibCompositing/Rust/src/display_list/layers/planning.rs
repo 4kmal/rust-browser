@@ -3907,6 +3907,126 @@ mod tests {
         );
     }
 
+    // An animation between two keyframes that each hold one operation of three values, as translate3d() and scale3d()
+    // give.
+    fn animation_of_operation_with_three_values(
+        node: SpatialNodeIndex,
+        kind: crate::host::FfiVisualAnimationTransformOperationKind,
+        from: [f32; 3],
+        to: [f32; 3],
+    ) -> crate::visual_animation::VisualAnimation {
+        use crate::visual_animation::{
+            VisualAnimationKeyframe, VisualAnimationTransformOperation, VisualAnimationValue,
+        };
+        let keyframe = |offset: f64, values: [f32; 3]| VisualAnimationKeyframe {
+            offset,
+            easing: crate::easing::Easing::default(),
+            value: VisualAnimationValue::Transform(vec![
+                VisualAnimationTransformOperation::new(kind, &values).unwrap(),
+            ]),
+        };
+        animation_of(
+            crate::host::FfiVisualAnimationTargetKind::Transform,
+            node.0,
+            vec![keyframe(0.0, from), keyframe(1.0, to)],
+        )
+    }
+
+    // The plan of a box of 50 by 50 pixels at the top left of the viewport that the animation moves.
+    fn plan_of_animated_box(
+        animation_of_box: impl Fn(SpatialNodeIndex) -> crate::visual_animation::VisualAnimation,
+    ) -> (VisualContextTree, PlannedLayers, ContextRef) {
+        let (mut tree, viewport) = tree_with_root_isolation_effect(1.0);
+        let animated_box = transformed_context(&mut tree, viewport, FloatRect::new(0.0, 0.0, 50.0, 50.0));
+        tree.set_visual_animations(vec![animation_of_box(animated_box.spatial)]);
+        let planned = ListOfOneChunk::default()
+            .with(fill(IntRect::new(0, 0, 50, 50), GREEN), animated_box)
+            .with(fill(IntRect::new(0, 50, 100, 100), GREEN), viewport)
+            .planned(&tree, &[]);
+        (tree, planned, animated_box)
+    }
+
+    #[test]
+    fn a_slide_written_as_translate3d_reaches_where_its_keyframes_take_it() {
+        use crate::host::FfiVisualAnimationTransformOperationKind as Kind;
+        let slide_as_translate3d = |node: SpatialNodeIndex| {
+            animation_of_operation_with_three_values(node, Kind::Translate3d, [0.0, 0.0, 0.0], [300.0, 0.0, 0.0])
+        };
+        let (_, planned, _) = plan_of_animated_box(slide_as_translate3d);
+        assert!(planned.placement.animations_without_layers.is_empty());
+        assert_eq!(space_names(&planned.stack), ["viewport", "animated@s1 in viewport"]);
+        // As the same slide written as translateX() does.
+        let (_, planned_as_translate_x, _) = plan_of_animated_box(sliding);
+        assert_eq!(
+            planned.stack.swept_reach_in_parent_space_by_space_index[1],
+            Some(IntRect::new(0, 0, 356, 56))
+        );
+        assert_eq!(
+            planned.stack.swept_reach_in_parent_space_by_space_index,
+            planned_as_translate_x.stack.swept_reach_in_parent_space_by_space_index
+        );
+    }
+
+    #[test]
+    fn a_growth_written_as_scale3d_reaches_where_its_keyframes_take_it() {
+        use crate::host::FfiVisualAnimationTransformOperationKind as Kind;
+        let (mut tree, viewport) = tree_with_root_isolation_effect(1.0);
+        let growing = transformed_context(&mut tree, viewport, FloatRect::new(100.0, 100.0, 50.0, 50.0));
+        tree.set_visual_animations(vec![animation_of_operation_with_three_values(
+            growing.spatial,
+            Kind::Scale3d,
+            [1.0, 1.0, 1.0],
+            [2.0, 0.5, 1.0],
+        )]);
+        let planned = ListOfOneChunk::default()
+            .with(fill(IntRect::new(100, 100, 50, 50), GREEN), growing)
+            .planned(&tree, &[]);
+        assert!(planned.placement.animations_without_layers.is_empty());
+        // The box grows to twice its width about its middle, and never past its own height.
+        let swept_reach = planned.stack.swept_reach_in_parent_space_by_space_index[1]
+            .expect("the growing box has a space of its own");
+        assert!(swept_reach.contains_rect(IntRect::new(75, 100, 100, 50)));
+        assert!(IntRect::new(65, 90, 120, 70).contains_rect(swept_reach));
+    }
+
+    #[test]
+    fn nothing_bounds_a_slide_written_as_translate3d_where_the_sweep_leaves_such_operations_out() {
+        use crate::display_list::animated_transform_spaces::SWEEP_LEAVES_OUT_OPERATIONS_OF_THREE_VALUES_ON_THIS_THREAD;
+        use crate::host::FfiVisualAnimationTransformOperationKind as Kind;
+        // Plans as with LADYBIRD_SWEEP_OF_3D_OPERATIONS=off in the environment.
+        SWEEP_LEAVES_OUT_OPERATIONS_OF_THREE_VALUES_ON_THIS_THREAD.set(true);
+        let (_, planned, slider) = plan_of_animated_box(|node| {
+            animation_of_operation_with_three_values(node, Kind::Translate3d, [0.0, 0.0, 0.0], [300.0, 0.0, 0.0])
+        });
+        SWEEP_LEAVES_OUT_OPERATIONS_OF_THREE_VALUES_ON_THIS_THREAD.set(false);
+        assert_eq!(
+            planned.placement.animations_without_layers,
+            [(
+                AnimatedNode::Transform(slider.spatial),
+                WhyAnimationHasNoLayer::NothingBoundsWhereItMoves(WhatNothingBounds::WhereItsAnimationTakesIt(
+                    WhySweepHasNoBounds::AnOperationWhoseSweepIsNotFollowed(Kind::Translate3d)
+                ))
+            )]
+        );
+    }
+
+    #[test]
+    fn the_sweep_follows_no_translate3d_that_leaves_the_plane() {
+        use crate::display_list::animated_transform_spaces::swept_bounds_in_parent;
+        use crate::host::FfiVisualAnimationTransformOperationKind as Kind;
+        let (tree, planned, slider) = plan_of_animated_box(|node| {
+            animation_of_operation_with_three_values(node, Kind::Translate3d, [0.0, 0.0, 0.0], [300.0, 0.0, 40.0])
+        });
+        // Such a node anchors no space, and the sweep says nothing of it to anyone else who asks.
+        assert_eq!(space_names(&planned.stack), ["viewport"]);
+        assert_eq!(
+            swept_bounds_in_parent(&tree, slider.spatial, FloatRect::new(0.0, 0.0, 50.0, 50.0)),
+            Err(WhySweepHasNoBounds::AnOperationWhoseSweepIsNotFollowed(
+                Kind::Translate3d
+            ))
+        );
+    }
+
     #[test]
     fn a_slide_within_a_rounded_clip_is_composited_within_it() {
         let (mut tree, viewport) = tree_with_root_isolation_effect(1.0);

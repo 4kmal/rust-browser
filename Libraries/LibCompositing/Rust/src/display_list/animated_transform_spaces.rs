@@ -347,6 +347,28 @@ impl ValueRange {
     }
 }
 
+/// Whether the sweep of a transform animation follows the translations and scales that keyframes give three values,
+/// as translate3d(), translateZ(), scale3d() and scaleZ() do, where the third keeps content in the plane. With
+/// LADYBIRD_SWEEP_OF_3D_OPERATIONS=off in the environment it does not, and nothing bounds where such an animation
+/// takes its content, as before: for comparing how a page runs either way.
+fn sweep_follows_operations_of_three_values_in_plane() -> bool {
+    #[cfg(test)]
+    if SWEEP_LEAVES_OUT_OPERATIONS_OF_THREE_VALUES_ON_THIS_THREAD.get() {
+        return false;
+    }
+    static IS_OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    !*IS_OFF.get_or_init(|| {
+        std::env::var("LADYBIRD_SWEEP_OF_3D_OPERATIONS").is_ok_and(|value| value.eq_ignore_ascii_case("off"))
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    // What the environment variable asks for, for the plans a test makes on its own thread.
+    pub(crate) static SWEEP_LEAVES_OUT_OPERATIONS_OF_THREE_VALUES_ON_THIS_THREAD: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
 /// What a 2D operation can do to points, over the values its keyframes give it.
 #[derive(Clone, Copy)]
 enum SweptOperation {
@@ -360,6 +382,8 @@ fn x_and_y_of_operation(operation: &VisualAnimationTransformOperation) -> Option
     let values = operation.values();
     let first = values.first().copied().unwrap_or(0.0);
     let second = values.get(1).copied();
+    let third = values.get(2).copied();
+    let follows_three_values = sweep_follows_operations_of_three_values_in_plane();
     Some(match operation.kind {
         Kind::Translate => (first, second.unwrap_or(0.0)),
         Kind::TranslateX => (first, 0.0),
@@ -368,6 +392,12 @@ fn x_and_y_of_operation(operation: &VisualAnimationTransformOperation) -> Option
         Kind::ScaleX => (first, 1.0),
         Kind::ScaleY => (1.0, first),
         Kind::Rotate | Kind::RotateZ => (0.0, 0.0),
+        // Every keyframe of an animation that stays in the plane keeps the third value at this, and so does every
+        // sample between two of them.
+        Kind::Translate3d if follows_three_values && third == Some(0.0) => (first, second.unwrap_or(0.0)),
+        Kind::TranslateZ if follows_three_values && first == 0.0 => (0.0, 0.0),
+        Kind::Scale3d if follows_three_values && third == Some(1.0) => (first, second.unwrap_or(1.0)),
+        Kind::ScaleZ if follows_three_values && first == 1.0 => (1.0, 1.0),
         _ => return None,
     })
 }
@@ -393,11 +423,13 @@ fn swept_operations_of(animation: &VisualAnimation) -> Result<Vec<SweptOperation
                 let (x, y) = x_and_y_of_operation(operation)
                     .ok_or(WhySweepHasNoBounds::AnOperationWhoseSweepIsNotFollowed(operation.kind))?;
                 Ok(match operation.kind {
-                    Kind::Translate | Kind::TranslateX | Kind::TranslateY => SweptOperation::Translate {
-                        x: ValueRange::of(x),
-                        y: ValueRange::of(y),
-                    },
-                    Kind::Scale | Kind::ScaleX | Kind::ScaleY => SweptOperation::Scale {
+                    Kind::Translate | Kind::TranslateX | Kind::TranslateY | Kind::Translate3d | Kind::TranslateZ => {
+                        SweptOperation::Translate {
+                            x: ValueRange::of(x),
+                            y: ValueRange::of(y),
+                        }
+                    }
+                    Kind::Scale | Kind::ScaleX | Kind::ScaleY | Kind::Scale3d | Kind::ScaleZ => SweptOperation::Scale {
                         x: ValueRange::of(x),
                         y: ValueRange::of(y),
                     },

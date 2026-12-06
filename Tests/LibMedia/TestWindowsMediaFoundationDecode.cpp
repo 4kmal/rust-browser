@@ -253,3 +253,23 @@ TEST_CASE(hevc_frames_carry_their_own_dolby_vision_scene_peaks)
     EXPECT_EQ(result->frame_count, 6u);
     scene_peaks.expect_every_frame_checked();
 }
+
+TEST_CASE(a_decoder_is_told_how_many_worker_threads_to_start)
+{
+    using Decoder = Media::WindowsMediaFoundation::WindowsMediaFoundationVideoDecoder;
+    // No more than four, and no more than the PC has processors.
+    EXPECT_EQ(Decoder::worker_thread_count_for({}, 32), Optional<u32> { 4 });
+    EXPECT_EQ(Decoder::worker_thread_count_for({}, 4), Optional<u32> { 4 });
+    EXPECT_EQ(Decoder::worker_thread_count_for({}, 2), Optional<u32> { 2 });
+    EXPECT_EQ(Decoder::worker_thread_count_for({}, 0), Optional<u32> { 1 });
+    // The setting leaves the count to the decoder, or names it.
+    EXPECT(!Decoder::worker_thread_count_for("default"sv, 32).has_value());
+    EXPECT_EQ(Decoder::worker_thread_count_for("8"sv, 32), Optional<u32> { 8 });
+    EXPECT_EQ(Decoder::worker_thread_count_for("1"sv, 32), Optional<u32> { 1 });
+    EXPECT_EQ(Decoder::worker_thread_count_for("64"sv, 2), Optional<u32> { 64 });
+    // Anything else is as no setting.
+    EXPECT_EQ(Decoder::worker_thread_count_for("0"sv, 32), Optional<u32> { 4 });
+    EXPECT_EQ(Decoder::worker_thread_count_for("65"sv, 32), Optional<u32> { 4 });
+    EXPECT_EQ(Decoder::worker_thread_count_for(""sv, 32), Optional<u32> { 4 });
+    EXPECT_EQ(Decoder::worker_thread_count_for("many"sv, 32), Optional<u32> { 4 });
+}

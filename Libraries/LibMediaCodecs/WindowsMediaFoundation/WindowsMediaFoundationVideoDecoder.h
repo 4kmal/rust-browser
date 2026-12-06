@@ -9,6 +9,8 @@
 #include <AK/ByteBuffer.h>
 #include <AK/NonnullOwnPtr.h>
 #include <AK/NonnullRefPtr.h>
+#include <AK/Optional.h>
+#include <AK/StringView.h>
 #include <AK/Vector.h>
 #include <AK/kmalloc.h>
 #include <LibMediaCodecs/CodecID.h>
@@ -30,6 +32,11 @@ public:
 
     static Optional<DecoderCapabilities> capabilities(ParsedCodec const&);
     static DecoderErrorOr<NonnullOwnPtr<WindowsMediaFoundationVideoDecoder>> try_create(CodecID, ReadonlyBytes codec_initialization_data);
+
+    // How many worker threads a decoder is told to start on a PC with that many logical processors, or none where
+    // the count is left to the decoder. `setting` is LADYBIRD_VIDEO_DECODE_THREADS: "default" leaves the count to
+    // the decoder, and a number from 1 to 64 is the count.
+    static Optional<u32> worker_thread_count_for(Optional<StringView> setting, unsigned logical_processors);
 
     virtual ~WindowsMediaFoundationVideoDecoder() override;
 

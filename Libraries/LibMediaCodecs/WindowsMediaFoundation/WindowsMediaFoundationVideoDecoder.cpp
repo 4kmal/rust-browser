@@ -12,6 +12,8 @@
 #include <AK/NeverDestroyed.h>
 #include <AK/Queue.h>
 #include <AK/ScopeGuard.h>
+#include <LibCore/Environment.h>
+#include <LibCore/System.h>
 #include <LibGfx/YUVData.h>
 #include <LibMediaCodecs/Codecs/H264.h>
 #include <LibMediaCodecs/Codecs/H265.h>
@@ -22,6 +24,8 @@
 #include <LibMediaCodecs/WindowsMediaFoundation/WindowsMediaFoundation.h>
 #include <LibMediaCodecs/WindowsMediaFoundation/WindowsMediaFoundationVideoDecoder.h>
 #include <LibThreading/Thread.h>
+
+#include <codecapi.h>
 
 namespace Media::WindowsMediaFoundation {
 
@@ -185,6 +189,21 @@ DecoderErrorOr<void> wait_until_decoded(IMFSample&)
     return {};
 }
 
+// The decoders that Windows ships start a worker thread for every logical processor unless they are told a count, and
+// hand every one of them a part of each picture. On a PC with many processors a small video then costs far more
+// processor time in waking those threads than its pictures take to decode.
+void limit_worker_threads(IMFTransform& transform)
+{
+    static Optional<u32> const count = WindowsMediaFoundationVideoDecoder::worker_thread_count_for(
+        Core::Environment::get("LADYBIRD_VIDEO_DECODE_THREADS"sv), Core::System::hardware_concurrency());
+    if (!count.has_value())
+        return;
+    // A decoder that does not know the attribute keeps the count it chooses.
+    ComPtr<IMFAttributes> attributes;
+    if (SUCCEEDED(transform.GetAttributes(&attributes)) && attributes)
+        (void)attributes->SetUINT32(CODECAPI_AVDecNumWorkerThreads, *count);
+}
+
 DecoderErrorOr<void> append_annex_b_nal_unit(ByteBuffer& buffer, ReadonlyBytes nal_unit)
 {
     static constexpr Array<u8, 4> START_CODE { 0, 0, 0, 1 };
@@ -193,6 +212,19 @@ DecoderErrorOr<void> append_annex_b_nal_unit(ByteBuffer& buffer, ReadonlyBytes n
     return {};
 }
 
+}
+
+Optional<u32> WindowsMediaFoundationVideoDecoder::worker_thread_count_for(Optional<StringView> setting, unsigned logical_processors)
+{
+    // As many as the decoders of the other codecs get.
+    static constexpr u32 MOST_WORKER_THREADS = 4;
+    if (setting.has_value()) {
+        if (*setting == "default"sv)
+            return {};
+        if (auto count = setting->to_number<u32>(); count.has_value() && *count >= 1 && *count <= 64)
+            return *count;
+    }
+    return clamp(static_cast<u32>(logical_processors), 1u, MOST_WORKER_THREADS);
 }
 
 Optional<DecoderCapabilities> WindowsMediaFoundationVideoDecoder::capabilities(ParsedCodec const& codec)
@@ -219,6 +251,7 @@ DecoderErrorOr<NonnullOwnPtr<WindowsMediaFoundationVideoDecoder>> WindowsMediaFo
 {
     auto transform = DECODER_TRY_ALLOC(adopt_nonnull_own_or_enomem(new (nothrow) Transform));
     transform->transform = TRY(create_transform(codec_id, coded_size_from_configuration(codec_id, codec_initialization_data)));
+    limit_worker_threads(*transform->transform.Get());
     auto thread_data = DECODER_TRY_ALLOC(try_make_ref_counted<ThreadData>());
 
     auto frame_pool_result = VideoFramePool::create();

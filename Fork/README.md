@@ -16,6 +16,22 @@ conflicts with it.
 | `master` | A plain mirror of upstream `master`. Never committed to here. |
 | `windows-perf` | Upstream plus this fork's changes, one commit per change. Rebased onto `master` regularly. |
 
+### Commits taken from upstream ahead of a rebase
+
+On 7 December 2026 upstream `master` was 1,657 commits ahead of the commit this branch starts from. These were picked
+from it with `git cherry-pick -x`, each under its own message, because they fix what a user sees or close a hole. A
+rebase onto a `master` that holds them drops them. Two needed a change to fit: the test of `718cade1477` names a
+setting this fork lacks, and a test of this fork expected the old place of empty WebGL data.
+
+| What | Commits |
+|---|---|
+| What a page shows | Content inside sticky boxes that vanished (`0c63934064e`, `3b0334c18af`), content under a clip that the planner could not place (`61282053c9f`, from the release branch), layers the window server cannot show, which on Windows logged "Unable to show a sublayer" for every video scrolled out of view and presented frames that changed nothing (`718cade1477`), filters inside SVG images (`853c987bb6c`), scrollbars above positioned boxes (`cabdf7deeff`). |
+| Crashes | Cookie and HSTS writes that fail are tried again (`3fa3fc38162`). |
+| Security | `resource:` URLs are refused to web content and stay inside the resource directory (`621938ed4f5`, `a0ab0fb706c`, from the release branch), font data is copied out of shared memory before it is decoded (`bb8bf7a5d6a`), WebGL data other than pixel values is copied before it is replayed (`71e5c960d2f`). |
+| JavaScript | Five fixes of wrong results in compiled code (`d14e937e9f4`, `9439a090810`, `0f62a5d13d6`, `5b25110567c`, `28a6ff1caed`) and one of modules whose dependencies fail (`a6982b88cd5`). |
+| The event loop on Windows | A loop is woken through its completion port (`3ab6467b082`), and posted events are delivered while Windows runs a message loop of its own, as it does while a window is moved (`3c7b8b437a0`). |
+| WebGL | Empty data no longer loses the context (`83271771e2c`). What is bound is tracked as GL tracks it (`de1fd7b9135`, `4642410964b`, `dcc6313cf5b`, `1ac2d8e109e`, `c8286c7d03e`, `39f3c92fe29`, `93ddd5a5a6b`, `c95b77de362`, `2fc6e43fe07`), and more of WebGL 2 is there: `getIndexedParameter()`, `isQuery()`, `isSampler()`, `isTransformFeedback()`, RED and RG image uploads, uploads from a pixel buffer, `copyTexSubImage3D()` (`282a929b5f2`, `3c9ce46772c`, `3c16ef112d7`, `7f1d1a1ba2d`, `e1a5db7c347`, `bbab194240e`, `840514ff384`). The commits that add their tests came along. |
+
 ## Building on Windows
 
 Needed once: Visual Studio 2022 Build Tools (C++ x64 tools and a Windows SDK), LLVM 22 in `C:\Program Files\LLVM`,
@@ -113,6 +129,11 @@ Runs 32 and 33 (6 December 2026) tested the log of how a page's frames come abou
 longer sends again, and the limit on the worker threads of Windows' video decoders. Run 32 took 63 minutes; run 33
 waited 16 minutes for it and then took 59.
 
+Runs 34 and 35 (6 December 2026) tested the GPU process that is replaced when the driver removes a device, and the
+copy of a WebGL canvas that a 2D canvas makes. Windows passed all 49 groups in run 35, and in run 34 all but the page
+test that times out under the runner's load. Linux failed `RustWorkspace` in both and `TestLibWebView` in run 35; both
+are in the table below.
+
 What failed, and what came of it:
 
 | Failure | Cause | Now |
@@ -120,6 +141,8 @@ What failed, and what came of it:
 | Linux, `TestRequestServer` (passed the run before) | `FileSystem::remove` followed a link to a directory when it removed a tree recursively, emptying the link's target and then failing to remove the link as a directory. `TestResourceMapSandbox` cleans up a folder that holds such a link, and whether that failed depended on the order the file system listed it in. | Fixed in `Libraries/LibFileSystem/FileSystem.cpp`, with a test in `Tests/LibCore/TestLibCoreDirectory.cpp` |
 | Windows, `test-js-jit` | With the JIT on, two of Ladybird's tests near the call stack's limit (`Runtime/long-environment-chain-lookups.js`, `Runtime/reference-text-near-stack-limit.js`) overflow the stack, on this PC as on the runner. The fork changes nothing in LibJS. | Left out on Windows in `fork-ci.yml`; check again after a rebase |
 | Windows, `Text/input/HTML/render-blocking-resource-cancellation.html` timed out | The runner's load: it passes three times in three on this PC | Watched; not left out |
+| Linux, `RustWorkspace` in runs 34 and 35: `a_multi_draw_carries_the_lists_of_its_draws_one_after_the_other` of `libweb_bindings_rust` | A commit taken from upstream gives WebGL data that is empty the empty span, and this fork's test still expected the lists of a multi-draw without draws to start past the end of the payload. The page tests and the Compositor's tests were run for that commit on this PC, and not this crate's | Fixed (commit `fc980fe`) |
+| Linux, `TestLibWebView` in run 35: a page crashed in `view_source_of_source_page` | `navigate_to_a_fragment` verifies that a document without a latest entry is the initial `about:blank`, and the document of the source page was not. That is Ladybird's code, which the fork leaves as it is there. The test passes on this PC, and passed in every run before | Watched |
 | Linux, one media page test in runs 13, 15 and 24: `Text/input/HTML/createImageBitmap-video.html` failed (a pixel's colour) in 13, `Text/input/HTML/media-source-waiting-at-end-of-appended-audio.html` timed out in 15 and again in 24 | Each passed in the other runs, the second in seven of the eight Linux runs since 15; most likely the runner's load | Watched; not left out |
 | Linux build, run 23: `Libraries/LibAudio/PumpThreadPriority.h`, "private field 'm_task' is not used" | Only Windows has something to give back when the audio pump ends, so nothing read the two fields that keep it elsewhere, and Clang refuses such a field when warnings are errors. The build on this PC is the Windows one | Fixed (commit `f7b8fd7`): the fields are marked as possibly unused. Run 24 built |
 | Oxide's launcher, `holds_a_second_launch_until_the_browser_is_up` (run 15) | The test reads the stand-in browser's `runs.jsonl` while it is written, and `writeln!` wrote each line in pieces, so the test read half a line | Fixed in `stable/crates/oxide` (commit `b72e87e`): one write per line, and the tests skip an unfinished last line |

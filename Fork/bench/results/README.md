@@ -1887,6 +1887,30 @@ frame that went on show 2 ms before the tick that replaced it counts as presente
 choice for the ticks takes a frame between two ticks only where the decoder had it too late for its tick.
 `LADYBIRD_VIDEO_DROPPED_COUNT=upstream` counts as before.
 
+### Heavier clips, and a video site
+
+Whether the decoder keeps up is another question than which frame a tick takes, so the scene also played clips
+that cost as much to decode as a video site's: test patterns with noise all over the picture, with sound, two runs
+of 15 seconds each on the 60 Hz monitor with the PC at 65 to 90% CPU.
+
+| Clip | Frames | Left out | Reported dropped | Updates in want of a frame |
+|---|---:|---:|---:|---:|
+| 1920x1080 at 60, VP9 at 6 Mbit/s (`videocadence-detail-1080p60-vp9`) | 902, 902 | 0 | 0 | 0 |
+| 1920x1080 at 60, H.264 (`videocadence-detail-1080p60-h264`) | 902, 902 | 0 | 0 | 0 |
+| 2560x1440 at 60, VP9 at 12 Mbit/s (`videocadence-detail-1440p60-vp9`) | 900, 902 | 0 | 0 | 0 |
+
+Decoding on the processor keeps up at these sizes on this PC: the frames that were lost were lost in the choice,
+not in the decoder.
+
+A film of 60 frames a second, embedded from YouTube and muted, then played for 68 seconds in a window of 1920x1040
+on the 60 Hz monitor, not signed in. The log has 4,099 frames shown and one never shown, in the first second. In
+every second after it, 60 or 61 frames went on show 15.3 to 18.1 ms apart, each 13.9 to 16.1 ms after its time,
+with no update in want of a frame, while the clock of the sound device jumped by up to 10 ms from one update to the
+next.
+
+A run of 90 seconds (`videocadence-long-60hz`) has the same in every second but three: the clip is 30 seconds long
+and plays in a loop, and each time it begins again the time of three frames passes without a new one.
+
 ### Tests
 
 `TestVideoFramePace` (12 tests) gives the pace frames at phases on, before, after and between the ticks, a film, a
@@ -1904,9 +1928,11 @@ into sight.
 ### What this leaves
 
 - **The ticks are a timer's, not the display's.** Which frame a tick takes is settled against the timer, and that is
-  what the change makes even. When the timer's tick falls against the display's own vertical blank is still not
-  known, so a frame can reach the screen a blank later than it was chosen for.
+  what the change makes even. Where the timer's tick falls against the display's own refresh is not known, and
+  wanders. In the run of 90 seconds, away from the clip's loops, the picture on the monitor changed more than 27 ms
+  after the change before it six times, and twice within 8 ms seven times: now and then a frame is on the screen for
+  two refreshes, or for none.
 - **A tick that comes more than a frame late still loses a frame.** Under load the log has seconds with updates 40
   ms apart and one frame never shown.
 - **Rates that do not fit the display** are as before.
-- **What decoding costs** at 1080p and above, and a video site itself, are not measured yet.
+- **A video that plays in a loop** stands for 50 ms where it begins again.

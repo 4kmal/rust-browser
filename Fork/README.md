@@ -79,12 +79,19 @@ own workflows in that folder only run in Ladybird's repository, on paid runners,
 | Windows, third-party libraries | Configures the Release build on `windows-2025`, which builds the libraries into vcpkg's binary cache. |
 | Windows, build and test | Builds everything and runs `ctest`. |
 | Linux, third-party libraries; build and test | The same on `ubuntu-24.04`, in Ladybird's CI image (Ubuntu 26.04, Qt 6.10). |
+| macOS, third-party libraries; build and test | The same on `macos-26` (Apple Silicon, 3 cores, 7 GB), with the runner's Xcode 26 and the tools its image lacks from Homebrew. |
 
 Built from scratch, the libraries take longer than one job may run (six hours), so the library jobs save what they
 finished even when they are cut off, and the next run goes on from there. The repository variable `FORK_CI_MODE` sets
 how far a run goes: `probe` (tools and caches), `deps` (the libraries) or `full` (the default). The runners have no
 graphics processor, so test failures do not fail a run until the tests that need one are known. CI never signs or
 publishes anything. A push waits for the run that is going instead of cancelling it.
+
+After its build, each build-and-test job starts the browser it built on a page that needs no network
+(`ci/proof.html`) and takes a picture of the runner's screen with the window on it (`ci/proof.py`): on Linux a virtual
+screen (`Xvfb`), on macOS and Windows the runner's own. Where no window can be pictured, the browser draws the page
+without one (`--headless=screenshot`) and the picture's facts say so. The picture is kept for 7 days as the artifact
+`proof-<system>`, and Oxide Operations shows the newest of each system. The step never fails a job.
 
 ### Results
 
@@ -156,8 +163,30 @@ lines of the frame log that say why, the page for the bench, the layers for anim
 the moves and scales written with three values. Every group passed in both runs on both systems, 49 on Windows and 105
 on Linux, `TestLibWebView` among them. Run 39 took 74 minutes; run 40 waited for it and took 121 in all.
 
+Runs 41 to 44 (7 December 2026) tested the backdrops under the layers that the window server shows, the smoothed
+corners of rounded clips, the layers inside rounded backdrop filters, and how Oxide Operations finds the test groups
+that failed. Every group passed on Windows in all four (49). On Linux all 105 passed in runs 41, 43 and 44; in run 42
+`TestLibWebView` failed once more.
+
+Run 45 (commit `984b70b`, 7 December 2026) was the first with macOS and with the pictures. All seven jobs passed,
+macOS at its first try: nothing of the fork's code failed to compile there. From the push to the last job it took
+3 hours 9 minutes, nearly all of it macOS building from empty caches:
+
+| | Windows (`windows-2025`, 4 cores) | macOS (`macos-26`, 3 cores) | Linux (`ubuntu-24.04`, Ladybird's CI image) |
+|---|---|---|---|
+| Third-party libraries | 6 min, from the cache | 43 min, from scratch, in one job | 2 min, from the cache |
+| Build | 12 min, 99.9% from the compiler cache | 94 min, from scratch | 8 min, 99.9% from the compiler cache |
+| Tests | 16 min | 49 min | 23 min |
+| Test groups (`ctest`) | 49 of 49 | 106 of 107: `LibWeb`, three page tests of 21,048 (below) | 104 of 105: `LibWeb`, one page test (below) |
+| Picture | The window on the runner's screen. That screen is 1024 by 768 and the window is wider, so the picture cut it off; the step now asks for a larger screen first | The window on the runner's desktop (`screencapture`), 1440 by 1080 | The window on the virtual screen, 1280 by 800 |
+
+The macOS runner had 95 GB of its disk free before the build and 79 GB after it. The repository's Actions cache held
+9.3 GB of its 10 GB after the run; macOS takes 0.9 GB of that (libraries 81 MB, compiler cache 261 MB, Rust's 508 MB,
+which is capped at 1 GB there), and GitHub evicted nothing. When the cache is full it evicts what was used longest
+ago, which is the generation before the newest of some system.
+
 A run that is green did not have to pass its tests: the test steps do not fail a job yet, so each run's totals are read
-from the logs of its two build-and-test jobs.
+from the logs of its build-and-test jobs.
 
 What failed, and what came of it:
 
@@ -170,6 +199,10 @@ What failed, and what came of it:
 | Linux, `TestLibWebView` in runs 35 and 37: a page crashed in `view_source_of_source_page` | `navigate_to_a_fragment` verifies that a document without a latest entry is the initial `about:blank`, and the document of the source page was not. That is Ladybird's code, which the fork leaves as it is there. The test passed in runs 36 and 38 and in every run before 35, so it fails now and then, whatever the commit. Ladybird has since moved the fetching of navigations out of the page process (`9229533f351`, `e8e16c6fd59`), which rewrites the code around this check | Watched; check again after a rebase |
 | Linux, one media page test in runs 13, 15 and 24: `Text/input/HTML/createImageBitmap-video.html` failed (a pixel's colour) in 13, `Text/input/HTML/media-source-waiting-at-end-of-appended-audio.html` timed out in 15 and again in 24 | Each passed in the other runs, the second in seven of the eight Linux runs since 15; most likely the runner's load | Watched; not left out |
 | Linux build, run 23: `Libraries/LibAudio/PumpThreadPriority.h`, "private field 'm_task' is not used" | Only Windows has something to give back when the audio pump ends, so nothing read the two fields that keep it elsewhere, and Clang refuses such a field when warnings are errors. The build on this PC is the Windows one | Fixed (commit `f7b8fd7`): the fields are marked as possibly unused. Run 24 built |
+| macOS, `Ref/input/backdrop-filter-around-nested-scroller.html` (run 45, the first on macOS) | This fork's test. 960 pixels of the frosted card differ from the reference by one level of 255: the blur rounds differently there | Fixed: the test allows one level on up to 2,000 pixels |
+| macOS, `Text/input/navigator-compatibility-mode-exposure.html` (run 45) | Ladybird's test expects a navigator that claims to be WebKit to report 4 or 8 processors, and the engine never reports more than the machine has: the standard macOS runner has 3 | Ladybird's test and code, left as they are; it will fail on this runner until the test allows a machine with fewer than four |
+| macOS, `Ref/input/screenshot-shows-what-a-busy-remote-frame-has-not-painted-yet.html` (run 45) | Ladybird's test of a screenshot that waits for a busy frame of another process: 388 pixels differ from the reference in full. It passes on Windows and Linux; whether the 3-core runner or this fork's compositor is why is not known after one run | Watched; look again after the next macOS runs |
+| Linux, `Text/input/wpt-import/picture-in-picture/mediastream.html` (run 45) | Ladybird's expectation for this imported test is that its one case fails, and in this run it passed. It had not differed in the 19 runs before | Watched; not left out |
 | Oxide's launcher, `holds_a_second_launch_until_the_browser_is_up` (run 15) | The test reads the stand-in browser's `runs.jsonl` while it is written, and `writeln!` wrote each line in pieces, so the test read half a line | Fixed in `stable/crates/oxide` (commit `b72e87e`): one write per line, and the tests skip an unfinished last line |
 
 **The Windows compiler cache.** Every Windows build compiled everything (65 and 67 minutes in runs 6 and 9), while Linux
@@ -279,7 +312,8 @@ $env:LADYBIRD_WEBGL_SYNC = 'finish'; .\Fork\run.ps1 https://threejs.org/examples
 | `stable/` | Oxide, the stable app: its launcher, release tool, cloud feed Worker and `ship.ps1`; see [stable/README.md](stable/README.md). |
 | `ops/` | Oxide Operations, a private dashboard of Fork CI, the stable feed's releases and the installed copies of Oxide (a Cloudflare Worker behind Cloudflare Access); see [ops/README.md](ops/README.md). |
 | `ci/windows-environment.ps1` | Prepares a GitHub Windows runner for `fork-ci.yml`. |
-| `ci/setup/` | Ladybird's CI setup action without its macOS steps, whose third-party action the fork's Actions settings do not allow. Compare it with `.github/actions/setup` after a rebase. |
+| `ci/setup/` | Ladybird's CI setup action without its macOS steps, whose third-party action the fork's Actions settings do not allow; `fork-ci.yml`'s macOS jobs do those steps themselves. Compare it with `.github/actions/setup` after a rebase. |
+| `ci/proof.py`, `ci/proof.html` | Takes the picture of the built browser running on a runner, for `fork-ci.yml`. Not to be run on a PC: it pictures the whole screen. |
 | `bench/` | WebGL benchmark scenes and the tools that record their results; see [bench/README.md](bench/README.md). |
 | `notes/webgpu-trial.md` | What a trial of WebGPU through Dawn showed, what it would cost, and a recommendation. |
 | `trials/webgpu-dawn/` | The trial itself: builds Dawn with the browser's package manager and draws into the browser's kind of shared texture (`.\Fork\trials\webgpu-dawn\build.ps1`). |

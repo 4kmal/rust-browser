@@ -150,6 +150,12 @@ process cut off: every group passed on both systems, 49 on Windows and 105 on Li
 and it now holds the test of that change, which has a GPU process reject a page's first WebGL frame and expects the
 crash page; only Linux builds it, so this run was its first. The run took 91 minutes.
 
+Runs 39 and 40 (6 and 7 December 2026) tested the five commits after that. Run 39 tested the filtered backdrops that
+are kept between frames, and run 40 the head of the four commits about animations that got no layers of their own: the
+lines of the frame log that say why, the page for the bench, the layers for animations over a canvas or a video, and
+the moves and scales written with three values. Every group passed in both runs on both systems, 49 on Windows and 105
+on Linux, `TestLibWebView` among them. Run 39 took 74 minutes; run 40 waited for it and took 121 in all.
+
 A run that is green did not have to pass its tests: the test steps do not fail a job yet, so each run's totals are read
 from the logs of its two build-and-test jobs.
 

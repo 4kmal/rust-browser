@@ -1,10 +1,11 @@
-# Ladybird's .github/actions/setup without its three macOS steps, for Fork CI on Windows and Linux. The fork allows
-# GitHub-owned actions only, and GitHub refuses a composite action that names any other action anywhere in it, even in
-# a step that would be skipped; upstream's names maxim-lobanov/setup-xcode for macOS. After a rebase onto upstream,
+# Ladybird's .github/actions/setup without its three macOS steps, for Fork CI. The fork allows GitHub-owned actions
+# only, and GitHub refuses a composite action that names any other action anywhere in it, even in a step that would be
+# skipped; upstream's names maxim-lobanov/setup-xcode for macOS. The macOS jobs of fork-ci.yml do what those steps did
+# themselves: they use the runner's own Xcode and install the tools with Homebrew. After a rebase onto upstream,
 # compare the two and carry over their other changes:
 #   git diff --no-index .github/actions/setup/action.yml Fork/ci/setup/action.yml
 name: 'Setup action'
-description: 'Sets up shared CI tooling (the fork''s copy, without macOS)'
+description: 'Sets up shared CI tooling (the fork''s copy, without Ladybird''s macOS steps)'
 author: 'Andrew Kaster <akaster@serenityos.org>'
 inputs:
   os:

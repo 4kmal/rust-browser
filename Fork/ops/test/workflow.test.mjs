@@ -7,13 +7,15 @@ import { makeDb } from "./d1.mjs";
 
 const forkCi = readFileSync(new URL("../../../.github/workflows/fork-ci.yml", import.meta.url), "utf8");
 
-test("Fork CI's own workflow: five jobs, and each build waits for its libraries", () => {
+test("Fork CI's own workflow: seven jobs, and each build waits for its libraries", () => {
     assert.deepEqual(parseWorkflowJobs(forkCi), [
         { key: "stable-app", name: "Oxide's launcher and cloud feed", needs: [] },
         { key: "windows-deps", name: "Windows, third-party libraries", needs: [] },
         { key: "windows-build", name: "Windows, build and test", needs: ["windows-deps"] },
         { key: "linux-deps", name: "Linux, third-party libraries", needs: [] },
         { key: "linux-build", name: "Linux, build and test", needs: ["linux-deps"] },
+        { key: "macos-deps", name: "macOS, third-party libraries", needs: [] },
+        { key: "macos-build", name: "macOS, build and test", needs: ["macos-deps"] },
     ]);
 });
 
@@ -99,7 +101,7 @@ test("a run's graph is read once from its workflow file at its commit, without a
     const stub = stubFetch(() => new Response(forkCi));
     try {
         const graph = await ensureGraph(env, "gh-1-1");
-        assert.equal(graph.length, 5);
+        assert.equal(graph.length, 7);
         assert.deepEqual(stub.calls.map((call) => call.url), [`https://raw.githubusercontent.com/4kmal/rust-browser/${SHA}/.github/workflows/fork-ci.yml`]);
         const stored = await env.DB.prepare("SELECT graph_json FROM run WHERE id = 'gh-1-1'").first();
         assert.equal(JSON.parse(stored.graph_json)[2].key, "windows-build");

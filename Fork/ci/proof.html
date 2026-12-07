@@ -1,0 +1,152 @@
+<!doctype html>
+<!-- The page that Fork/ci/proof.py shows in the browser a Fork CI job has just built, to take a picture of it
+     running there. It loads nothing from the network. The two-coloured strip at the top is how proof.py knows that
+     the picture it took shows this page. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Oxide, running on this runner</title>
+<style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: #0b0d10; color: #e6e8eb; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    .strip { display: flex; height: 14px; }
+    .strip span { flex: 1; }
+    .strip .one { background: #ff8a3d; }
+    .strip .two { background: #1fb8a6; }
+    main { max-width: 1040px; margin: 0 auto; padding: 28px 32px 32px; }
+    header { display: flex; align-items: center; gap: 18px; }
+    .mark {
+        width: 64px; height: 64px; border-radius: 18px; flex: none;
+        background: linear-gradient(135deg, #ffb37a 0%, #ff8a3d 45%, #c2410c 100%);
+        display: grid; place-items: center; font-size: 34px; font-weight: 700; color: #1a0d04;
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 10px 24px -10px rgba(255, 138, 61, 0.7);
+    }
+    h1 { margin: 0; font-size: 34px; letter-spacing: -0.03em; line-height: 1.1; }
+    .where { margin: 4px 0 0; color: #8b939e; font-size: 16px; }
+    .where strong { color: #e6e8eb; font-weight: 600; }
+    .grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 26px; }
+    .fact { background: #14171c; border-radius: 12px; padding: 12px 14px; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.05); min-width: 0; }
+    .fact.wide { grid-column: span 4; }
+    .label { font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: #8b939e; font-weight: 600; }
+    .label.gap { margin-top: 12px; }
+    .value { font-size: 17px; font-weight: 600; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .value.mono { font: 500 13px/1.6 ui-monospace, "Cascadia Code", Consolas, monospace; white-space: normal; overflow-wrap: anywhere; }
+    .live { display: grid; grid-template-columns: 300px minmax(0, 1fr) 220px; gap: 12px; margin-top: 12px; }
+    .panel { background: #14171c; border-radius: 12px; padding: 14px; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.05); min-width: 0; }
+    canvas { display: block; width: 272px; height: 150px; border-radius: 8px; background: #0d0f12; margin-top: 8px; }
+    .swatches { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; margin-top: 8px; }
+    .swatches span { height: 44px; border-radius: 8px; }
+    .s1 { background: linear-gradient(180deg, #58a6ff, #1c5cab); }
+    .s2 { background: linear-gradient(180deg, #3fb950, #1a6e2a); }
+    .s3 { background: linear-gradient(180deg, #e3a008, #8a5d00); }
+    .s4 { background: linear-gradient(180deg, #f85149, #9b1c16); }
+    .s5 { background: radial-gradient(circle at 30% 30%, #ffd7b8, #ff8a3d 60%, #7a2d05); }
+    .s6 { background: conic-gradient(#ff8a3d, #1fb8a6, #58a6ff, #ff8a3d); }
+    svg { display: block; margin-top: 10px; width: 100%; height: 56px; }
+    .checks { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+    .checks li { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+    .checks i { width: 10px; height: 10px; border-radius: 50%; background: #5f6772; flex: none; }
+    .checks li.yes i { background: #3fb950; }
+    .checks li.no i { background: #f85149; }
+    footer { margin-top: 16px; color: #5f6772; font-size: 12.5px; }
+</style>
+</head>
+<body>
+<div class="strip"><span class="one"></span><span class="two"></span></div>
+<main>
+    <header>
+        <div class="mark">O</div>
+        <div>
+            <h1>Oxide</h1>
+            <p class="where">Built by Fork CI and running on <strong id="system">this runner</strong></p>
+        </div>
+    </header>
+
+    <div class="grid">
+        <div class="fact"><div class="label">System</div><div class="value" id="os">&mdash;</div></div>
+        <div class="fact"><div class="label">Processor</div><div class="value" id="arch">&mdash;</div></div>
+        <div class="fact"><div class="label">Fork CI run</div><div class="value" id="run">&mdash;</div></div>
+        <div class="fact"><div class="label">Commit</div><div class="value" id="commit">&mdash;</div></div>
+        <div class="fact wide"><div class="label">What the browser says it is</div><div class="value mono" id="agent">JavaScript did not run</div></div>
+    </div>
+
+    <div class="live">
+        <div class="panel">
+            <div class="label">Drawn by a script, on a canvas</div>
+            <canvas id="canvas" width="544" height="300"></canvas>
+        </div>
+        <div class="panel">
+            <div class="label">Drawn by styles</div>
+            <div class="swatches"><span class="s1"></span><span class="s2"></span><span class="s3"></span><span class="s4"></span><span class="s5"></span><span class="s6"></span></div>
+            <div class="label gap">Drawn as vectors</div>
+            <svg viewBox="0 0 400 56" preserveAspectRatio="none" aria-hidden="true">
+                <polyline points="0,44 40,36 80,40 120,22 160,28 200,12 240,20 280,8 320,18 360,6 400,14" fill="none" stroke="#ff8a3d" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+                <circle cx="360" cy="6" r="5" fill="#ff8a3d" stroke="#14171c" stroke-width="2"/>
+            </svg>
+        </div>
+        <div class="panel">
+            <div class="label">Checked as the page loaded</div>
+            <ul class="checks" id="checks"></ul>
+        </div>
+    </div>
+
+    <footer>Loaded at <span id="clock">&mdash;</span> by the page's own clock &middot; window <span id="window">&mdash;</span> &middot; no network is used</footer>
+</main>
+
+<script>
+    // Fork/ci/proof.py puts the job's facts here.
+    const FACTS = /*FACTS*/{};
+</script>
+<script>
+    const set = (id, text) => { document.getElementById(id).textContent = text; };
+    const names = { windows: "Windows", macos: "macOS", linux: "Linux" };
+    const system = names[FACTS.os] || "this runner";
+    set("system", FACTS.runner ? `${system} (${FACTS.runner})` : system);
+    set("os", system);
+    set("arch", FACTS.arch || "unknown");
+    set("run", FACTS.runNumber ? `#${FACTS.runNumber}` : "not in CI");
+    set("commit", FACTS.commit ? FACTS.commit.slice(0, 7) : "unknown");
+    set("agent", navigator.userAgent);
+    set("clock", new Date().toISOString().replace("T", " ").slice(0, 19) + " UTC");
+    set("window", `${window.innerWidth} x ${window.innerHeight}`);
+    document.title = `Oxide on ${system}`;
+
+    const canvas = document.getElementById("canvas");
+    const context = canvas.getContext && canvas.getContext("2d");
+    if (context) {
+        const bars = [0.35, 0.55, 0.42, 0.7, 0.62, 0.88, 0.76, 0.95];
+        bars.forEach((value, index) => {
+            const height = value * 220;
+            const fill = context.createLinearGradient(0, 270 - height, 0, 270);
+            fill.addColorStop(0, "#ffb37a");
+            fill.addColorStop(1, "#c2410c");
+            context.fillStyle = fill;
+            context.fillRect(28 + index * 46, 270 - height, 30, height);
+        });
+        context.strokeStyle = "#1fb8a6";
+        context.lineWidth = 10;
+        context.lineCap = "round";
+        context.beginPath();
+        context.arc(458, 150, 62, -Math.PI / 2, Math.PI * 1.1);
+        context.stroke();
+        context.fillStyle = "#e6e8eb";
+        context.font = "600 30px system-ui, sans-serif";
+        context.textAlign = "center";
+        context.fillText("80%", 458, 161);
+    }
+
+    const tried = (check) => { try { return Boolean(check()); } catch { return false; } };
+    const checks = [
+        ["JavaScript", () => true],
+        ["Canvas", () => context],
+        ["Style grids", () => CSS.supports("display", "grid")],
+        ["Vector graphics", () => document.querySelector("svg") instanceof SVGElement],
+        ["WebAssembly", () => new WebAssembly.Module(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0))],
+        ["Dates and numbers", () => new Intl.NumberFormat("en").format(1234.5) === "1,234.5"],
+    ];
+    document.getElementById("checks").innerHTML = checks
+        .map(([name, check]) => `<li class="${tried(check) ? "yes" : "no"}"><i></i>${name}</li>`)
+        .join("");
+</script>
+</body>
+</html>

@@ -1,6 +1,6 @@
 # The fork's own checks, on GitHub's free standard runners. Ladybird's workflows in this folder only run in Ladybird's
-# repository, on paid runners; this one builds and tests the fork on windows-2025 and ubuntu-24.04, and never signs or
-# publishes anything. See Fork/README.md, "CI".
+# repository, on paid runners; this one builds and tests the fork on windows-2025, ubuntu-24.04 and macos-26, and
+# never signs or publishes anything. See Fork/README.md, "CI".
 #
 # Built from scratch, the third-party libraries take longer than one job may run on these runners. The `deps` jobs
 # only configure, which builds them into vcpkg's binary cache, and save that cache even when they are cut off, so that
@@ -187,6 +187,33 @@ jobs:
         with:
           path: ${{ steps.setup.outputs.sccache_path }}
           key: ${{ steps.cache.outputs.sccache_primary_key }}
+      # A picture of the browser that was just built, running here: Oxide Operations fetches it and shows it as proof
+      # (Fork/ci/proof.py). It comes before the tests so that it does not wait for them, and never fails the job.
+      - name: A picture of Oxide running here
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 6
+        shell: pwsh
+        run: python Fork/ci/proof.py --os windows --runner "windows-2025" --build Build --out Build/proof --debug Build/proof-debug
+      - name: Keep the picture
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: proof-windows
+          path: Build/proof/
+          retention-days: 7
+          if-no-files-found: ignore
+          compression-level: 0
+      - name: Keep the screen that did not show the page
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: proof-debug-windows
+          path: Build/proof-debug/
+          retention-days: 3
+          if-no-files-found: ignore
       - name: Tests
         if: steps.build.outcome == 'success'
         timeout-minutes: 90
@@ -315,6 +342,33 @@ jobs:
         with:
           path: ${{ steps.setup.outputs.sccache_path }}
           key: ${{ steps.cache.outputs.sccache_primary_key }}
+      # A picture of the browser that was just built, running here: Oxide Operations fetches it and shows it as proof
+      # (Fork/ci/proof.py). It comes before the tests so that it does not wait for them, and never fails the job.
+      - name: A picture of Oxide running here
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 6
+        shell: bash
+        run: python3 Fork/ci/proof.py --os linux --runner "ubuntu-24.04, Ladybird's CI image" --build Build --out Build/proof --debug Build/proof-debug
+      - name: Keep the picture
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: proof-linux
+          path: Build/proof/
+          retention-days: 7
+          if-no-files-found: ignore
+          compression-level: 0
+      - name: Keep the screen that did not show the page
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: proof-debug-linux
+          path: Build/proof-debug/
+          retention-days: 3
+          if-no-files-found: ignore
       - name: Start PulseAudio
         shell: bash
         run: pulseaudio --system -D --exit-idle-time=-1 --disallow-module-loading || true
@@ -329,6 +383,199 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: linux-test-results
+          path: Build/Tests/LibWeb/test-web/test-dumps/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # Apple Silicon, on GitHub's standard macOS runner: 3 cores and 7 GB. Ladybird's setup action picks Xcode with an
+  # action that the fork's settings refuse (Fork/ci/setup); the runner's own Xcode is new enough, and the tools that
+  # action installs with Homebrew are installed here. Until macOS has passed once, these two jobs do not fail a run.
+  macos-deps:
+    name: macOS, third-party libraries
+    if: github.repository != 'LadybirdBrowser/ladybird'
+    runs-on: macos-26
+    timeout-minutes: 355
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Runner
+        shell: bash
+        run: sw_vers; sysctl -n hw.ncpu hw.memsize; df -h /; xcodebuild -version; xcrun --find clang
+      - name: Tools the runner lacks
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+        run: |
+          brew unlink openssl@3 || true
+          brew install autoconf autoconf-archive automake bash ccache coreutils libtool nasm ninja pkg-config sccache unzip
+          # The shared cache action turns a list round with `tac`, which macOS has only as coreutils' `gtac`. All of
+          # coreutils on the PATH would put GNU's tools ahead of the system's for the libraries' own builds.
+          mkdir -p "$RUNNER_TEMP/bin"
+          ln -sf "$(brew --prefix)/bin/gtac" "$RUNNER_TEMP/bin/tac"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - uses: ./Fork/ci/setup
+        id: setup
+        with: { os: macOS, arch: arm64, toolchain: Clang, build_preset: Release }
+      # The repository's cache space, 10 GB, is nearly taken by the Windows and Linux caches.
+      - name: A smaller Rust compiler cache
+        shell: bash
+        run: echo "SCCACHE_CACHE_SIZE=1G" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/cache-restore
+        id: cache
+        with:
+          os: macOS
+          arch: arm64
+          toolchain: Clang
+          cache_key_extra: Release
+          ccache_path: ${{ steps.setup.outputs.ccache_path }}
+          sccache_path: ${{ steps.setup.outputs.sccache_path }}
+          vcpkg_cache_path: ${{ steps.setup.outputs.vcpkg_cache_path }}
+      - name: Configure, which builds the third-party libraries
+        id: configure
+        if: env.MODE != 'probe'
+        timeout-minutes: 325
+        shell: bash
+        run: |
+          cmake --preset Release -B Build -DLADYBIRD_BASELINE_CPU_TARGET=ON -DLADYBIRD_ENABLE_UPDATE_CHECK=OFF \
+            -DLADYBIRD_PRODUCT_NAME=Oxide -DLADYBIRD_DATA_DIRECTORY_NAME=Oxide \
+            -DPython3_EXECUTABLE=${{ env.pythonLocation }}/bin/python \
+            -DCMAKE_C_COMPILER="$(xcrun --find clang)" -DCMAKE_CXX_COMPILER="$(xcrun --find clang++)"
+      - name: Save the libraries, also when cut off
+        if: always() && env.MODE != 'probe' && steps.cache.outputs.vcpkg_cache_primary_key != ''
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ steps.setup.outputs.vcpkg_cache_path }}
+          key: ${{ steps.cache.outputs.vcpkg_cache_primary_key }}${{ steps.configure.outcome != 'success' && format('-partial-{0}-{1}', github.run_id, github.run_attempt) || '' }}
+      - name: Check that a cache saves on this branch
+        if: env.MODE == 'probe'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: Fork/ci
+          key: fork-ci-probe-macos-${{ github.run_id }}-${{ github.run_attempt }}
+
+  macos-build:
+    name: macOS, build and test
+    needs: macos-deps
+    if: github.repository != 'LadybirdBrowser/ladybird' && (vars.FORK_CI_MODE || 'full') == 'full'
+    runs-on: macos-26
+    timeout-minutes: 355
+    continue-on-error: true
+    env:
+      # Ninja would start five compiles on three cores, and some of LibWeb's take over a gigabyte each.
+      CMAKE_BUILD_PARALLEL_LEVEL: 3
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Runner
+        shell: bash
+        run: sw_vers; sysctl -n hw.ncpu hw.memsize; df -h /; xcodebuild -version
+      - name: Tools the runner lacks
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+        run: |
+          brew unlink openssl@3 || true
+          brew install autoconf autoconf-archive automake bash ccache coreutils libtool nasm ninja pkg-config sccache unzip
+          # The shared cache action turns a list round with `tac`, which macOS has only as coreutils' `gtac`. All of
+          # coreutils on the PATH would put GNU's tools ahead of the system's for the libraries' own builds.
+          mkdir -p "$RUNNER_TEMP/bin"
+          ln -sf "$(brew --prefix)/bin/gtac" "$RUNNER_TEMP/bin/tac"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - uses: ./Fork/ci/setup
+        id: setup
+        with: { os: macOS, arch: arm64, toolchain: Clang, build_preset: Release }
+      # The repository's cache space, 10 GB, is nearly taken by the Windows and Linux caches.
+      - name: A smaller Rust compiler cache
+        shell: bash
+        run: echo "SCCACHE_CACHE_SIZE=1G" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/cache-restore
+        id: cache
+        with:
+          os: macOS
+          arch: arm64
+          toolchain: Clang
+          cache_key_extra: Release
+          ccache_path: ${{ steps.setup.outputs.ccache_path }}
+          sccache_path: ${{ steps.setup.outputs.sccache_path }}
+          vcpkg_cache_path: ${{ steps.setup.outputs.vcpkg_cache_path }}
+      - name: Configure
+        shell: bash
+        run: |
+          cmake --preset Release -B Build -DLADYBIRD_BASELINE_CPU_TARGET=ON -DLADYBIRD_ENABLE_UPDATE_CHECK=OFF \
+            -DLADYBIRD_PRODUCT_NAME=Oxide -DLADYBIRD_DATA_DIRECTORY_NAME=Oxide \
+            -DPython3_EXECUTABLE=${{ env.pythonLocation }}/bin/python \
+            -DCMAKE_C_COMPILER="$(xcrun --find clang)" -DCMAKE_CXX_COMPILER="$(xcrun --find clang++)"
+      - name: Build
+        id: build
+        timeout-minutes: 300
+        shell: bash
+        run: cmake --build Build
+      - name: Room left on the disk
+        if: always()
+        shell: bash
+        run: df -h /; du -sh Build 2>/dev/null || true
+      # Only a build that finished has used all of the cache it needs. One that failed or was cancelled keeps the whole
+      # cache; otherwise the next run would start from the part it reached.
+      - name: Keep only the compiler cache this build used
+        if: always()
+        shell: bash
+        env: { CCACHE_DIR: '${{ steps.setup.outputs.ccache_path }}', BUILD: '${{ steps.build.outcome }}' }
+        run: |
+          if [ "$BUILD" = success ]; then ccache --evict-older-than=1d; fi
+          ccache -sv; sccache --stop-server || true
+      - name: Save the compiler caches
+        if: always() && steps.cache.outputs.ccache_primary_key != ''
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ steps.setup.outputs.ccache_path }}
+          key: ${{ steps.cache.outputs.ccache_primary_key }}
+      - name: Save the Rust compiler cache
+        if: always() && steps.cache.outputs.sccache_primary_key != ''
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ steps.setup.outputs.sccache_path }}
+          key: ${{ steps.cache.outputs.sccache_primary_key }}
+      # A picture of the browser that was just built, running here: Oxide Operations fetches it and shows it as proof
+      # (Fork/ci/proof.py). It comes before the tests so that it does not wait for them, and never fails the job.
+      - name: A picture of Oxide running here
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 6
+        shell: bash
+        run: python3 Fork/ci/proof.py --os macos --runner "macos-26" --build Build --out Build/proof --debug Build/proof-debug
+      - name: Keep the picture
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: proof-macos
+          path: Build/proof/
+          retention-days: 7
+          if-no-files-found: ignore
+          compression-level: 0
+      - name: Keep the screen that did not show the page
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: proof-debug-macos
+          path: Build/proof-debug/
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Tests
+        if: steps.build.outcome == 'success'
+        timeout-minutes: 90
+        continue-on-error: true
+        shell: bash
+        run: ctest --test-dir Build --output-on-failure --timeout 1800 -E 'LibWebAccessibilityBridge|AccessibilityBridgeMac'
+      - name: Keep the test results
+        if: always() && steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: macos-test-results
           path: Build/Tests/LibWeb/test-web/test-dumps/
           retention-days: 7
           if-no-files-found: ignore

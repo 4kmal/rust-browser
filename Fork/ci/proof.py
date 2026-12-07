@@ -302,6 +302,28 @@ def start_virtual_screen(home, env):
     return xvfb, frames / "Xvfb_screen0"
 
 
+def widen_screen(system):
+    """Makes a hosted Windows runner's screen wide enough for the browser's window. Only ever on a runner."""
+    # NB: That screen is 1024 x 768, and the window is wider, so a picture of it would cut the window off. Windows
+    #     Server can change its screen's size; where it cannot, the picture shows what fits.
+    if system != "windows" or os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    for width, height in ((1440, 900), (1600, 900), (1920, 1080)):
+        resize = f"Set-DisplayResolution -Width {width} -Height {height} -Force"
+        command = ["powershell", "-NoProfile", "-Command", resize]
+        try:
+            done = subprocess.run(command, capture_output=True, text=True, timeout=45)
+        except Exception as error:  # noqa: BLE001
+            say(f"could not change the screen's size: {error}")
+            return
+        if done.returncode == 0 and not done.stderr.strip():
+            say(f"The runner's screen is now {width} x {height}")
+            time.sleep(3)
+            return
+        answer = (done.stderr or done.stdout).strip()[:200]
+        say(f"The runner's screen does not take {width} x {height}: {answer}")
+
+
 def look_at_screen(system, home, frames):
     """A picture of the screen as it is now: (width, height, channels, pixels, the file it is in or None)."""
     if system == "linux":
@@ -347,6 +369,7 @@ def picture_of_window(system, browser, page, home, out, debug, env):
         screen, frames = start_virtual_screen(home, env)
         if shutil.which("dbus-run-session"):
             command = ["dbus-run-session", "--"] + command
+    widen_screen(system)
     log_path = home / "browser.log"
     log = open(log_path, "wb")
     process = start(command, env, log)

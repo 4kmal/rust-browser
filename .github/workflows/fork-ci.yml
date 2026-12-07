@@ -389,13 +389,12 @@ jobs:
 
   # Apple Silicon, on GitHub's standard macOS runner: 3 cores and 7 GB. Ladybird's setup action picks Xcode with an
   # action that the fork's settings refuse (Fork/ci/setup); the runner's own Xcode is new enough, and the tools that
-  # action installs with Homebrew are installed here. Until macOS has passed once, these two jobs do not fail a run.
+  # action installs with Homebrew are installed here.
   macos-deps:
     name: macOS, third-party libraries
     if: github.repository != 'LadybirdBrowser/ladybird'
     runs-on: macos-26
     timeout-minutes: 355
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Runner
@@ -461,7 +460,6 @@ jobs:
     if: github.repository != 'LadybirdBrowser/ladybird' && (vars.FORK_CI_MODE || 'full') == 'full'
     runs-on: macos-26
     timeout-minutes: 355
-    continue-on-error: true
     env:
       # Ninja would start five compiles on three cores, and some of LibWeb's take over a gigabyte each.
       CMAKE_BUILD_PARALLEL_LEVEL: 3

@@ -17,7 +17,9 @@
                 + `buildID ${"buildID" in navigator ? navigator.buildID : "absent"}, oscpu ${"oscpu" in navigator ? `${navigator.userAgent.includes(navigator.oscpu) ? "within" : "outside"} the User-Agent` : "absent"}, `
                 + `taintEnabled ${typeof navigator.taintEnabled}, vendor ${JSON.stringify(navigator.vendor)}, `
                 + `hardwareConcurrency ${mode === "webkit"
-                    ? `capped ${[4, 8].includes(navigator.hardwareConcurrency) && navigator.hardwareConcurrency <= logicalProcessors}`
+                    // 8 on a machine with eight or more logical processors and 4 on the rest, but never more than
+                    // the machine has: a machine with three reports three.
+                    ? `capped ${navigator.hardwareConcurrency === Math.min(logicalProcessors, logicalProcessors < 8 ? 4 : 8)}`
                     : `real ${navigator.hardwareConcurrency === logicalProcessors}`}`);
             iframe.remove();
         };

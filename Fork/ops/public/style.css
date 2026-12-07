@@ -157,8 +157,9 @@ section { margin-top: 30px; }
 .grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 @media (max-width: 1100px) {
     .grid.three, .grid.two { grid-template-columns: minmax(0, 1fr); }
-    .top { grid-template-columns: minmax(0, 1fr); }
-    .live { justify-self: start; }
+    /* The header stays one short row while it is pinned: its name left, the state right, no description. */
+    .top { grid-template-columns: auto auto; justify-content: space-between; padding-top: 14px; padding-bottom: 12px; }
+    .top .lede { display: none; }
 }
 
 .card { display: flex; flex-direction: column; min-width: 0; }
@@ -411,7 +412,8 @@ table.runs { width: 100%; border-collapse: collapse; }
 
 /* In a narrow window the header scrolls away with the page instead of covering a fifth of it. */
 @media (max-width: 760px) {
-    .top { position: static; grid-template-columns: minmax(0, 1fr); padding: 16px; }
+    .top { position: static; grid-template-columns: minmax(0, 1fr); justify-content: stretch; padding: 16px; }
+    .top .lede { display: block; }
     .live { justify-self: start; flex-wrap: wrap; }
     main { padding-left: 16px; padding-right: 16px; }
     [id$="-title"] { scroll-margin-top: 12px; }

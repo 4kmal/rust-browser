@@ -108,7 +108,10 @@
     set("commit", FACTS.commit ? FACTS.commit.slice(0, 7) : "unknown");
     set("agent", navigator.userAgent);
     set("clock", new Date().toISOString().replace("T", " ").slice(0, 19) + " UTC");
-    set("window", `${window.innerWidth} x ${window.innerHeight}`);
+    // The page can load before its window has a size (macOS said 0 x 0), so the size follows the window.
+    const size = () => set("window", `${window.innerWidth} x ${window.innerHeight}`);
+    size();
+    window.addEventListener("resize", size);
     document.title = `Oxide on ${system}`;
 
     const canvas = document.getElementById("canvas");

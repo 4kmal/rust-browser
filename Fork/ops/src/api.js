@@ -1,6 +1,8 @@
 // What the page reads. Everything comes from D1; GitHub and the feed bucket are only read by the reconcile and the
 // feed sync, which these requests start in the background when their leases allow. The one exception is a run's
 // graph, read once from its workflow file the first time the page shows the run (see workflow.js).
+//
+// The pictures that Fork CI's jobs take of the browser they built are served from D1 too (proofImage).
 
 import { compareCommits } from "./github.js";
 import { currentSeq, getState, getStateJson } from "./store.js";
@@ -9,6 +11,13 @@ import { ensureGraph } from "./workflow.js";
 
 const DEV_BRANCH = "windows-perf";
 const CI_WORKFLOW = "Fork CI";
+
+// The systems Fork CI builds Oxide for, in the order the page shows them.
+export const PLATFORMS = ["windows", "macos", "linux"];
+// The systems that have a stable release: the launcher and the update feed are for Windows.
+const STABLE_ON = ["windows"];
+// A picture is asked for by the id of the job that took it.
+const PROOF_ID = /^gh-\d{1,20}$/;
 const RUN_FIELDS =
     "id, source, run_number, workflow, title, event, branch, commit_sha, status, conclusion, created_at, started_at, completed_at, html_url, release_id, summary_json, graph_json";
 const JOB_FIELDS =
@@ -144,27 +153,69 @@ async function notShipped(env, db, live) {
     return { source: "pushes", commits: rows.results, aheadBy: Number(count.count) };
 }
 
-async function platform(db, os) {
+// One system's card: its stable release (Windows only), its newest builds in Fork CI, and the newest picture of the
+// browser running on its runner. A build of the commit that the live release was built from is marked `live`.
+async function platform(db, os, live, proof) {
     const jobs = await db
         .prepare(
             "SELECT job.id, job.run_id, job.name, job.status, job.conclusion, job.started_at, job.completed_at, job.html_url, job.tests_json, job.tests_checked, " +
-                "run.commit_sha, run.title, run.branch, run.run_number, run.html_url AS run_url FROM job JOIN run ON run.id = job.run_id " +
-                "WHERE job.os = ?1 AND job.name LIKE '%build and test%' ORDER BY COALESCE(job.started_at, run.created_at) DESC LIMIT 6",
+                "job.proof_checked, run.commit_sha, run.title, run.branch, run.run_number, run.html_url AS run_url FROM job JOIN run ON run.id = job.run_id " +
+                "WHERE job.os = ?1 AND job.name LIKE '%build and test%' ORDER BY COALESCE(job.started_at, run.created_at) DESC LIMIT 3",
         )
         .bind(os)
         .all();
-    const libraries = await db
-        .prepare(
-            "SELECT job.id, job.run_id, job.status, job.conclusion, job.started_at, job.completed_at, job.html_url FROM job " +
-                "WHERE job.os = ?1 AND job.name LIKE '%third-party%' ORDER BY COALESCE(job.started_at, '0') DESC LIMIT 1",
-        )
-        .bind(os)
-        .first();
     const rows = jobs.results.map((row) => {
         const { tests_json, ...rest } = row;
-        return { ...rest, tests: parse(tests_json) };
+        return { ...rest, tests: parse(tests_json), live: Boolean(live?.commit_sha && rest.commit_sha === live.commit_sha) };
     });
-    return { latest: rows[0] || null, history: rows, libraries: libraries || null };
+    return {
+        os,
+        stable: STABLE_ON.includes(os) ? { supported: true, live: live || null } : { supported: false },
+        latest: rows[0] || null,
+        history: rows,
+        proof: proof || null,
+    };
+}
+
+// The newest picture of each system, without the picture itself.
+async function newestProofs(db) {
+    const rows = await db
+        .prepare(
+            "SELECT job_id, run_id, os, run_number, commit_sha, job_started_at, taken_at, mode, content_type, width, height, bytes, meta_json " +
+                "FROM proof ORDER BY job_started_at DESC LIMIT 30",
+        )
+        .all();
+    const newest = {};
+    for (const row of rows.results) {
+        if (newest[row.os]) continue;
+        const { meta_json, ...rest } = row;
+        newest[row.os] = { ...rest, meta: parse(meta_json, {}), url: `/api/proof/${row.job_id}` };
+    }
+    return newest;
+}
+
+// What D1 hands back for a BLOB: an array of numbers. (The tests' SQLite gives bytes.)
+export function bytesOf(value) {
+    if (value instanceof Uint8Array) return value;
+    if (value instanceof ArrayBuffer) return new Uint8Array(value);
+    if (Array.isArray(value)) return Uint8Array.from(value);
+    return null;
+}
+
+// A job's picture. It never changes once stored, so the browser may keep it.
+export async function proofImage(env, request, id) {
+    const row = PROOF_ID.test(id) ? await env.DB.prepare("SELECT content_type, sha256, image FROM proof WHERE job_id = ?1").bind(id).first() : null;
+    const bytes = row ? bytesOf(row.image) : null;
+    if (!bytes) return json({ error: "no such picture" }, 404);
+    const headers = {
+        "Cache-Control": "private, max-age=31536000, immutable",
+        ETag: `"${row.sha256}"`,
+        "Cross-Origin-Resource-Policy": "same-origin",
+    };
+    if (request.headers.get("If-None-Match") === headers.ETag) return new Response(null, { status: 304, headers });
+    return new Response(bytes, {
+        headers: { ...headers, "Content-Type": row.content_type === "image/jpeg" ? "image/jpeg" : "image/png", "Content-Disposition": "inline" },
+    });
 }
 
 export async function overview(env) {
@@ -210,6 +261,11 @@ export async function overview(env) {
     });
     const inFlight = await db.prepare("SELECT COUNT(*) AS count FROM run WHERE status IN ('queued', 'in_progress')").first();
 
+    const liveRelease = live ? { ...live, ship: shipOf(live.id) } : null;
+    const proofs = await newestProofs(db);
+    const platforms = {};
+    for (const os of PLATFORMS) platforms[os] = await platform(db, os, liveRelease, proofs[os]);
+
     return json({
         generatedAt: nowIso(),
         seq: await currentSeq(db),
@@ -224,7 +280,7 @@ export async function overview(env) {
         },
         github: { reconciledAt: await getState(db, "github_reconciled_at"), rate: await getStateJson(db, "github_rate") },
         stable: {
-            live: live ? { ...live, ship: shipOf(live.id) } : null,
+            live: liveRelease,
             shipping: shipping ? { ...shipping, jobs: await jobsOf(db, shipping.id) } : null,
             notShipped: await notShipped(env, db, live),
             history: releases.map((release) => ({ ...release, ship: shipOf(release.id), live: release.id === liveId })),
@@ -233,7 +289,7 @@ export async function overview(env) {
         pipeline,
         usual: await usualTimes(db),
         pcs,
-        platforms: { windows: await platform(db, "windows"), linux: await platform(db, "linux") },
+        platforms,
         feed: { stats: await getStateJson(db, "feed_stats"), syncedAt: await getState(db, "feed_synced_at") },
     });
 }
@@ -258,7 +314,7 @@ export async function runs(env, url) {
     else if (status === "failure") where.push("(conclusion IN ('failure', 'timed_out') OR status = 'lost')");
     else if (status === "cancelled") where.push("conclusion IN ('cancelled', 'skipped')");
     const os = url.searchParams.get("os");
-    if (os === "windows" || os === "linux") add("EXISTS (SELECT 1 FROM job WHERE job.run_id = run.id AND job.os = ?)", os);
+    if (PLATFORMS.includes(os)) add("EXISTS (SELECT 1 FROM job WHERE job.run_id = run.id AND job.os = ?)", os);
     const branch = url.searchParams.get("branch");
     if (branch && branch.length <= 100) add("branch = ?", branch);
 
@@ -309,8 +365,6 @@ export async function changes(env, url) {
 
 // ---- trends ----
 
-const PLATFORMS = ["windows", "linux"];
-
 function stepSeconds(job, pattern) {
     const step = (job?.steps || []).find((candidate) => pattern.test(candidate.name || ""));
     return step ? secondsBetween(step.started_at, step.completed_at) : null;
@@ -328,7 +382,7 @@ export function trendsFrom(runs, jobs, ships, now = Date.now()) {
     for (const job of jobs) jobsByRun.set(job.run_id, [...(jobsByRun.get(job.run_id) || []), job]);
 
     const failures = new Map();
-    const testedRuns = { windows: 0, linux: 0 };
+    const testedRuns = Object.fromEntries(PLATFORMS.map((os) => [os, 0]));
     const rows = runs.map((run) => {
         const runJobs = jobsByRun.get(run.id) || [];
         const platforms = {};

@@ -129,8 +129,9 @@ function failedTests(tests) {
 function progressBar(job, typical, now) {
     if (!job.started_at || !typical) return "";
     const elapsed = seconds(job.started_at, null, now) ?? 0;
-    const width = Math.min(100, (elapsed / typical) * 100).toFixed(1);
-    return `<svg class="gbar" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true"><rect class="gbar-track" width="100" height="4" rx="2"></rect><rect class="gbar-fill${elapsed > typical ? " over" : ""}" width="${width}" height="4" rx="2" data-bar-since="${esc(job.started_at)}" data-bar-typical="${typical}"></rect></svg>`;
+    // NB: The bar takes its length when it goes into the page and every second after (dom.js, fillRunning), so the
+    //     HTML here does not change as time passes.
+    return `<span class="gbar" aria-hidden="true"><span class="gbar-fill${elapsed > typical ? " over" : ""}" data-bar-since="${esc(job.started_at)}" data-bar-typical="${typical}"></span></span>`;
 }
 
 function nodeHtml(node, layout, { run, usual, now, ...options }) {
@@ -261,16 +262,5 @@ export function mountGraphs() {
     for (const graph of graphs) {
         drawLinks(graph);
         observer?.observe(graph);
-    }
-}
-
-// Moves the progress bars of running jobs on; called every second.
-export function tickBars(now = Date.now()) {
-    for (const bar of document.querySelectorAll("[data-bar-since]")) {
-        const typical = Number(bar.dataset.barTypical);
-        const elapsed = seconds(bar.dataset.barSince, null, now) ?? 0;
-        if (!typical) continue;
-        bar.setAttribute("width", Math.min(100, (elapsed / typical) * 100).toFixed(1));
-        bar.classList.toggle("over", elapsed > typical);
     }
 }

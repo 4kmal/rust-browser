@@ -15,6 +15,8 @@ globalThis.fetch = async (url) => {
 function normalize(value) {
     if (value === undefined) return null;
     if (typeof value === "boolean") return value ? 1 : 0;
+    // D1 takes an ArrayBuffer for a BLOB; Node's SQLite wants a view of one.
+    if (value instanceof ArrayBuffer) return new Uint8Array(value);
     return value;
 }
 

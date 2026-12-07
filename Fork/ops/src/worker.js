@@ -4,11 +4,12 @@
 //   /hooks/github     GitHub's webhook, checked with GITHUB_WEBHOOK_SECRET          (Access lets it through)
 //   /ingest/ship      ship.ps1's progress, with the ingest token                      (Access lets it through)
 //   /ingest/checkin   installed copies of Oxide, with their feed tokens                (Access lets it through)
-//   /api/...          what the page reads: overview, runs, run/<id>, trends, events, changes  (Cloudflare Access)
+//   /api/...          what the page reads: overview, runs, run/<id>, trends, events, changes,
+//                     and proof/<job id>, a job's picture of the browser it built        (Cloudflare Access)
 //   everything else   the page itself, from ./public                                   (Cloudflare Access)
 
 import { checkAccess } from "./access.js";
-import { changes, events, overview, runDetail, runs, trends } from "./api.js";
+import { changes, events, overview, proofImage, runDetail, runs, trends } from "./api.js";
 import { syncFeed } from "./feed.js";
 import { handleWebhook, reconcile } from "./github.js";
 import { handleCheckin, handleShip } from "./ingest.js";
@@ -25,6 +26,15 @@ function withSecurityHeaders(response) {
     const headers = new Headers(response.headers);
     for (const [name, value] of Object.entries(SECURITY_HEADERS)) headers.set(name, value);
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
+// What follows `prefix` in a path; '' for one that is not encoded properly, which names nothing.
+function lastPart(pathname, prefix) {
+    try {
+        return decodeURIComponent(pathname.slice(prefix.length)).slice(0, 80);
+    } catch {
+        return "";
+    }
 }
 
 function backgroundRefresh(env, ctx, inFlight) {
@@ -50,7 +60,8 @@ async function page(request, env, ctx) {
     if (url.pathname === "/api/runs") return runs(env, url);
     if (url.pathname === "/api/trends") return trends(env, url);
     if (url.pathname === "/api/events") return events(env, url);
-    if (url.pathname.startsWith("/api/run/")) return runDetail(env, decodeURIComponent(url.pathname.slice("/api/run/".length)).slice(0, 80));
+    if (url.pathname.startsWith("/api/run/")) return runDetail(env, lastPart(url.pathname, "/api/run/"));
+    if (url.pathname.startsWith("/api/proof/")) return proofImage(env, request, lastPart(url.pathname, "/api/proof/"));
     if (url.pathname === "/api/changes") {
         const response = await changes(env, url);
         const body = await response.clone().json();

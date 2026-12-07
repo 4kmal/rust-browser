@@ -14,6 +14,18 @@ async function readJson(bucket, key) {
     }
 }
 
+// The package's file name and SHA-256 as a manifest gives them; '' for a manifest that has none, so that it is not
+// read again.
+function packageName(manifest) {
+    const name = manifest.package?.name;
+    return typeof name === "string" && /^[A-Za-z0-9._-]{1,80}$/.test(name) ? name : "";
+}
+
+function packageHash(manifest) {
+    const hash = manifest.package?.sha256;
+    return typeof hash === "string" && /^[0-9a-f]{64}$/i.test(hash) ? hash.toLowerCase() : "";
+}
+
 export async function syncFeed(env, { minimumSeconds = 60 } = {}) {
     if (!env.FEED) return { skipped: "no feed bucket bound" };
     const db = env.DB;
@@ -24,12 +36,26 @@ export async function syncFeed(env, { minimumSeconds = 60 } = {}) {
     const ids = Array.isArray(index?.releases) ? index.releases.map((release) => release.id).filter((id) => RELEASE_ID.test(id)) : [];
 
     let changed = false;
+    // Releases that were stored before their package's name and hash were kept get them from their manifest, a few
+    // at a time.
+    let packagesToRead = 2;
     for (const id of ids) {
-        const known = await db.prepare("SELECT id, in_feed FROM release WHERE id = ?1").bind(id).first();
+        const known = await db.prepare("SELECT id, in_feed, package_sha256 FROM release WHERE id = ?1").bind(id).first();
         if (known) {
             if (!known.in_feed) {
                 await db.prepare("UPDATE release SET in_feed = 1, change_seq = ?2 WHERE id = ?1").bind(id, await nextSeq(db)).run();
                 changed = true;
+            }
+            if (known.package_sha256 === null && packagesToRead > 0) {
+                packagesToRead -= 1;
+                const manifest = await readJson(env.FEED, `releases/${id}/manifest.json`);
+                if (manifest) {
+                    await db
+                        .prepare("UPDATE release SET package_name = ?2, package_sha256 = ?3, change_seq = ?4 WHERE id = ?1")
+                        .bind(id, packageName(manifest), packageHash(manifest), await nextSeq(db))
+                        .run();
+                    changed = true;
+                }
             }
             continue;
         }
@@ -37,8 +63,8 @@ export async function syncFeed(env, { minimumSeconds = 60 } = {}) {
         if (!manifest) continue;
         await db
             .prepare(
-                "INSERT INTO release (id, commit_sha, branch, product_version, dirty, published_at, notes_json, size, in_feed, change_seq) " +
-                    "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9) ON CONFLICT(id) DO NOTHING",
+                "INSERT INTO release (id, commit_sha, branch, product_version, dirty, published_at, notes_json, size, package_name, package_sha256, in_feed, change_seq) " +
+                    "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11) ON CONFLICT(id) DO NOTHING",
             )
             .bind(
                 id,
@@ -49,6 +75,8 @@ export async function syncFeed(env, { minimumSeconds = 60 } = {}) {
                 typeof manifest.publishedAt === "string" ? manifest.publishedAt : null,
                 JSON.stringify(Array.isArray(manifest.notes) ? manifest.notes.slice(0, 50) : []),
                 Number(manifest.package?.size) || null,
+                packageName(manifest),
+                packageHash(manifest),
                 await nextSeq(db),
             )
             .run();

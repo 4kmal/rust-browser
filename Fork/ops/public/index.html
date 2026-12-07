@@ -10,6 +10,7 @@
     <script type="module" src="/app.js"></script>
 </head>
 <body>
+    <!-- Every section starts as a skeleton of its own shape; app.js writes the real content over it (dom.js, setHtml). -->
     <header class="top">
         <div class="brand">
             <img src="/favicon.svg" alt="" width="28" height="28">
@@ -34,9 +35,68 @@
                 <p class="muted small">A ship publishes to the stable feed; installed copies take it on Restart to update. Every push to windows-perf runs Fork CI.</p>
             </div>
             <div class="grid three">
-                <article class="card" id="stable"></article>
-                <article class="card" id="dev"></article>
-                <article class="card" id="pcs"></article>
+                <article class="card" id="stable" aria-busy="true">
+                    <div class="card-head"><span class="bones" aria-hidden="true"><i class="bone h-14 w-30"></i><i class="bone w-60"></i></span></div>
+                    <div class="part"><span class="bones" aria-hidden="true"><i class="bone w-20"></i><i class="bone h-14 w-90"></i><i class="bone w-50"></i></span></div>
+                    <div class="part"><span class="bones" aria-hidden="true"><i class="bone w-20"></i><i class="bone w-70"></i></span></div>
+                    <div class="part"><span class="bones" aria-hidden="true"><i class="bone w-20"></i><i class="bone w-90"></i><i class="bone w-80"></i><i class="bone w-90"></i></span></div>
+                </article>
+                <article class="card" id="dev" aria-busy="true">
+                    <div class="card-head"><span class="bones" aria-hidden="true"><i class="bone h-14 w-30"></i><i class="bone w-60"></i></span></div>
+                    <div class="part"><span class="bones" aria-hidden="true"><i class="bone w-20"></i><i class="bone h-14 w-90"></i><i class="bone w-50"></i></span></div>
+                    <div class="part"><span class="bones" aria-hidden="true"><i class="bone w-20"></i><i class="bone w-70"></i></span></div>
+                    <div class="part"><span class="bones" aria-hidden="true"><i class="bone w-20"></i><i class="bone w-90"></i><i class="bone w-80"></i><i class="bone w-90"></i></span></div>
+                </article>
+                <article class="card" id="pcs" aria-busy="true">
+                    <div class="card-head"><span class="bones" aria-hidden="true"><i class="bone h-14 w-30"></i><i class="bone w-60"></i></span></div>
+                    <div class="part"><span class="bones" aria-hidden="true"><i class="bone w-20"></i><i class="bone h-14 w-90"></i><i class="bone w-50"></i></span></div>
+                    <div class="part"><span class="bones" aria-hidden="true"><i class="bone w-20"></i><i class="bone w-70"></i></span></div>
+                    <div class="part"><span class="bones" aria-hidden="true"><i class="bone w-20"></i><i class="bone w-90"></i><i class="bone w-80"></i><i class="bone w-90"></i></span></div>
+                </article>
+            </div>
+        </section>
+
+        <section aria-labelledby="desktop-title">
+            <div class="section-head">
+                <h2 id="desktop-title">Desktop builds</h2>
+                <p class="muted small">Oxide on each system: its stable release where there is one, the newest Fork CI build and its tests, and a picture of the browser running on that system's runner. Click a picture to see it whole.</p>
+            </div>
+            <div class="panel">
+                <div class="desktop">
+                    <article class="os-card" aria-labelledby="os-windows-name">
+                        <header class="os-head">
+                            <span class="os-tile" aria-hidden="true"><svg viewBox="0 0 20 20"><rect x="3" y="3" width="14" height="14" rx="2"></rect><path d="M10 3v14M3 10h14"></path></svg></span>
+                            <div class="os-names"><h3 id="os-windows-name">Windows</h3><div class="small muted">x64 · windows-2025</div></div>
+                            <span class="badge live">Stable release</span>
+                        </header>
+                        <div class="os-row os-stable" id="os-windows-stable" aria-busy="true"><span class="bones" aria-hidden="true"><i class="bone w-20"></i><i class="bone h-14 w-80"></i><i class="bone w-60"></i></span></div>
+                        <div class="os-row os-build" id="os-windows-build" aria-busy="true"><span class="bones" aria-hidden="true"><i class="bone w-30"></i><i class="bone h-14 w-90"></i><i class="bone w-70"></i><i class="bone w-50"></i></span></div>
+                        <div class="os-row os-shot" id="os-windows-shot" aria-busy="true"><span class="bones" aria-hidden="true"><i class="bone w-30"></i></span><div class="shot is-loading"></div><span class="bones" aria-hidden="true"><i class="bone w-60"></i></span></div>
+                        <div class="os-row os-history" id="os-windows-history" aria-busy="true"><span class="bones" aria-hidden="true"><i class="bone w-20"></i><i class="bone h-14 w-100"></i><i class="bone h-14 w-100"></i><i class="bone h-14 w-100"></i></span></div>
+                    </article>
+                    <article class="os-card" aria-labelledby="os-macos-name">
+                        <header class="os-head">
+                            <span class="os-tile" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M7.5 7.5H12.5V12.5H7.5Z"></path><path d="M7.5 7.5V5.5a2 2 0 1 0 -2 2H7.5"></path><path d="M12.5 7.5H14.5a2 2 0 1 0 -2 -2V7.5"></path><path d="M12.5 12.5V14.5a2 2 0 1 0 2 -2H12.5"></path><path d="M7.5 12.5H5.5a2 2 0 1 0 2 2V12.5"></path></svg></span>
+                            <div class="os-names"><h3 id="os-macos-name">macOS</h3><div class="small muted">Apple Silicon · macos-26</div></div>
+                            <span class="badge">Fork CI builds</span>
+                        </header>
+                        <div class="os-row os-stable" id="os-macos-stable" aria-busy="true"><span class="bones" aria-hidden="true"><i class="bone w-20"></i><i class="bone h-14 w-80"></i><i class="bone w-60"></i></span></div>
+                        <div class="os-row os-build" id="os-macos-build" aria-busy="true"><span class="bones" aria-hidden="true"><i class="bone w-30"></i><i class="bone h-14 w-90"></i><i class="bone w-70"></i><i class="bone w-50"></i></span></div>
+                        <div class="os-row os-shot" id="os-macos-shot" aria-busy="true"><span class="bones" aria-hidden="true"><i class="bone w-30"></i></span><div class="shot is-loading"></div><span class="bones" aria-hidden="true"><i class="bone w-60"></i></span></div>
+                        <div class="os-row os-history" id="os-macos-history" aria-busy="true"><span class="bones" aria-hidden="true"><i class="bone w-20"></i><i class="bone h-14 w-100"></i><i class="bone h-14 w-100"></i><i class="bone h-14 w-100"></i></span></div>
+                    </article>
+                    <article class="os-card" aria-labelledby="os-linux-name">
+                        <header class="os-head">
+                            <span class="os-tile" aria-hidden="true"><svg viewBox="0 0 20 20"><rect x="2.5" y="4" width="15" height="12" rx="2"></rect><path d="M6 8.5l2.5 2-2.5 2M10.5 12.5h3.5"></path></svg></span>
+                            <div class="os-names"><h3 id="os-linux-name">Linux</h3><div class="small muted">x64 · ubuntu-24.04</div></div>
+                            <span class="badge">Fork CI builds</span>
+                        </header>
+                        <div class="os-row os-stable" id="os-linux-stable" aria-busy="true"><span class="bones" aria-hidden="true"><i class="bone w-20"></i><i class="bone h-14 w-80"></i><i class="bone w-60"></i></span></div>
+                        <div class="os-row os-build" id="os-linux-build" aria-busy="true"><span class="bones" aria-hidden="true"><i class="bone w-30"></i><i class="bone h-14 w-90"></i><i class="bone w-70"></i><i class="bone w-50"></i></span></div>
+                        <div class="os-row os-shot" id="os-linux-shot" aria-busy="true"><span class="bones" aria-hidden="true"><i class="bone w-30"></i></span><div class="shot is-loading"></div><span class="bones" aria-hidden="true"><i class="bone w-60"></i></span></div>
+                        <div class="os-row os-history" id="os-linux-history" aria-busy="true"><span class="bones" aria-hidden="true"><i class="bone w-20"></i><i class="bone h-14 w-100"></i><i class="bone h-14 w-100"></i><i class="bone h-14 w-100"></i></span></div>
+                    </article>
+                </div>
             </div>
         </section>
 
@@ -45,16 +105,11 @@
                 <h2 id="pipeline-title">Pipeline</h2>
                 <p class="muted small">The Fork CI run that is going, or the newest, drawn from its workflow file: each job waits for the ones linked before it. Click a job for its steps and timeline.</p>
             </div>
-            <article class="card pipeline" id="pipeline"></article>
+            <article class="card pipeline" id="pipeline" aria-busy="true">
+                <div class="pipe-head"><span class="bones" aria-hidden="true"><i class="bone h-14 w-40"></i><i class="bone w-70"></i></span></div>
+                <div class="pipe-graph"><div class="graph cols-2" aria-hidden="true"><span class="gnode is-skeleton"><span class="bones" aria-hidden="true"><i class="bone h-14 w-80"></i><i class="bone w-50"></i></span></span><span class="gnode is-skeleton"><span class="bones" aria-hidden="true"><i class="bone h-14 w-80"></i><i class="bone w-50"></i></span></span><span class="gnode is-skeleton"><span class="bones" aria-hidden="true"><i class="bone h-14 w-80"></i><i class="bone w-50"></i></span></span><span class="gnode is-skeleton"><span class="bones" aria-hidden="true"><i class="bone h-14 w-80"></i><i class="bone w-50"></i></span></span></div></div>
+            </article>
             <article class="card pipeline mt-14" id="ship-pipeline" hidden></article>
-        </section>
-
-        <section aria-labelledby="platforms-title">
-            <div class="section-head">
-                <h2 id="platforms-title">Platforms</h2>
-                <p class="muted small">The newest Fork CI build and tests of each operating system.</p>
-            </div>
-            <div class="grid three" id="platforms"></div>
         </section>
 
         <section aria-labelledby="trends-title">
@@ -62,9 +117,9 @@
                 <h2 id="trends-title">Trends</h2>
                 <p class="muted small">The last 20 Fork CI runs: how often they pass, where their time goes, which tests fail, and how warm the compiler cache was. Hover for figures, click a run to open it.</p>
             </div>
-            <div class="stats" id="stats"></div>
-            <div class="grid two mt-14" id="time-charts"></div>
-            <div class="grid two mt-14" id="test-charts"></div>
+            <div class="stats" id="stats" aria-busy="true"><div class="stat"><span class="bones" aria-hidden="true"><i class="bone w-40"></i><i class="bone h-28 w-50"></i><i class="bone w-80"></i></span></div><div class="stat"><span class="bones" aria-hidden="true"><i class="bone w-40"></i><i class="bone h-28 w-50"></i><i class="bone w-80"></i></span></div><div class="stat"><span class="bones" aria-hidden="true"><i class="bone w-40"></i><i class="bone h-28 w-50"></i><i class="bone w-80"></i></span></div><div class="stat"><span class="bones" aria-hidden="true"><i class="bone w-40"></i><i class="bone h-28 w-50"></i><i class="bone w-80"></i></span></div></div>
+            <div class="grid three mt-14" id="time-charts" aria-busy="true"><article class="card"><div class="card-head"><span class="bones" aria-hidden="true"><i class="bone h-14 w-40"></i><i class="bone w-70"></i></span></div><div class="part"><span class="bones" aria-hidden="true"><i class="bone w-50"></i><i class="bone h-150 w-100"></i></span></div></article><article class="card"><div class="card-head"><span class="bones" aria-hidden="true"><i class="bone h-14 w-40"></i><i class="bone w-70"></i></span></div><div class="part"><span class="bones" aria-hidden="true"><i class="bone w-50"></i><i class="bone h-150 w-100"></i></span></div></article><article class="card"><div class="card-head"><span class="bones" aria-hidden="true"><i class="bone h-14 w-40"></i><i class="bone w-70"></i></span></div><div class="part"><span class="bones" aria-hidden="true"><i class="bone w-50"></i><i class="bone h-150 w-100"></i></span></div></article></div>
+            <div class="grid two mt-14" id="test-charts" aria-busy="true"><article class="card"><div class="card-head"><span class="bones" aria-hidden="true"><i class="bone h-14 w-40"></i><i class="bone w-70"></i></span></div><div class="part"><span class="bones" aria-hidden="true"><i class="bone w-50"></i><i class="bone h-150 w-100"></i></span></div></article><article class="card"><div class="card-head"><span class="bones" aria-hidden="true"><i class="bone h-14 w-40"></i><i class="bone w-70"></i></span></div><div class="part"><span class="bones" aria-hidden="true"><i class="bone w-50"></i><i class="bone h-150 w-100"></i></span></div></article></div>
         </section>
 
         <section aria-labelledby="sources-title">
@@ -72,23 +127,29 @@
                 <h2 id="sources-title">Sources and activity</h2>
                 <p class="muted small">Where the dashboard's figures come from, and what it received last.</p>
             </div>
-            <div class="strip" id="sources"></div>
-            <article class="card mt-14" aria-label="Activity" id="activity"></article>
+            <div class="strip" id="sources" aria-busy="true"><div class="source"><span class="bones" aria-hidden="true"><i class="bone w-40"></i><i class="bone h-14 w-70"></i><i class="bone w-60"></i></span></div><div class="source"><span class="bones" aria-hidden="true"><i class="bone w-40"></i><i class="bone h-14 w-70"></i><i class="bone w-60"></i></span></div><div class="source"><span class="bones" aria-hidden="true"><i class="bone w-40"></i><i class="bone h-14 w-70"></i><i class="bone w-60"></i></span></div><div class="source"><span class="bones" aria-hidden="true"><i class="bone w-40"></i><i class="bone h-14 w-70"></i><i class="bone w-60"></i></span></div></div>
+            <article class="card mt-14" aria-label="Activity" id="activity" aria-busy="true"><div class="part"><span class="bones" aria-hidden="true"><i class="bone w-90"></i><i class="bone w-70"></i><i class="bone w-80"></i><i class="bone w-60"></i><i class="bone w-90"></i></span></div></article>
         </section>
 
         <section aria-labelledby="runs-title">
             <div class="section-head">
                 <h2 id="runs-title">Runs</h2>
+                <p class="muted small">Every Fork CI run and every ship.</p>
             </div>
             <form class="filters" id="filters">
-                <label><span class="sr-only">Source</span>
-                    <select name="source"><option value="">All sources</option><option value="github">Fork CI</option><option value="ship">Ships</option></select>
-                </label>
+                <fieldset class="segmented" aria-label="Source">
+                    <label><input type="radio" name="source" value="" checked><span>All</span></label>
+                    <label><input type="radio" name="source" value="github"><span>Fork CI</span></label>
+                    <label><input type="radio" name="source" value="ship"><span>Ships</span></label>
+                </fieldset>
+                <fieldset class="segmented" aria-label="Operating system">
+                    <label><input type="radio" name="os" value="" checked><span>All systems</span></label>
+                    <label><input type="radio" name="os" value="windows"><span>Windows</span></label>
+                    <label><input type="radio" name="os" value="macos"><span>macOS</span></label>
+                    <label><input type="radio" name="os" value="linux"><span>Linux</span></label>
+                </fieldset>
                 <label><span class="sr-only">Status</span>
                     <select name="status"><option value="">All statuses</option><option value="running">Running</option><option value="success">Passed</option><option value="failure">Failed</option><option value="cancelled">Cancelled</option></select>
-                </label>
-                <label><span class="sr-only">Operating system</span>
-                    <select name="os"><option value="">All systems</option><option value="windows">Windows</option><option value="linux">Linux</option></select>
                 </label>
                 <label><span class="sr-only">Branch</span>
                     <input name="branch" placeholder="Branch" autocomplete="off" spellcheck="false">
@@ -97,7 +158,7 @@
             <div class="table-wrap">
                 <table class="runs">
                     <thead><tr><th>Status</th><th>#</th><th>Run</th><th>Branch</th><th>Jobs</th><th>Duration</th><th>Started</th></tr></thead>
-                    <tbody id="runs"></tbody>
+                    <tbody id="runs" aria-busy="true"><tr class="skeleton-row" aria-hidden="true"><td><i class="bone w-60"></i></td><td><i class="bone w-30"></i></td><td><i class="bone w-90"></i></td><td><i class="bone w-50"></i></td><td><i class="bone w-40"></i></td><td><i class="bone w-50"></i></td><td><i class="bone w-60"></i></td></tr><tr class="skeleton-row" aria-hidden="true"><td><i class="bone w-60"></i></td><td><i class="bone w-30"></i></td><td><i class="bone w-90"></i></td><td><i class="bone w-50"></i></td><td><i class="bone w-40"></i></td><td><i class="bone w-50"></i></td><td><i class="bone w-60"></i></td></tr><tr class="skeleton-row" aria-hidden="true"><td><i class="bone w-60"></i></td><td><i class="bone w-30"></i></td><td><i class="bone w-90"></i></td><td><i class="bone w-50"></i></td><td><i class="bone w-40"></i></td><td><i class="bone w-50"></i></td><td><i class="bone w-60"></i></td></tr><tr class="skeleton-row" aria-hidden="true"><td><i class="bone w-60"></i></td><td><i class="bone w-30"></i></td><td><i class="bone w-90"></i></td><td><i class="bone w-50"></i></td><td><i class="bone w-40"></i></td><td><i class="bone w-50"></i></td><td><i class="bone w-60"></i></td></tr><tr class="skeleton-row" aria-hidden="true"><td><i class="bone w-60"></i></td><td><i class="bone w-30"></i></td><td><i class="bone w-90"></i></td><td><i class="bone w-50"></i></td><td><i class="bone w-40"></i></td><td><i class="bone w-50"></i></td><td><i class="bone w-60"></i></td></tr></tbody>
                 </table>
             </div>
             <div class="more"><button type="button" id="more" class="button" hidden>Load older runs</button></div>
@@ -110,6 +171,22 @@
             <button type="button" class="icon-button" id="detail-close" aria-label="Close">×</button>
         </div>
         <div id="detail-body"></div>
+    </dialog>
+
+    <dialog id="viewer" class="viewer" aria-labelledby="viewer-title">
+        <div class="viewer-box">
+            <div class="viewer-head">
+                <h2 id="viewer-title">Oxide</h2>
+                <button type="button" class="icon-button" id="viewer-close" aria-label="Close">×</button>
+            </div>
+            <div class="viewer-body">
+                <div class="viewer-picture is-loading" id="viewer-picture"><img id="viewer-image" alt=""></div>
+                <div class="viewer-side">
+                    <dl class="facts" id="viewer-facts"></dl>
+                    <p class="small faint" id="viewer-note"></p>
+                </div>
+            </div>
+        </div>
     </dialog>
 </body>
 </html>

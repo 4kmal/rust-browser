@@ -12,8 +12,10 @@ export const PHASES = [
     { key: "other", label: "Setup and caches", cls: "ph-other" },
 ];
 
+// NB: A system keeps its colour whichever of them a chart shows.
 export const PLATFORM_SERIES = [
     { key: "windows", label: "Windows", cls: "se-windows" },
+    { key: "macos", label: "macOS", cls: "se-macos" },
     { key: "linux", label: "Linux", cls: "se-linux" },
 ];
 

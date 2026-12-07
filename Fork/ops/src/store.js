@@ -113,6 +113,51 @@ export async function setJobTests(db, jobId, tests) {
         .run();
 }
 
+// Counts a try at a job's picture, before anything is asked of GitHub, so that a job is tried a few times and then
+// left alone.
+export async function countProofTry(db, jobId) {
+    await db.prepare("UPDATE job SET proof_tries = proof_tries + 1 WHERE id = ?1").bind(jobId).run();
+}
+
+// Settles a job's picture: stores it, or with null notes that the job has none. Of each system the newest `keep`
+// pictures stay.
+export async function setJobProof(db, job, proof, keep = 3) {
+    const seq = await nextSeq(db);
+    if (proof) {
+        await db
+            .prepare(
+                "INSERT OR REPLACE INTO proof (job_id, run_id, os, run_number, commit_sha, job_started_at, taken_at, mode, content_type, width, height, " +
+                    "bytes, sha256, meta_json, image, stored_at, change_seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            )
+            .bind(
+                job.id,
+                job.run_id,
+                job.os,
+                job.run_number ?? null,
+                job.commit_sha ?? null,
+                job.started_at,
+                proof.takenAt ?? null,
+                proof.mode ?? null,
+                proof.type,
+                proof.width,
+                proof.height,
+                proof.image.byteLength,
+                proof.sha256,
+                JSON.stringify(proof.meta || {}),
+                // NB: D1 takes an ArrayBuffer for a BLOB, and hands one back as an array of numbers (see bytesOf).
+                proof.image.buffer.slice(proof.image.byteOffset, proof.image.byteOffset + proof.image.byteLength),
+                new Date().toISOString(),
+                seq,
+            )
+            .run();
+        await db
+            .prepare("DELETE FROM proof WHERE os = ?1 AND job_id NOT IN (SELECT job_id FROM proof WHERE os = ?1 ORDER BY job_started_at DESC LIMIT ?2)")
+            .bind(job.os, keep)
+            .run();
+    }
+    await db.prepare("UPDATE job SET proof_checked = 1, change_seq = ?2 WHERE id = ?1").bind(job.id, seq).run();
+}
+
 // Stores the graph of a run's jobs (see workflow.js); "[]" when its workflow file could not be read as one.
 export async function setRunGraph(db, runId, graph) {
     const seq = await nextSeq(db);

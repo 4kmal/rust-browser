@@ -66,6 +66,58 @@ test("the feed's releases are copied, and the live one is known", async () => {
     assert.equal(body.feed.stats.releases, 2);
 });
 
+test("a release's package is known by name and hash, also of releases stored before those were kept", async () => {
+    const env = environment();
+    const hash = "5f".repeat(32);
+    const older = "20261205-081833-18007a5";
+    env.FEED = bucket({ ...feedFiles(), [`releases/${older}/manifest.json`]: manifest(older, "1".repeat(40), ["An older one"]).replace("0".repeat(64), hash.toUpperCase()).replace("oxide.zip", "../oxide.zip") });
+    // As the Worker stored it before: no name and no hash.
+    await env.DB.prepare("INSERT INTO release (id, commit_sha, in_feed, change_seq) VALUES (?1, ?2, 1, 1)").bind(older, "1".repeat(40)).run();
+    const before = await currentSeq(env.DB);
+    await syncFeed(env, { minimumSeconds: 0 });
+    const rows = (await env.DB.prepare("SELECT id, package_name, package_sha256 FROM release ORDER BY id").all()).results.map((row) => ({ ...row }));
+    assert.deepEqual(rows, [
+        // A name that is no plain file name is not kept; the hash is, in lower case.
+        { id: older, package_name: "", package_sha256: hash },
+        { id: "20261205-082529-e617419", package_name: "oxide.zip", package_sha256: "0".repeat(64) },
+    ]);
+    assert.ok((await currentSeq(env.DB)) > before);
+    // Nothing is read a second time.
+    let reads = 0;
+    const feed = env.FEED;
+    env.FEED = { get: (key) => ((reads += key.endsWith("/manifest.json") ? 1 : 0), feed.get(key)), list: (options) => feed.list(options) };
+    await syncFeed(env, { minimumSeconds: 0 });
+    assert.equal(reads, 0);
+});
+
+test("each system has its card: the stable release on Windows, and the newest builds of all three", async () => {
+    const env = environment();
+    await syncFeed(env, { minimumSeconds: 0 });
+    const run = (number, commit) => upsertRun(env.DB, { id: `gh-${number}-1`, source: "github", run_number: number, workflow: "Fork CI", branch: "windows-perf", commit_sha: commit, status: "completed", conclusion: "success", created_at: `2026-12-05T0${number}:00:00Z` });
+    const job = (id, number, name, os) => upsertJob(env.DB, { id, run_id: `gh-${number}-1`, github_job_id: Number(id.slice(3)), name, os, status: "completed", conclusion: "success", started_at: `2026-12-05T0${number}:05:00Z`, completed_at: `2026-12-05T0${number}:45:00Z` });
+    for (const [number, commit] of [[1, "a".repeat(40)], [2, "e".repeat(40)], [3, "b".repeat(40)], [4, "c".repeat(40)]]) {
+        await run(number, commit);
+        await job(`gh-${number}1`, number, "Windows, third-party libraries", "windows");
+        await job(`gh-${number}2`, number, "Windows, build and test", "windows");
+        if (number > 2) await job(`gh-${number}3`, number, "macOS, build and test", "macos");
+    }
+    const { platforms } = await (await get(env, "/api/overview")).json();
+    assert.deepEqual(Object.keys(platforms), ["windows", "macos", "linux"]);
+    assert.equal(platforms.windows.stable.supported, true);
+    assert.deepEqual([platforms.windows.stable.live.id, platforms.windows.stable.live.package_name, platforms.windows.stable.live.size], ["20261205-082529-e617419", "oxide.zip", 89598382]);
+    assert.deepEqual(platforms.macos.stable, { supported: false });
+    assert.deepEqual(platforms.linux, { os: "linux", stable: { supported: false }, latest: null, history: [], proof: null });
+    // The newest three, and the one built from the commit that is live says so.
+    assert.deepEqual(platforms.windows.history.map((row) => [row.id, row.run_number, row.live]), [["gh-42", 4, false], ["gh-32", 3, false], ["gh-22", 2, true]]);
+    assert.equal(platforms.windows.latest.id, "gh-42");
+    assert.deepEqual(platforms.macos.history.map((row) => row.id), ["gh-43", "gh-33"]);
+    assert.equal(platforms.macos.latest.proof_checked, 0);
+
+    const macRuns = await (await get(env, "/api/runs?os=macos")).json();
+    assert.deepEqual(macRuns.runs.map((row) => row.id), ["gh-4-1", "gh-3-1"]);
+    assert.equal((await (await get(env, "/api/runs?os=plan9")).json()).runs.length, 4, "a system the page does not know filters nothing");
+});
+
 test("not shipped yet: the commits pushed after the live one, without a GitHub token", async () => {
     const env = environment();
     await syncFeed(env, { minimumSeconds: 0 });

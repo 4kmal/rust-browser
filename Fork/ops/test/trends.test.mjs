@@ -86,6 +86,21 @@ test("trends: phases per platform, the headline figures, and tests that failed i
     assert.deepEqual(trends.recurring, [{ os: "windows", kind: "page", name: "Text/input/render-blocking/timeout.html", runs: [4, 2], of: 2 }]);
 });
 
+test("trends: macOS is a system like the others", () => {
+    const failing = { ctest: { total: 104, failed: 1, failedNames: [{ name: "TestLibWebView", reason: "Failed" }] }, cache: { hitRate: 12, hits: 120, misses: 880 } };
+    const macos = (number, start) => [
+        { run_id: `gh-${number}-1`, name: "macOS, third-party libraries", os: "macos", status: "completed", conclusion: "success", created_at: at(start + 2), started_at: at(start + 2), completed_at: at(start + 52), steps: [] },
+        { run_id: `gh-${number}-1`, name: "macOS, build and test", os: "macos", status: "completed", conclusion: "success", created_at: at(start + 52), started_at: at(start + 52), completed_at: at(start + 112), steps: [step("Build", start + 53, start + 93), step("Tests", start + 93, start + 110)], tests: failing, tests_checked: 1 },
+    ];
+    const trends = trendsFrom([runRow(2, 200, "success"), runRow(1, 0, "success")], [...macos(2, 200), ...macos(1, 0), ...jobsOf(1, 0, { linuxTests: passing })], [], BASE + 700 * MINUTE);
+    assert.deepEqual(trends.testedRuns, { windows: 0, macos: 2, linux: 1 });
+    assert.deepEqual(Object.keys(trends.runs[0].platforms), ["windows", "macos", "linux"]);
+    assert.deepEqual(Object.keys(trends.runs[1].platforms), ["macos"]);
+    assert.deepEqual(trends.runs[1].platforms.macos.phases, { libraries: 3000, build: 2400, tests: 1020, other: 180 });
+    assert.deepEqual(trends.runs[1].platforms.macos.tests, { groupsFailed: 1, groupsTotal: 104, pagesFailed: null, pagesPassed: null });
+    assert.deepEqual(trends.recurring, [{ os: "macos", kind: "group", name: "TestLibWebView", runs: [2, 1], of: 2 }]);
+});
+
 async function environment() {
     return { DB: makeDb(), DEV_ALLOW_LOCAL: "1", GITHUB_REPOSITORY: "4kmal/rust-browser" };
 }

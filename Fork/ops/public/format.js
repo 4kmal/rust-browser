@@ -2,6 +2,17 @@
 
 export const $ = (id) => document.getElementById(id);
 
+// The systems Fork CI builds Oxide for, in the order the page shows them.
+export const SYSTEMS = [
+    { key: "windows", name: "Windows", runner: "windows-2025", detail: "x64 · windows-2025" },
+    { key: "macos", name: "macOS", runner: "macos-26", detail: "Apple Silicon · macos-26" },
+    { key: "linux", name: "Linux", runner: "ubuntu-24.04", detail: "x64 · ubuntu-24.04" },
+];
+
+export function osName(os) {
+    return SYSTEMS.find((system) => system.key === os)?.name || os || "";
+}
+
 export function esc(value) {
     return String(value ?? "").replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
 }
@@ -72,17 +83,19 @@ export function clock(time) {
     return new Date(at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
 }
 
-// A time that keeps itself current; see app.js, tick().
+// A time that keeps itself current.
+// NB: It is written without its text, which dom.js fills in (fillTimes) when the HTML goes into the page and as time
+//     passes. So the HTML of a section stays the same while its data does, and setHtml() can tell that nothing changed.
 export function when(time, prefix = "") {
     if (!time) return "";
-    return `<time datetime="${esc(time)}" data-prefix="${esc(prefix)}" title="${esc(new Date(time).toLocaleString())}">${esc(prefix + ago(time))}</time>`;
+    return `<time datetime="${esc(time)}" data-prefix="${esc(prefix)}" title="${esc(new Date(time).toLocaleString())}"></time>`;
 }
 
-// A running time that counts up every second; see app.js, tickRunning().
+// A running time that counts up every second; filled in like when().
 export function running(start, end) {
     if (!start) return "";
     if (end) return `<span class="took">${esc(duration(start, end))}</span>`;
-    return `<span class="took" data-since="${esc(start)}">${esc(duration(start, null))}</span>`;
+    return `<span class="took" data-since="${esc(start)}"></span>`;
 }
 
 export function number(value) {

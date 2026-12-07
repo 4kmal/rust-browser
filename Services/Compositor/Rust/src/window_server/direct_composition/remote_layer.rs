@@ -25,10 +25,10 @@ use windows::Win32::Foundation::{GetLastError, HWND};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::DirectComposition::{
     DCOMPOSITION_BITMAP_INTERPOLATION_MODE, DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR,
-    DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, DCOMPOSITION_BORDER_MODE_HARD,
-    DCOMPOSITION_BORDER_MODE_SOFT, DCOMPOSITION_OPACITY_MODE_LAYER, DCOMPOSITION_OPACITY_MODE_MULTIPLY,
-    IDCompositionClip, IDCompositionRectangleClip, IDCompositionTarget, IDCompositionTexture, IDCompositionVisual,
-    IDCompositionVisual2, IDCompositionVisual3,
+    DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, DCOMPOSITION_BORDER_MODE, DCOMPOSITION_BORDER_MODE_HARD,
+    DCOMPOSITION_BORDER_MODE_INHERIT, DCOMPOSITION_BORDER_MODE_SOFT, DCOMPOSITION_OPACITY_MODE_LAYER,
+    DCOMPOSITION_OPACITY_MODE_MULTIPLY, IDCompositionClip, IDCompositionRectangleClip, IDCompositionTarget,
+    IDCompositionTexture, IDCompositionVisual, IDCompositionVisual2, IDCompositionVisual3,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE, DXGI_ALPHA_MODE_IGNORE, DXGI_ALPHA_MODE_PREMULTIPLIED};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
@@ -114,6 +114,60 @@ fn set_horizontal_and_vertical_radii_of_corners(clip: &IDCompositionRectangleCli
         let _ = clip.SetBottomLeftRadiusX2(bottom_left_x);
         let _ = clip.SetBottomLeftRadiusY2(bottom_left_y);
     }
+}
+
+/// Whether the corners of rounded clips are smoothed. LADYBIRD_ROUNDED_CLIP_EDGES=hard in the environment leaves them
+/// as steps, as before: for comparing the two.
+fn rounded_clips_are_smoothed() -> bool {
+    static ROUNDED_CLIPS_ARE_SMOOTHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ROUNDED_CLIPS_ARE_SMOOTHED.get_or_init(|| {
+        !std::env::var("LADYBIRD_ROUNDED_CLIP_EDGES").is_ok_and(|value| value.eq_ignore_ascii_case("hard"))
+    })
+}
+
+/// The border mode of a visual that clips what is inside it.
+///
+/// A border mode tells how the edges of a visual's bitmap and of its clip are composed: hard, where a pixel is inside
+/// or outside, or soft, where a pixel on the edge is covered in part. A visual that sets none takes the mode of the
+/// visual it is in, and a tree in which no visual sets one is composed hard, which leaves steps along the corners of
+/// a rounded clip where the painter leaves a smoothed edge. So a visual that clips to rounded corners sets the soft
+/// mode. Every other clipping visual sets none, and is soft inside a rounded clip and hard elsewhere. Tiles lie edge
+/// to edge and say hard themselves, which is for the edges of their bitmaps: they have no clips, and a rounded clip
+/// around them is smoothed all the same. Where rounded clips are not smoothed, no clipping visual sets a mode.
+fn border_mode_of_clipping_visual(
+    clips_to_rounded_corners: bool,
+    smooths_rounded_clips: bool,
+) -> DCOMPOSITION_BORDER_MODE {
+    if clips_to_rounded_corners && smooths_rounded_clips {
+        DCOMPOSITION_BORDER_MODE_SOFT
+    } else {
+        DCOMPOSITION_BORDER_MODE_INHERIT
+    }
+}
+
+/// The border mode of the visual that shows placed content, which clips the content to the size of its surface.
+///
+/// Content that is turned gets soft edges. Content that is not got hard ones, which left steps along the corners of a
+/// rounded clip around it too, whatever the mode of the visual with that clip: seen in a window, DirectComposition
+/// composes the clips around a bitmap with the mode of the visual that shows the bitmap where that visual has a clip
+/// of its own. So the visual now takes the mode of what it is in, which is soft inside a visual that clips to rounded
+/// corners and hard everywhere else.
+fn border_mode_of_placed_content(
+    content_to_viewport: &AffineTransform,
+    smooths_rounded_clips: bool,
+) -> DCOMPOSITION_BORDER_MODE {
+    if content_to_viewport.b() != 0.0 || content_to_viewport.c() != 0.0 {
+        DCOMPOSITION_BORDER_MODE_SOFT
+    } else if smooths_rounded_clips {
+        DCOMPOSITION_BORDER_MODE_INHERIT
+    } else {
+        DCOMPOSITION_BORDER_MODE_HARD
+    }
+}
+
+/// Radii without a clip rect round nothing: the visual of such a group has no clip.
+fn group_clips_to_rounded_corners(group: &Group) -> bool {
+    group.clip_rect.is_some() && group.corner_radii.has_any_radius()
 }
 
 fn interpolation_mode_for_scaling_mode(scaling_mode: ScalingMode) -> DCOMPOSITION_BITMAP_INTERPOLATION_MODE {
@@ -491,6 +545,8 @@ impl Natives {
                     let rounded_clip_visual = device.CreateVisual()?;
                     let rectangle_clip = device.CreateRectangleClip()?;
                     rounded_clip_visual.SetClip(&rectangle_clip)?;
+                    rounded_clip_visual
+                        .SetBorderMode(border_mode_of_clipping_visual(true, rounded_clips_are_smoothed()))?;
                     visuals.outermost_visual.RemoveAllVisuals()?;
                     rounded_clip_visual.AddVisual(&content_visual, false, None)?;
                     visuals.outermost_visual.AddVisual(&rounded_clip_visual, false, None)?;
@@ -534,12 +590,7 @@ impl Natives {
                 content_rect.width as f32 / surface_size.width as f32,
                 content_rect.height as f32 / surface_size.height as f32,
             );
-        let content_to_viewport = placement.content_to_viewport;
-        let border_mode = if content_to_viewport.b() == 0.0 && content_to_viewport.c() == 0.0 {
-            DCOMPOSITION_BORDER_MODE_HARD
-        } else {
-            DCOMPOSITION_BORDER_MODE_SOFT
-        };
+        let border_mode = border_mode_of_placed_content(&placement.content_to_viewport, rounded_clips_are_smoothed());
         let surface_clip = D2D_RECT_F {
             left: 0.0,
             top: 0.0,
@@ -621,6 +672,10 @@ impl Natives {
                 } else if visuals.clip.take().is_some() {
                     let _ = group_visual.SetClip(None::<&IDCompositionClip>);
                 }
+                let _ = group_visual.SetBorderMode(border_mode_of_clipping_visual(
+                    group_clips_to_rounded_corners(group),
+                    rounded_clips_are_smoothed(),
+                ));
             }
             // Fading the sublayers of a group together takes a layer of their own, which only a translucent group asks
             // for.
@@ -787,5 +842,104 @@ fn add_visuals(parent: &IDCompositionVisual2, sublayers: &[&Visuals]) {
             continue;
         }
         visual_below = Some(visual);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_visual_that_clips_to_rounded_corners_sets_the_soft_border_mode() {
+        assert_eq!(
+            border_mode_of_clipping_visual(true, true),
+            DCOMPOSITION_BORDER_MODE_SOFT
+        );
+        // A clip without rounded corners takes the mode of what it is in: soft inside a rounded clip, hard elsewhere.
+        assert_eq!(
+            border_mode_of_clipping_visual(false, true),
+            DCOMPOSITION_BORDER_MODE_INHERIT
+        );
+    }
+
+    #[test]
+    fn no_clipping_visual_sets_a_border_mode_where_rounded_clips_are_not_smoothed() {
+        assert_eq!(
+            border_mode_of_clipping_visual(true, false),
+            DCOMPOSITION_BORDER_MODE_INHERIT
+        );
+        assert_eq!(
+            border_mode_of_clipping_visual(false, false),
+            DCOMPOSITION_BORDER_MODE_INHERIT
+        );
+    }
+
+    #[test]
+    fn a_group_clips_to_rounded_corners_where_it_has_a_clip_and_a_radius() {
+        let clip_rect = Some(FloatRect::new(10.0, 20.0, 300.0, 200.0));
+        let rounded = Group {
+            clip_rect,
+            corner_radii: CornerRadii::uniform(12),
+            ..Group::default()
+        };
+        assert!(group_clips_to_rounded_corners(&rounded));
+
+        let square = Group {
+            clip_rect,
+            ..Group::default()
+        };
+        assert!(!group_clips_to_rounded_corners(&square));
+
+        let without_clip = Group {
+            corner_radii: CornerRadii::uniform(12),
+            ..Group::default()
+        };
+        assert!(!group_clips_to_rounded_corners(&without_clip));
+
+        assert!(!group_clips_to_rounded_corners(&Group::default()));
+    }
+
+    #[test]
+    fn placed_content_that_is_not_turned_takes_the_border_mode_of_what_it_is_in() {
+        let moved_and_scaled = AffineTransform {
+            values: [1.5, 0.0, 0.0, 0.75, 40.0, 60.0],
+        };
+        assert_eq!(
+            border_mode_of_placed_content(&AffineTransform::identity(), true),
+            DCOMPOSITION_BORDER_MODE_INHERIT
+        );
+        assert_eq!(
+            border_mode_of_placed_content(&moved_and_scaled, true),
+            DCOMPOSITION_BORDER_MODE_INHERIT
+        );
+        // As before, where rounded clips are not smoothed.
+        assert_eq!(
+            border_mode_of_placed_content(&AffineTransform::identity(), false),
+            DCOMPOSITION_BORDER_MODE_HARD
+        );
+        assert_eq!(
+            border_mode_of_placed_content(&moved_and_scaled, false),
+            DCOMPOSITION_BORDER_MODE_HARD
+        );
+    }
+
+    #[test]
+    fn placed_content_that_is_turned_gets_soft_edges() {
+        let turned = AffineTransform {
+            values: [0.8, 0.6, -0.6, 0.8, 0.0, 0.0],
+        };
+        let sheared = AffineTransform {
+            values: [1.0, 0.0, 0.3, 1.0, 0.0, 0.0],
+        };
+        for smooths_rounded_clips in [true, false] {
+            assert_eq!(
+                border_mode_of_placed_content(&turned, smooths_rounded_clips),
+                DCOMPOSITION_BORDER_MODE_SOFT
+            );
+            assert_eq!(
+                border_mode_of_placed_content(&sheared, smooths_rounded_clips),
+                DCOMPOSITION_BORDER_MODE_SOFT
+            );
+        }
     }
 }

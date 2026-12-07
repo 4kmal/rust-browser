@@ -46,6 +46,32 @@ test("finds ctest's summary and the page tests' totals, with what failed", () =>
     });
 });
 
+// As run 35's Linux job printed them: ctest's "Errors while running CTest", from stderr, between the two names.
+test("names that ctest's error line splits up are all found", () => {
+    const summary = parseTestSummary(
+        [
+            "2026-12-06T18:55:27.0000000Z 98% tests passed, 2 tests failed out of 105",
+            "2026-12-06T18:55:27.0000000Z ",
+            "2026-12-06T18:55:27.0000000Z Total Test time (real) = 1633.99 sec",
+            "2026-12-06T18:55:27.0000000Z ",
+            "2026-12-06T18:55:27.0000000Z The following tests FAILED:",
+            "2026-12-06T18:55:27.0000000Z \t  1 - RustWorkspace (Failed)",
+            "2026-12-06T18:55:27.0000000Z Errors while running CTest",
+            "2026-12-06T18:55:27.0000000Z \t 98 - TestLibWebView (Failed)",
+            "2026-12-06T18:55:27.0000000Z ##[error]Process completed with exit code 8.",
+        ].join("\n"),
+    );
+    assert.deepEqual(summary.ctest, {
+        total: 105,
+        failed: 2,
+        passed: 103,
+        failedNames: [
+            { name: "RustWorkspace", reason: "Failed" },
+            { name: "TestLibWebView", reason: "Failed" },
+        ],
+    });
+});
+
 test("a run where everything passed has no names", () => {
     const summary = parseTestSummary(
         "2026-12-05T10:00:00Z 100% tests passed, 0 tests failed out of 97\n2026-12-05T10:00:00Z \n2026-12-05T10:00:00Z Total Test time (real) = 900.00 sec\n",

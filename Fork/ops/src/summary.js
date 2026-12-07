@@ -44,8 +44,13 @@ function parseCtest(text) {
     if (header >= 0) {
         for (const line of rest.slice(header + 1)) {
             const name = /^\s*\d+ - (.+?) \(([^)]+)\)\s*$/.exec(line);
-            if (!name) break;
+            if (!name) {
+                // ctest says this on stderr, which GitHub can put between the names of what failed (run 35).
+                if (line.trim() === "" || line.trim() === "Errors while running CTest") continue;
+                break;
+            }
             if (failedNames.length < MAX_NAMES) failedNames.push({ name: name[1], reason: name[2] });
+            if (failedNames.length >= failed) break;
         }
     }
     return { total, failed, passed: total - failed, failedNames };

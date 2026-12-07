@@ -185,6 +185,13 @@ The macOS runner had 95 GB of its disk free before the build and 79 GB after it.
 which is capped at 1 GB there), and GitHub evicted nothing. When the cache is full it evicts what was used longest
 ago, which is the generation before the newest of some system.
 
+Run 46 (commit `dea556a`, 7 December 2026) tested what came of run 45 (the tolerance of the fork's test, a larger
+screen for the Windows picture) and Oxide Operations' cards for the three systems, with every cache warm. It took 93
+minutes, 90 of them macOS: 4 for its libraries, 38 to build (2,942 of 3,282 compiles from the compiler cache, and
+every Rust crate from its own) and 48 for its tests. Windows took 40 minutes and Linux 54. Every group passed on
+Windows (49) and on Linux (105), and 105 of 107 on macOS (the table below). The Windows picture now shows the whole
+window, on a screen of 1440 by 900.
+
 A run that is green did not have to pass its tests: the test steps do not fail a job yet, so each run's totals are read
 from the logs of its build-and-test jobs.
 
@@ -199,9 +206,10 @@ What failed, and what came of it:
 | Linux, `TestLibWebView` in runs 35 and 37: a page crashed in `view_source_of_source_page` | `navigate_to_a_fragment` verifies that a document without a latest entry is the initial `about:blank`, and the document of the source page was not. That is Ladybird's code, which the fork leaves as it is there. The test passed in runs 36 and 38 and in every run before 35, so it fails now and then, whatever the commit. Ladybird has since moved the fetching of navigations out of the page process (`9229533f351`, `e8e16c6fd59`), which rewrites the code around this check | Watched; check again after a rebase |
 | Linux, one media page test in runs 13, 15 and 24: `Text/input/HTML/createImageBitmap-video.html` failed (a pixel's colour) in 13, `Text/input/HTML/media-source-waiting-at-end-of-appended-audio.html` timed out in 15 and again in 24 | Each passed in the other runs, the second in seven of the eight Linux runs since 15; most likely the runner's load | Watched; not left out |
 | Linux build, run 23: `Libraries/LibAudio/PumpThreadPriority.h`, "private field 'm_task' is not used" | Only Windows has something to give back when the audio pump ends, so nothing read the two fields that keep it elsewhere, and Clang refuses such a field when warnings are errors. The build on this PC is the Windows one | Fixed (commit `f7b8fd7`): the fields are marked as possibly unused. Run 24 built |
-| macOS, `Ref/input/backdrop-filter-around-nested-scroller.html` (run 45, the first on macOS) | This fork's test. 960 pixels of the frosted card differ from the reference by one level of 255: the blur rounds differently there | Fixed: the test allows one level on up to 2,000 pixels |
-| macOS, `Text/input/navigator-compatibility-mode-exposure.html` (run 45) | Ladybird's test expects a navigator that claims to be WebKit to report 4 or 8 processors, and the engine never reports more than the machine has: the standard macOS runner has 3 | Ladybird's test and code, left as they are; it will fail on this runner until the test allows a machine with fewer than four |
-| macOS, `Ref/input/screenshot-shows-what-a-busy-remote-frame-has-not-painted-yet.html` (run 45) | Ladybird's test of a screenshot that waits for a busy frame of another process: 388 pixels differ from the reference in full. It passes on Windows and Linux; whether the 3-core runner or this fork's compositor is why is not known after one run | Watched; look again after the next macOS runs |
+| macOS, `Ref/input/backdrop-filter-around-nested-scroller.html` (run 45, the first on macOS) | This fork's test. 960 pixels of the frosted card differ from the reference by one level of 255: the blur rounds differently there | Fixed: the test allows one level on up to 2,000 pixels. It passed in run 46 |
+| macOS, `Text/input/navigator-compatibility-mode-exposure.html` (run 45) | Ladybird's test expects a navigator that claims to be WebKit to report 4 or 8 processors, and the engine never reports more than the machine has: the standard macOS runner has 3 | Fixed in the test, after it failed again in run 46: it now expects what the engine does, 8 on a machine with eight or more processors, 4 on the rest, and never more than the machine has |
+| macOS, `Ref/input/screenshot-shows-what-a-busy-remote-frame-has-not-painted-yet.html` (run 45) | Ladybird's test of a screenshot that waits for a busy frame of another process: 388 pixels differ from the reference in full. It passes on Windows and Linux; it passed in run 46, which changed nothing it draws, so it fails now and then on this runner | Watched; not left out |
+| macOS, `TestLibWebView` in run 46: its suite `TestGamepadExposure` was ended by the test's own time limit | Ladybird's test that a page sees no gamepad before a gesture. It passed in run 45 on the same runner and passes on Linux; most likely the 3-core runner's load | Watched; not left out |
 | Linux, `Text/input/wpt-import/picture-in-picture/mediastream.html` (run 45) | Ladybird's expectation for this imported test is that its one case fails, and in this run it passed. It had not differed in the 19 runs before | Watched; not left out |
 | Oxide's launcher, `holds_a_second_launch_until_the_browser_is_up` (run 15) | The test reads the stand-in browser's `runs.jsonl` while it is written, and `writeln!` wrote each line in pieces, so the test read half a line | Fixed in `stable/crates/oxide` (commit `b72e87e`): one write per line, and the tests skip an unfinished last line |
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { handleWebhook, jobRowFromGitHub, osOfJob, runRowFromGitHub, verifySignature } from "../src/github.js";
+import { handleWebhook, jobRowFromGitHub, osOfJob, runRowFromGitHub, titleOfRun, verifySignature } from "../src/github.js";
 import { makeDb } from "./d1.mjs";
 
 const SECRET = "webhook-secret-for-tests-only";
@@ -167,4 +167,16 @@ test("rows from GitHub's objects", () => {
     const job = jobRowFromGitHub(workflowJob({ status: "queued", steps: undefined }));
     assert.equal(job.status, "queued");
     assert.equal(job.steps_json, null);
+});
+
+test("a run started by hand is titled by its commit", () => {
+    const message = "Fork: Write down Fork CI's run 46" + String.fromCharCode(10, 10) + "The first run with macOS's caches warm.";
+    // GitHub gives such a run its workflow's name as its title.
+    assert.equal(titleOfRun({ name: "Fork CI", display_title: "Fork CI", event: "workflow_dispatch", head_commit: { message } }), "Fork: Write down Fork CI's run 46");
+    assert.equal(runRowFromGitHub(workflowRun({ display_title: "Fork CI", event: "workflow_dispatch", head_commit: { message } })).title, "Fork: Write down Fork CI's run 46");
+    // A push's title is its commit's already, and a title someone gave a run is kept.
+    assert.equal(titleOfRun({ name: "Fork CI", display_title: "Compositor: Smooth corners", head_commit: { message: "Something else" } }), "Compositor: Smooth corners");
+    // Without a commit there is only the workflow's name, and without either, nothing.
+    assert.equal(titleOfRun({ name: "Fork CI", display_title: "Fork CI" }), "Fork CI");
+    assert.equal(titleOfRun({ name: "Fork CI" }), null);
 });

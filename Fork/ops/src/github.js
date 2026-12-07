@@ -39,6 +39,13 @@ function status(value) {
     return "queued";
 }
 
+// A run's title. GitHub titles a run that was started by hand with its workflow's name, and its commit says more.
+export function titleOfRun(run) {
+    const shown = String(run.display_title || "").split("\n")[0];
+    const commit = String(run.head_commit?.message || "").split("\n")[0];
+    return (shown && shown !== run.name ? shown : commit || shown) || null;
+}
+
 export function runRowFromGitHub(run) {
     const done = run.status === "completed";
     return {
@@ -49,7 +56,7 @@ export function runRowFromGitHub(run) {
         run_number: Number.isInteger(run.run_number) ? run.run_number : null,
         workflow: run.name || null,
         workflow_path: workflowPathOrNull(run.path),
-        title: (run.display_title || run.head_commit?.message || "").split("\n")[0] || null,
+        title: titleOfRun(run),
         event: run.event || null,
         branch: run.head_branch || null,
         commit_sha: run.head_sha || null,

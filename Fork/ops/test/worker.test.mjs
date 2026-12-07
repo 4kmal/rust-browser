@@ -170,6 +170,33 @@ test("runs that stopped reporting are marked lost", async () => {
     assert.equal((await db.prepare("SELECT status FROM run WHERE id = 'ship-new123'").first()).status, "in_progress");
 });
 
+test("a run that GitHub never started is marked lost once a newer one has started", async () => {
+    const db = makeDb();
+    const now = Date.parse("2026-12-07T23:15:00Z");
+    const run = (id, status, created_at, more = {}) => upsertRun(db, { id, source: "github", workflow: "Fork CI", branch: "windows-perf", status, created_at, ...more });
+    // Fork CI's run 47: queued for hours without a job, while run 48 after it is going.
+    await run("gh-47-1", "queued", "2026-12-07T19:22:31Z");
+    await run("gh-48-1", "in_progress", "2026-12-07T23:09:32Z");
+    // Not lost: a run that waits behind the one going, one on another branch, one that has a job, one just made.
+    await run("gh-49-1", "queued", "2026-12-07T23:12:00Z");
+    await run("gh-30-1", "queued", "2026-12-07T19:00:00Z", { branch: "another" });
+    await run("gh-31-1", "queued", "2026-12-07T19:05:00Z");
+    await upsertJob(db, { id: "gh-311", run_id: "gh-31-1", name: "Linux, third-party libraries", os: "linux", status: "queued" });
+    await run("gh-50-1", "queued", "2026-12-07T23:00:00Z", { workflow: "Another workflow" });
+    await run("gh-51-1", "in_progress", "2026-12-07T23:10:00Z", { workflow: "Another workflow" });
+
+    assert.equal(await sweepLost(db, now), 1);
+    const states = await db.prepare("SELECT id, status FROM run ORDER BY id").all();
+    assert.deepEqual(
+        states.results.map((row) => `${row.id} ${row.status}`),
+        ["gh-30-1 queued", "gh-31-1 queued", "gh-47-1 lost", "gh-48-1 in_progress", "gh-49-1 queued", "gh-50-1 queued", "gh-51-1 in_progress"],
+    );
+    // GitHub goes on calling the run queued, and that does not bring it back.
+    await run("gh-47-1", "queued", "2026-12-07T19:22:31Z");
+    assert.equal((await db.prepare("SELECT status FROM run WHERE id = 'gh-47-1'").first()).status, "lost");
+    assert.equal(await sweepLost(db, now), 0);
+});
+
 test("the page and its API stay closed without Access, and every answer carries the security headers", async () => {
     const env = { DB: makeDb(), ACCESS_TEAM_DOMAIN: "oxide-tests.cloudflareaccess.com", ACCESS_AUD: "aud" };
     const api = await get(env, "/api/overview", "https://oxide-ops.example.workers.dev");

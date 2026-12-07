@@ -180,7 +180,8 @@ export async function trimEvents(db, now = Date.now()) {
     await db.prepare("DELETE FROM event_log WHERE id <= (SELECT MAX(id) FROM event_log) - ?1").bind(EVENT_KEEP_ROWS).run();
 }
 
-// Runs that stopped reporting: a ship without word for 20 minutes, a GitHub run unfinished after a day.
+// Runs that stopped reporting: a ship without word for 20 minutes, a GitHub run unfinished after a day, and a GitHub
+// run that GitHub never started.
 export async function sweepLost(db, now = Date.now()) {
     const shipCutoff = new Date(now - 20 * 60 * 1000).toISOString();
     const githubCutoff = new Date(now - 24 * 3600 * 1000).toISOString();
@@ -191,7 +192,20 @@ export async function sweepLost(db, now = Date.now()) {
         )
         .bind(shipCutoff, githubCutoff)
         .all();
-    for (const row of stale.results) {
+    // NB: Fork CI's runs go one at a time on a branch, and a newer run that queues replaces the one waiting. So a run
+    //     that is still queued without a job, half an hour on, while a newer run of its workflow on its branch has
+    //     started, is one GitHub lost: its API goes on saying "queued" and refuses to cancel it (Fork CI's run 47).
+    const never = await db
+        .prepare(
+            "SELECT r.id FROM run r WHERE r.source = 'github' AND r.status = 'queued' AND r.created_at < ?1 AND " +
+                "NOT EXISTS (SELECT 1 FROM job j WHERE j.run_id = r.id) AND " +
+                "EXISTS (SELECT 1 FROM run n WHERE n.source = 'github' AND n.workflow IS r.workflow AND n.branch IS r.branch AND " +
+                "n.created_at > r.created_at AND n.status IN ('in_progress', 'completed'))",
+        )
+        .bind(new Date(now - 30 * 60 * 1000).toISOString())
+        .all();
+    const lost = [...stale.results, ...never.results.filter((row) => !stale.results.some((other) => other.id === row.id))];
+    for (const row of lost) {
         const seq = await nextSeq(db);
         await db.prepare("UPDATE run SET status = 'lost', change_seq = ?2 WHERE id = ?1").bind(row.id, seq).run();
         await db
@@ -204,5 +218,5 @@ export async function sweepLost(db, now = Date.now()) {
         .bind(new Date(now - 7 * 24 * 3600 * 1000).toISOString())
         .run();
     await trimEvents(db, now);
-    return stale.results.length;
+    return lost.length;
 }

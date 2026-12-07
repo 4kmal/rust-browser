@@ -7,9 +7,14 @@
 //! The layers a frame is painted in, each cached as tiles from one frame and one list to the next, and what of them the
 //! window server shows above the frame by itself.
 
+mod backdrops_under_shown_layers;
 mod kept_backdrops;
 mod precomposited_effects;
 
+use backdrops_under_shown_layers::{
+    BackdropUnderShownLayers, CompositedOfLayers, backdrops_under_shown_layers_of_frame, composited_of_pass,
+    frames_filter_backdrops_under_shown_layers, stale_rect_of_backdrops_under_shown_layers,
+};
 #[cfg(test)]
 use kept_backdrops::content_hash_of_backdrop;
 use kept_backdrops::{
@@ -247,6 +252,8 @@ impl LayerUpdate {
             compositing.presentation = LayerPresentation::HeldByFrame;
         }
         self.layers.precomposited_effects.clear();
+        // The frame composites every effect around the layers inside it.
+        self.layers.backdrops_under_shown_layers.clear();
         // The backdrops are those of the frame that holds only the layers it was to hold.
         self.backdrops.clear();
     }
@@ -497,6 +504,8 @@ pub struct PaintedLayers {
     pub(super) compositing_of_layers: Vec<LayerCompositingInFrame>,
     /// The effects the frame precomposites and shows something of, bottom to top.
     pub(super) precomposited_effects: Vec<PrecompositedEffect>,
+    /// The effects whose backdrop the frame filters into what it holds, under layers the window server shows.
+    pub(super) backdrops_under_shown_layers: Vec<BackdropUnderShownLayers>,
     pub(super) window_server_placements_of_media: WindowServerPlacementsOfMedia,
     pub(super) window_server_placements_of_effects: WindowServerPlacementsOfEffects,
     /// What the window server that shows the frame composites by itself, besides canvases and videos.
@@ -1287,6 +1296,8 @@ impl ContextPresenting {
                 tree,
                 &world_of_frame,
                 window_server_compositing,
+                // What an effect reads is in the pixels of the raster, as the layers the window server shows are.
+                frames_filter_backdrops_under_shown_layers() && frame.frame_inputs.raster_to_frame.is_none(),
             )
         } else {
             WindowServerPlacementsOfEffects::default()
@@ -1310,6 +1321,9 @@ impl ContextPresenting {
                 },
                 can_precomposite_effect_of_node: &|node_index| {
                     window_server_placements_of_effects.can_precomposite_effect_of_node(node_index)
+                },
+                frame_filters_backdrop_of_effect_of_node: &|node_index| {
+                    window_server_placements_of_effects.frame_filters_backdrop_of_effect_of_node(node_index)
                 },
             },
         );
@@ -1546,6 +1560,7 @@ impl ContextPresenting {
                 stack: stack_the_frame_draws_with,
                 compositing_of_layers,
                 precomposited_effects,
+                backdrops_under_shown_layers: Vec::new(),
                 window_server_placements_of_media,
                 window_server_placements_of_effects,
                 window_server_compositing,
@@ -1575,6 +1590,17 @@ impl ContextPresenting {
         );
         self.layers.kept_backdrops.note_frame(&mut backdrops);
         layer_update.backdrops = backdrops;
+        let backdrops_under_shown_layers = backdrops_under_shown_layers_of_frame(
+            &layer_update,
+            &composited_effects.backdrop_reads,
+            rect_of_raster_shown,
+            |identity| self.layer_overlay.hides_layer(identity),
+        );
+        stale_rect = stale_rect.united(stale_rect_of_backdrops_under_shown_layers(
+            painted.map_or(&[], |painted| &painted.backdrops_under_shown_layers),
+            &backdrops_under_shown_layers,
+        ));
+        layer_update.layers.backdrops_under_shown_layers = backdrops_under_shown_layers;
         Some((layer_update, stale_rect))
     }
 
@@ -1764,6 +1790,11 @@ impl ContextPresenting {
                     painted_layers
                         .window_server_placements_of_effects
                         .can_precomposite_effect_of_node(node_index)
+                },
+                frame_filters_backdrop_of_effect_of_node: &|node_index| {
+                    painted_layers
+                        .window_server_placements_of_effects
+                        .frame_filters_backdrop_of_effect_of_node(node_index)
                 },
             },
         )
@@ -2191,19 +2222,35 @@ impl ContextPresenting {
         backdrops_of_pass: &mut BackdropsOfPass<'_>,
     ) {
         let (stack, compositing_of_layers) = (&painted_layers.stack, &painted_layers.compositing_of_layers);
-        if !compositing_of_layers
-            .iter()
-            .skip(1)
-            .any(|compositing| layers_to_composite.includes(compositing))
+        let is_composited = |compositing: &LayerCompositingInFrame| {
+            layers_to_composite.includes(compositing) && !self.layer_overlay.hides_layer(&compositing.identity)
+        };
+        // The frame filters the backdrop of an effect whose layers the window server shows once it composited all it
+        // holds below the effect, though it composites no layer inside the effect that would have it enter the effect.
+        let backdrops_filtered_with_nothing_inside: Vec<&BackdropUnderShownLayers> = match layers_to_composite {
+            LayersToComposite::HeldByFrame => painted_layers
+                .backdrops_under_shown_layers
+                .iter()
+                .filter(|backdrop| {
+                    !compositing_of_layers.iter().skip(1).any(|compositing| {
+                        is_composited(compositing)
+                            && stack
+                                .composited_bands_around_layer_innermost_first(compositing.layer_index)
+                                .any(|band_around| band_around == backdrop.band_index)
+                    })
+                })
+                .collect(),
+            LayersToComposite::ShownByWindowServer | LayersToComposite::InsidePrecompositedEffect(_) => Vec::new(),
+        };
+        if backdrops_filtered_with_nothing_inside.is_empty()
+            && !compositing_of_layers
+                .iter()
+                .skip(1)
+                .any(|compositing| layers_to_composite.includes(compositing))
         {
             return;
         }
         debug_assert!(self.raster_transform() == FloatMatrix4x4::identity());
-        let layers = compositing_of_layers
-            .iter()
-            .skip(1)
-            .filter(|compositing| layers_to_composite.includes(compositing))
-            .filter(|compositing| !self.layer_overlay.hides_layer(&compositing.identity));
         // The window server composites the effects around a precomposited effect, around the surface of that effect.
         let (composited_into, outermost_band_entered) = match layers_to_composite {
             LayersToComposite::InsidePrecompositedEffect(band_index) => (
@@ -2217,18 +2264,40 @@ impl ContextPresenting {
                 (CompositedInto::SurfaceOfFrame, None)
             }
         };
-        let layers_with_bands_entered = layers.map(|compositing| {
-            let bands_entered = stack
-                .composited_bands_around_layer_innermost_first_out_to(compositing.layer_index, outermost_band_entered);
-            (compositing, bands_entered)
-        });
+        let composited_with_bands_entered = composited_of_pass(
+            compositing_of_layers
+                .iter()
+                .enumerate()
+                .skip(1)
+                .map(|(position, compositing)| (position, compositing, is_composited(compositing))),
+            |compositing| {
+                stack
+                    .composited_bands_around_layer_innermost_first_out_to(
+                        compositing.layer_index,
+                        outermost_band_entered,
+                    )
+                    .collect()
+            },
+            &backdrops_filtered_with_nothing_inside,
+        );
         composite_inside_effects_of_frame(env, surface, frame, composited_into, |compositing_session| {
-            walk_composition(layers_with_bands_entered, |step| {
+            walk_composition(composited_with_bands_entered, |step| {
                 let compositing = match step {
                     CompositionStep::EnterBandOfCompositedEffect(band_index) => {
                         let effect = stack.nodes[stack.bands[band_index.0].placement_node_index.0]
                             .composited_effect
                             .expect("a composited band is of a composited node");
+                        // What a snapshot composites these layers into holds what the frame holds, and so the backdrop
+                        // the frame filtered under them.
+                        if layers_to_composite == LayersToComposite::ShownByWindowServer
+                            && painted_layers
+                                .backdrops_under_shown_layers
+                                .iter()
+                                .any(|backdrop| backdrop.band_index == band_index)
+                        {
+                            compositing_session.enter_effect_over_kept_filtered_backdrop(effect, None);
+                            return;
+                        }
                         let Some(backdrop) = backdrops_of_pass.of_band(band_index).copied() else {
                             compositing_session.enter_effect(effect);
                             return;
@@ -2270,7 +2339,9 @@ impl ContextPresenting {
                         compositing_session.leave_effect();
                         return;
                     }
-                    CompositionStep::Composite(compositing) => compositing,
+                    // Entering the effect filtered its backdrop.
+                    CompositionStep::Composite(CompositedOfLayers::BackdropOfEffectAlone) => return,
+                    CompositionStep::Composite(CompositedOfLayers::Layer(compositing)) => compositing,
                 };
                 let layer = compositing.layer_in(stack);
                 let damage_grown_by_filter_reads = inflated(
@@ -2658,6 +2729,7 @@ mod tests {
                 stack,
                 compositing_of_layers,
                 precomposited_effects: Vec::new(),
+                backdrops_under_shown_layers: Vec::new(),
                 window_server_placements_of_media: WindowServerPlacementsOfMedia::default(),
                 window_server_placements_of_effects: WindowServerPlacementsOfEffects::default(),
                 window_server_compositing: WindowServerCompositing::default(),

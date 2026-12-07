@@ -193,6 +193,40 @@ pub(super) fn backdrops_of_frame(
         .collect()
 }
 
+/// Writes which effect the band is of, what the effect is and does in its space, and where the frame composites it:
+/// through which transform of its space, and within which composite clip.
+pub(super) fn write_effect_of_band_in_frame(
+    hasher: &mut HasherOfSurfaceContent,
+    layer_update: &LayerUpdate,
+    band_index: BandIndex,
+) {
+    let painted = &layer_update.layers;
+    let stack = &painted.stack;
+    let band = &stack.bands[band_index.0];
+    let node = &stack.nodes[band.placement_node_index.0];
+    hasher.write((node.identity, band.band_ordinal_in_node));
+    hasher.write(painted.content_hash_by_composited_node.get(&node.identity));
+    hasher.write_space_to_frame(layer_update.spaces_to_frame[node.raster_space_index.0]);
+    hasher.write_rect_in_raster(
+        stack.composite_clip_of_node_in_viewport(band.placement_node_index, &layer_update.composite_offsets),
+    );
+}
+
+/// Writes the rounded clips the frame composites the effect of the band within.
+pub(super) fn write_rounded_clips_of_band_in_frame(
+    hasher: &mut HasherOfSurfaceContent,
+    layer_update: &LayerUpdate,
+    band_index: BandIndex,
+) {
+    let stack = &layer_update.layers.stack;
+    let node_of_effect = stack.bands[band_index.0].placement_node_index;
+    for (rounded_clip_rect, corner_radii) in
+        stack.rounded_composite_clips_of_node_in_viewport(node_of_effect, &layer_update.composite_offsets)
+    {
+        hasher.write((rounded_clip_rect, corner_radii));
+    }
+}
+
 /// A hash of what the pixels of `read_reach_in_frame` hold once a frame has entered the effect of the band: how the
 /// effect filters its backdrop and where, and of each layer the frame composites below the effect and that can show
 /// in what the effect reads, where it is composited, the effects it is composited inside, and the tiles it shows there
@@ -216,23 +250,8 @@ pub(super) fn content_hash_of_backdrop(
         layer_update.frame_allows_lcd_text,
         read_reach_in_frame,
     ));
-    let write_band = |hasher: &mut HasherOfSurfaceContent, band_index: BandIndex| {
-        let band = &stack.bands[band_index.0];
-        let node = &stack.nodes[band.placement_node_index.0];
-        hasher.write((node.identity, band.band_ordinal_in_node));
-        hasher.write(painted.content_hash_by_composited_node.get(&node.identity));
-        hasher.write_space_to_frame(spaces_to_frame[node.raster_space_index.0]);
-        hasher.write_rect_in_raster(
-            stack.composite_clip_of_node_in_viewport(band.placement_node_index, composite_offsets),
-        );
-    };
-    write_band(&mut hasher, band_index);
-    let node_of_effect = stack.bands[band_index.0].placement_node_index;
-    for (rounded_clip_rect, corner_radii) in
-        stack.rounded_composite_clips_of_node_in_viewport(node_of_effect, composite_offsets)
-    {
-        hasher.write((rounded_clip_rect, corner_radii));
-    }
+    write_effect_of_band_in_frame(&mut hasher, layer_update, band_index);
+    write_rounded_clips_of_band_in_frame(&mut hasher, layer_update, band_index);
 
     let read_through_other_effects =
         layer_update.damage_grown_over_all_that_composited_effects_read(read_reach_in_frame);
@@ -258,7 +277,7 @@ pub(super) fn content_hash_of_backdrop(
                 frame.rect_of_raster_shown,
             );
             if !node_reach_in_frame.intersected(read_of_layer).is_empty() {
-                write_band(&mut hasher, band_around);
+                write_effect_of_band_in_frame(&mut hasher, layer_update, band_around);
             }
         }
         let mut wrote_where_layer_is_composited = false;

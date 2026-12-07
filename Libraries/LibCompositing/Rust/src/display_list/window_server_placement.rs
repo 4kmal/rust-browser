@@ -17,7 +17,7 @@ use crate::display_list::builder::{inline_clips_of, inline_transform_of, read_co
 use crate::display_list::commands::{
     ClipMode, ClipNodeIndex, DisplayListCommandType, DrawCanvas, DrawVideoFrame, EffectNodeIndex, SpatialNodeIndex,
 };
-use crate::display_list::replay::backdrop_is_drawn_by_masks;
+use crate::display_list::replay::{backdrop_is_drawn_by_masks, frame_filters_backdrop_of_effect_onto_its_surface};
 use crate::display_list::tape::{DisplayListCommandHeader, DisplayListCommandRun, InlineClipKind};
 use crate::visual_context::{
     ClipNodeData, ClipPathData, EffectNodeData, SpatialNodeTransforms, VisualContextTree,
@@ -349,8 +349,24 @@ pub struct WindowServerPlacementOfEffect {
     /// The clips the effect is composited within, in viewport pixels, with the radii of the corners each rounds.
     pub clips: Vec<(FloatRect, CornerRadii)>,
     pub opacity: f32,
-    /// What the effect's backdrop filter does to what the window server shows below the effect's box, if it has one.
+    /// What the effect's backdrop filter does to what the window server shows below the effect's box, if it has one
+    /// that the window server applies.
     pub backdrop: Option<WindowServerBackdrop>,
+    /// Whether the effect has a backdrop filter that the frame applies: the frame filters the backdrop into what it
+    /// holds, below every layer inside the effect, and the window server shows those layers over it.
+    pub frame_filters_backdrop: bool,
+}
+
+/// Who filters the backdrop of an effect whose layers the window server shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackdropFilteringBelowWindowServerLayers {
+    /// The window server, which runs what it shows below the effect's box through the filter.
+    ByWindowServer,
+    /// The frame, into what it holds, which then holds all that is below the effect: for an effect that no other
+    /// composited effect is around and that no rounded clip cuts the layers of.
+    ByFrame,
+    /// No one, so the frame holds the layers inside an effect with a backdrop filter.
+    ByNoOne,
 }
 
 /// What the window server does to what it shows below a box with a backdrop filter, within the box's border box.
@@ -382,6 +398,8 @@ pub enum WhyWindowServerCannotCompositeEffect {
     BackdropFilterFunctionWithoutWindowServerEquivalent,
     BackdropDrawnByMasks,
     BackdropReadInsideAnotherEffect,
+    BackdropNotFilteredStraightOntoFrame,
+    RoundedClipCutsLayersOverBackdropFrameFilters,
     BoxWithBackdropFilterIsNotUniformlyScaled,
     Clipped(WhyWindowServerCannotShowMedia),
 }
@@ -401,6 +419,12 @@ impl std::fmt::Display for WhyWindowServerCannotCompositeEffect {
             WhyWindowServerCannotCompositeEffect::BackdropDrawnByMasks => "its backdrop is drawn by masks",
             WhyWindowServerCannotCompositeEffect::BackdropReadInsideAnotherEffect => {
                 "its backdrop is read inside another effect"
+            }
+            WhyWindowServerCannotCompositeEffect::BackdropNotFilteredStraightOntoFrame => {
+                "its backdrop is not filtered straight onto the frame"
+            }
+            WhyWindowServerCannotCompositeEffect::RoundedClipCutsLayersOverBackdropFrameFilters => {
+                "a rounded clip cuts its layers over the backdrop the frame filters"
             }
             WhyWindowServerCannotCompositeEffect::BoxWithBackdropFilterIsNotUniformlyScaled => {
                 "its box has a backdrop filter under a transform that is not a uniform scale"
@@ -630,15 +654,17 @@ fn window_server_backdrop_of_effect(
 
 /// How the window server composites `effect` by itself around the layers of what the effect holds, or why it cannot.
 /// The effect is entered within the clips from `output_clip` out to `clip_entered_outside_effect`, which is none for
-/// an effect inside no other effect that is composited. A backdrop filter is the window server's to apply only where
-/// `window_server_filters_what_is_below_layers`.
+/// an effect inside no other effect that is composited. `backdrop_filtering` tells who applies a backdrop filter. The
+/// frame applies one only where compositing its layers filters the backdrop straight onto its surface, at opacity 1
+/// and with nothing that composites what the effect holds as a group: what the window server shows over that is then
+/// what the frame would have composited over it.
 pub fn window_server_placement_of_effect(
     tree: &VisualContextTree,
     world: &WorldTransformsWorkedOutAsRead<'_>,
     effect: EffectNodeIndex,
     output_clip: ClipNodeIndex,
     clip_entered_outside_effect: ClipNodeIndex,
-    window_server_filters_what_is_below_layers: bool,
+    backdrop_filtering: BackdropFilteringBelowWindowServerLayers,
 ) -> Result<WindowServerPlacementOfEffect, WhyWindowServerCannotCompositeEffect> {
     let EffectNodeData::Effects(effects) = &tree.effect_nodes[effect.0 as usize].data else {
         return Err(WhyWindowServerCannotCompositeEffect::Masks);
@@ -649,12 +675,20 @@ pub fn window_server_placement_of_effect(
     if effects.filter.is_some() {
         return Err(WhyWindowServerCannotCompositeEffect::Filters);
     }
-    let backdrop = match &effects.backdrop_filter {
-        Some(_) if !window_server_filters_what_is_below_layers => {
+    let (backdrop, frame_filters_backdrop) = match (&effects.backdrop_filter, backdrop_filtering) {
+        (None, _) => (None, false),
+        (Some(_), BackdropFilteringBelowWindowServerLayers::ByWindowServer) => {
+            (Some(window_server_backdrop_of_effect(tree, world, effect)?), false)
+        }
+        (Some(_), BackdropFilteringBelowWindowServerLayers::ByFrame) => {
+            if !frame_filters_backdrop_of_effect_onto_its_surface(tree, effect) {
+                return Err(WhyWindowServerCannotCompositeEffect::BackdropNotFilteredStraightOntoFrame);
+            }
+            (None, true)
+        }
+        (Some(_), BackdropFilteringBelowWindowServerLayers::ByNoOne) => {
             return Err(WhyWindowServerCannotCompositeEffect::WindowServerFiltersNothingBelowLayers);
         }
-        Some(_) => Some(window_server_backdrop_of_effect(tree, world, effect)?),
-        None => None,
     };
     let mut clips_in_viewport = ClipsInViewport::default();
     let mut clip = output_clip;
@@ -699,10 +733,17 @@ pub fn window_server_placement_of_effect(
             },
         )
     }));
+    // The painter smooths the corners of a rounded clip, and a window server that filters nothing below layers need
+    // not: that of Windows leaves them as steps. The frame composited these layers so far, and goes on doing so where
+    // the window server would cut them to rounded corners, so that the picture stays as it was.
+    if frame_filters_backdrop && clips.iter().any(|(_, corner_radii)| corner_radii.has_any_radius()) {
+        return Err(WhyWindowServerCannotCompositeEffect::RoundedClipCutsLayersOverBackdropFrameFilters);
+    }
     Ok(WindowServerPlacementOfEffect {
         clips,
         opacity: effects.opacity,
         backdrop,
+        frame_filters_backdrop,
     })
 }
 

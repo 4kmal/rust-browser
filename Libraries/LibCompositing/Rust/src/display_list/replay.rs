@@ -922,6 +922,32 @@ fn painter_draws_filtered_backdrop_of_layer_in_place(layer: &ReplayLayer) -> boo
         && !layer.can_draw_directly_for_lcd_text
 }
 
+/// Whether compositing the layers of a frame filters the backdrop of `effect` straight onto the frame's surface as it
+/// enters the effect with no other effect entered, as `enter_effect_telling_whether_surface_holds_its_filtered_backdrop`
+/// answers: the effect filters its own backdrop, composites what it holds as it is, and is inside no layer but the
+/// root isolation layer, which the surface stands for. The surface then holds all that is composited below the effect
+/// with the backdrop filtered in place, and what the effect holds goes over that, whoever composites it.
+pub(crate) fn frame_filters_backdrop_of_effect_onto_its_surface(
+    tree: &VisualContextTree,
+    effect: EffectNodeIndex,
+) -> bool {
+    let node = &tree.effect_nodes[effect.0 as usize];
+    let EffectNodeData::Effects(effects) = &node.data else {
+        return false;
+    };
+    if tree.root_isolation_effect == Some(effect) || backdrop_is_drawn_by_masks(tree, effect) {
+        return false;
+    }
+    let mut effect_around = node.parent;
+    while !effect_around.is_none() {
+        if tree.effect_pushes_layer_at_replay(effect_around) && tree.root_isolation_effect != Some(effect_around) {
+            return false;
+        }
+        effect_around = tree.effect_nodes[effect_around.0 as usize].parent;
+    }
+    painter_draws_filtered_backdrop_of_layer_in_place(&replay_layer_of(effects, 0, None))
+}
+
 pub(crate) fn backdrop_is_drawn_by_masks(tree: &VisualContextTree, effect: EffectNodeIndex) -> bool {
     let node = &tree.effect_nodes[effect.0 as usize];
     matches!(&node.data, EffectNodeData::Effects(effects) if effects.backdrop_filter.is_some())
@@ -3453,6 +3479,55 @@ mod tests {
         });
         assert_eq!(surface_holds, [true, false, false, false]);
         assert_eq!(layers_pushed(&painter), 4);
+    }
+
+    // The placement of an effect for the window server asks whether the frame filters the effect's backdrop onto its
+    // surface, without a painter to enter the effect with.
+    #[test]
+    fn what_tells_that_a_frame_filters_a_backdrop_onto_its_surface_agrees_with_entering_the_effect() {
+        let mut tree = identity_tree();
+        let root = effect_under(&mut tree, effects(1.0), EffectNodeIndex::NONE, ClipNodeIndex::NONE);
+        tree.root_isolation_effect = Some(root);
+        let frosted = effect_under(&mut tree, blurring_its_backdrop(1.0), root, ClipNodeIndex::NONE);
+        let translucent_frosted = effect_under(&mut tree, blurring_its_backdrop(0.5), root, ClipNodeIndex::NONE);
+        let group = effect_under(&mut tree, effects(0.5), root, ClipNodeIndex::NONE);
+        let frosted_in_group = effect_under(&mut tree, blurring_its_backdrop(1.0), group, ClipNodeIndex::NONE);
+        // An effect whose values do nothing pushes no layer, so what is inside it goes straight onto the surface.
+        let wrapper = effect_under(&mut tree, effects(1.0), root, ClipNodeIndex::NONE);
+        let frosted_in_wrapper = effect_under(&mut tree, blurring_its_backdrop(1.0), wrapper, ClipNodeIndex::NONE);
+        let effects_from_outermost: [&[EffectNodeIndex]; 4] = [
+            &[frosted],
+            &[translucent_frosted],
+            &[group, frosted_in_group],
+            &[wrapper, frosted_in_wrapper],
+        ];
+        let innermost = effects_from_outermost.map(|effects| *effects.last().expect("each has an effect"));
+        let drawn_inside = innermost.map(|effect| (effect, ClipNodeIndex::NONE));
+        let mut surface_holds = Vec::new();
+        composited_inside_effects(&tree, &drawn_inside, |compositing| {
+            for effects in effects_from_outermost {
+                let mut surface_holds_backdrop_of_innermost = false;
+                for &effect in effects {
+                    surface_holds_backdrop_of_innermost =
+                        compositing.enter_effect_telling_whether_surface_holds_its_filtered_backdrop(effect);
+                }
+                surface_holds.push(surface_holds_backdrop_of_innermost);
+                for _ in effects {
+                    compositing.leave_effect();
+                }
+            }
+        });
+        assert_eq!(surface_holds, [true, false, false, true]);
+        assert_eq!(
+            innermost
+                .map(|effect| frame_filters_backdrop_of_effect_onto_its_surface(&tree, effect))
+                .to_vec(),
+            surface_holds
+        );
+        // An effect that filters no backdrop has none on the surface.
+        for effect in [root, group, wrapper] {
+            assert!(!frame_filters_backdrop_of_effect_onto_its_surface(&tree, effect));
+        }
     }
 
     #[test]

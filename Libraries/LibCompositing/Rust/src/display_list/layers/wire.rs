@@ -611,8 +611,9 @@ mod tests {
     use crate::display_list::layers::{
         AnimatedContentReach, BandIndex, BandOfPlan, CutOfPlan, CutsOfCell,
         LARGEST_SUMMED_READ_REACH_OF_COMPOSITED_FILTERS_IN_DEVICE_PIXELS, LayerContent, LayerIdentity, LayerIndex,
-        MAXIMUM_NESTING_OF_COMPOSITED_EFFECTS, NodeNamesFromIndices, PlacementNodeBand, PlacementNodeIndex,
-        WhatWindowServerShowsOfFrame, WindowServerCompositing, WindowServerPresentationOfMedia,
+        LayerPresentation, MAXIMUM_NESTING_OF_COMPOSITED_EFFECTS, NodeNamesFromIndices, PlacementNodeBand,
+        PlacementNodeIndex, WhatWindowServerShowsOfFrame, WhyFrameHoldsLayer, WindowServerCompositing,
+        WindowServerPlacementsOfEffects, WindowServerPresentationOfMedia,
     };
     use crate::display_list::placement::{
         CompositeClip, MAXIMUM_RASTER_SPACE_COUNT, RasterSpace, RasterSpaceGeometry, WhatEverySpaceOfTreeShares,
@@ -1933,6 +1934,7 @@ mod tests {
             can_show_media_of_layer: &|_| true,
             can_composite_effect_of_node: &|_| true,
             can_precomposite_effect_of_node: &|_| false,
+            frame_filters_backdrop_of_effect_of_node: &|_| false,
         };
         let caret_layers: Vec<LayerIndex> = (0..stack.layers.len())
             .map(LayerIndex)
@@ -1962,6 +1964,7 @@ mod tests {
             can_show_media_of_layer: &|_| false,
             can_composite_effect_of_node: &|_| true,
             can_precomposite_effect_of_node: &|_| false,
+            frame_filters_backdrop_of_effect_of_node: &|_| false,
         };
         assert_eq!(media_layer_count(&stack), 1);
         let shown_by_window_server = stack.layers_the_window_server_shows(&composite_offsets, &window_server);
@@ -1973,6 +1976,367 @@ mod tests {
             .skip(stack.base_layer.0 + 1);
         for (layer, shown) in layers_above_base.filter(|(layer, _)| layer.may_hold_content) {
             assert_eq!(*shown, !matches!(layer.content, LayerContent::Media { .. }));
+        }
+    }
+
+    const FROSTED_BAR: IntRect = IntRect::new(0, 0, 800, 60);
+
+    // Draws a region that blurs what is under it, with a background of its own and a spinner in it, whose node goes
+    // to `spinners`. Answers the list with them, and the effect of the region.
+    fn with_frosted_region_holding_spinner(
+        tree: &mut VisualContextTree,
+        list: ListOfOneChunk,
+        parent: ContextRef,
+        region: IntRect,
+        spinners: &mut Vec<SpatialNodeIndex>,
+    ) -> (ListOfOneChunk, EffectNodeIndex) {
+        let glass = frosted_glass(tree, parent, region);
+        let spinner_bounds = IntRect::new(region.x + region.width - 40, region.y + 20, 20, 20);
+        let (list, spinner) = with_spinner(tree, list.with(fill(region, GREEN), glass), glass, spinner_bounds);
+        spinners.push(spinner);
+        (list, glass.effect)
+    }
+
+    fn with_spinner(
+        tree: &mut VisualContextTree,
+        list: ListOfOneChunk,
+        parent: ContextRef,
+        bounds: IntRect,
+    ) -> (ListOfOneChunk, SpatialNodeIndex) {
+        let spinner = ContextRef {
+            spatial: tree.append_spatial(SpatialData::Transform(transform(bounds.to_float())), parent.spatial),
+            ..parent
+        };
+        (list.with(fill(bounds, GREEN), spinner), spinner.spatial)
+    }
+
+    fn page_with_spinners(mut tree: VisualContextTree, list: &ListOfOneChunk, spinners: &[SpatialNodeIndex]) -> Page {
+        tree.set_visual_animations(spinners.iter().map(|&spinner| spinning(spinner)).collect());
+        Page::of(tree, list)
+    }
+
+    // How a window server that shows tiles and filters nothing below them, as that of Windows does, can composite the
+    // composited effects of the page, and how each layer then reaches the screen. It can show every canvas.
+    fn through_window_server_that_filters_nothing(
+        page: &Page,
+        stack: &LayerStack,
+        frame_filters_backdrops: bool,
+    ) -> (
+        WindowServerPlacementsOfEffects,
+        Vec<LayerPresentation>,
+        WhyFrameHoldsLayer,
+    ) {
+        use crate::visual_context::{EntriesWorkedOutAsRead, WorldTransformsWorkedOutAsRead};
+        let scroll_offsets = [FloatPoint::default(); 4];
+        let world_of_frame = WorldTransformsWorkedOutAsRead::new(
+            &page.tree,
+            &scroll_offsets[..],
+            Some(FloatMatrix4x4::identity()),
+            None,
+            EntriesWorkedOutAsRead::default(),
+        );
+        let compositing = WindowServerCompositing {
+            shows_tiles_of_painted_layers: true,
+            filters_what_is_below_layers: false,
+        };
+        let placements = stack.window_server_placements_of_composited_effects(
+            &page.list,
+            &page.tree,
+            &world_of_frame,
+            compositing,
+            frame_filters_backdrops,
+        );
+        let window_server = WhatWindowServerShowsOfFrame {
+            compositing,
+            can_show_media_of_layer: &|_| true,
+            can_composite_effect_of_node: &|node_index| matches!(placements.of_node(node_index), Some(Ok(_))),
+            can_precomposite_effect_of_node: &|node_index| placements.can_precomposite_effect_of_node(node_index),
+            frame_filters_backdrop_of_effect_of_node: &|node_index| {
+                placements.frame_filters_backdrop_of_effect_of_node(node_index)
+            },
+        };
+        let presentation = stack.presentation_of_layers(&stack.composite_offsets(&scroll_offsets), &window_server);
+        let why_frame_holds_base_layer = stack.why_frame_holds_layer(stack.base_layer, &window_server);
+        (placements, presentation, why_frame_holds_base_layer)
+    }
+
+    fn node_of_composited_effect(stack: &LayerStack, effect: EffectNodeIndex) -> PlacementNodeIndex {
+        stack
+            .composited_effects
+            .iter()
+            .find(|composited| composited.effect == effect)
+            .expect("the effect is composited around layers")
+            .placement_node_index
+    }
+
+    // From the base layer up, of the layers that can hold something: whether each is inside the effect, and how it
+    // reaches the screen.
+    fn presentation_inside_and_outside_effect(
+        stack: &LayerStack,
+        presentation: &[LayerPresentation],
+        effect: EffectNodeIndex,
+    ) -> Vec<(bool, LayerPresentation)> {
+        let node_of_effect = node_of_composited_effect(stack, effect);
+        (stack.base_layer.0..stack.layers.len())
+            .map(LayerIndex)
+            .filter(|&layer| layer == stack.base_layer || stack.layers[layer.0].may_hold_content)
+            .map(|layer| {
+                let is_inside_effect = stack
+                    .composited_bands_around_layer_innermost_first(layer)
+                    .any(|band_index| stack.bands[band_index.0].placement_node_index == node_of_effect);
+                (is_inside_effect, presentation[layer.0])
+            })
+            .collect()
+    }
+
+    // A page that scrolls under a bar fixed along the top of the viewport, which blurs what is under it.
+    #[test]
+    fn a_window_server_shows_the_layers_inside_a_backdrop_filter_that_the_frame_applies() {
+        use crate::display_list::window_server_placement::WhyWindowServerCannotCompositeEffect;
+        let (mut tree, viewport, contexts) = tree_with_document_scroller(&[]);
+        let mut spinners = Vec::new();
+        let list = ListOfOneChunk::default().with(fill(IntRect::new(0, 0, 800, 2600), GREEN), contexts[0]);
+        let (list, bar) = with_frosted_region_holding_spinner(&mut tree, list, viewport, FROSTED_BAR, &mut spinners);
+        let page = page_with_spinners(tree, &list, &spinners);
+        let stack = page.planned().stack;
+        let node_of_bar = node_of_composited_effect(&stack, bar);
+
+        // The frame holds the page, with the backdrop of the bar filtered, and the window server shows the background
+        // of the bar and its spinner over that.
+        let (placements, presentation, why_frame_holds_base_layer) =
+            through_window_server_that_filters_nothing(&page, &stack, true);
+        let Some(Ok(placement_of_bar)) = placements.of_node(node_of_bar) else {
+            panic!(
+                "the window server composites the bar: {:?}",
+                placements.of_node(node_of_bar)
+            );
+        };
+        assert!(placement_of_bar.frame_filters_backdrop);
+        assert_eq!(placement_of_bar.backdrop, None);
+        assert_eq!(placement_of_bar.opacity, 1.0);
+        assert_eq!(
+            presentation_inside_and_outside_effect(&stack, &presentation, bar),
+            [
+                (false, LayerPresentation::HeldByFrame),
+                (true, LayerPresentation::ShownByWindowServer),
+                (true, LayerPresentation::ShownByWindowServer)
+            ]
+        );
+        assert_eq!(
+            why_frame_holds_base_layer,
+            WhyFrameHoldsLayer::BelowABackdropTheFrameFilters
+        );
+
+        // Where the frame is not to filter backdrops for the window server, it holds every layer, as before.
+        let (placements, presentation, why_frame_holds_base_layer) =
+            through_window_server_that_filters_nothing(&page, &stack, false);
+        assert_eq!(
+            placements.of_node(node_of_bar),
+            Some(&Err(
+                WhyWindowServerCannotCompositeEffect::WindowServerFiltersNothingBelowLayers
+            ))
+        );
+        assert_eq!(
+            presentation_inside_and_outside_effect(&stack, &presentation, bar),
+            [
+                (false, LayerPresentation::HeldByFrame),
+                (true, LayerPresentation::HeldByFrame),
+                (true, LayerPresentation::HeldByFrame)
+            ]
+        );
+        assert_eq!(why_frame_holds_base_layer, WhyFrameHoldsLayer::UnderALayerTheFrameHolds);
+    }
+
+    // A spinner on the page, a frosted panel with a spinner in it, the frosted bar with its spinner, and a spinner
+    // painted after the bar, none of them where another of them reads.
+    #[test]
+    fn the_frame_holds_all_that_is_below_the_topmost_backdrop_filter_it_applies() {
+        let (mut tree, viewport, contexts) = tree_with_document_scroller(&[]);
+        let mut spinners = Vec::new();
+        let list = ListOfOneChunk::default().with(fill(IntRect::new(0, 0, 800, 2600), GREEN), contexts[0]);
+        let (list, spinner_below) = with_spinner(&mut tree, list, viewport, IntRect::new(100, 200, 20, 20));
+        spinners.push(spinner_below);
+        let panel_region = IntRect::new(0, 400, 400, 100);
+        let (list, panel) = with_frosted_region_holding_spinner(&mut tree, list, viewport, panel_region, &mut spinners);
+        let (list, bar) = with_frosted_region_holding_spinner(&mut tree, list, viewport, FROSTED_BAR, &mut spinners);
+        let (list, spinner_above) = with_spinner(&mut tree, list, viewport, IntRect::new(300, 200, 20, 20));
+        spinners.push(spinner_above);
+        let page = page_with_spinners(tree, &list, &spinners);
+        let planned = page.planned();
+        assert!(planned.placement.animations_without_layers.is_empty());
+        let stack = planned.stack;
+
+        let (placements, presentation, _) = through_window_server_that_filters_nothing(&page, &stack, true);
+        for frosted in [panel, bar] {
+            assert!(placements.frame_filters_backdrop_of_effect_of_node(node_of_composited_effect(&stack, frosted)));
+        }
+        // Only the bar, which nothing the frame holds is painted after, has its layers shown by the window server:
+        // the backdrop of the bar is filtered from all that is below it, the panel and its spinner among that.
+        assert_eq!(
+            presentation_inside_and_outside_effect(&stack, &presentation, bar),
+            [
+                (false, LayerPresentation::HeldByFrame),
+                (false, LayerPresentation::HeldByFrame),
+                (false, LayerPresentation::HeldByFrame),
+                (false, LayerPresentation::HeldByFrame),
+                (true, LayerPresentation::ShownByWindowServer),
+                (true, LayerPresentation::ShownByWindowServer),
+                (false, LayerPresentation::ShownByWindowServer)
+            ]
+        );
+        assert_eq!(
+            presentation_inside_and_outside_effect(&stack, &presentation, panel)
+                .into_iter()
+                .filter(|(is_inside_panel, _)| *is_inside_panel)
+                .collect::<Vec<_>>(),
+            [(true, LayerPresentation::HeldByFrame); 2]
+        );
+    }
+
+    // A canvas under the bar, where the blur of the bar reads: the window server could show it only above all that
+    // the frame holds, the filtered backdrop of the bar among that.
+    #[test]
+    fn a_canvas_that_a_backdrop_filter_the_frame_applies_can_read_stays_in_the_frame() {
+        let (mut tree, viewport, contexts) = tree_with_document_scroller(&[]);
+        let document = contexts[0];
+        let mut spinners = Vec::new();
+        let list = ListOfOneChunk::default()
+            .with(fill(IntRect::new(0, 0, 800, 2600), GREEN), document)
+            .with(canvas(IntRect::new(100, 20, 200, 30), 1), document);
+        let (list, bar) = with_frosted_region_holding_spinner(&mut tree, list, viewport, FROSTED_BAR, &mut spinners);
+        let page = page_with_spinners(tree, &list, &spinners);
+        let stack = page.planned().stack;
+        assert_eq!(media_layer_count(&stack), 1);
+
+        // Whether the frame filters the backdrop of the bar or holds the bar whole, it holds the canvas.
+        for frame_filters_backdrops in [true, false] {
+            let (_, presentation, _) =
+                through_window_server_that_filters_nothing(&page, &stack, frame_filters_backdrops);
+            let presentation_of_canvas: Vec<LayerPresentation> = stack
+                .layers
+                .iter()
+                .zip(&presentation)
+                .filter(|(layer, _)| matches!(layer.content, LayerContent::Media { .. }))
+                .map(|(_, &presentation)| presentation)
+                .collect();
+            assert_eq!(presentation_of_canvas, [LayerPresentation::HeldByFrame]);
+            let layers_of_bar: Vec<LayerPresentation> =
+                presentation_inside_and_outside_effect(&stack, &presentation, bar)
+                    .into_iter()
+                    .filter(|(is_inside_bar, _)| *is_inside_bar)
+                    .map(|(_, presentation)| presentation)
+                    .collect();
+            let expected_of_bar = if frame_filters_backdrops {
+                LayerPresentation::ShownByWindowServer
+            } else {
+                LayerPresentation::HeldByFrame
+            };
+            assert_eq!(layers_of_bar, [expected_of_bar; 2]);
+        }
+    }
+
+    // A frosted region in the viewport that holds nothing of its own, only a spinner that shows nowhere in the
+    // viewport: the region still blurs what is under it there, so the frame still holds all that is below it.
+    #[test]
+    fn the_frame_filters_a_backdrop_in_the_viewport_though_no_layer_inside_the_effect_shows_there() {
+        let (mut tree, viewport, contexts) = tree_with_document_scroller(&[]);
+        let list = ListOfOneChunk::default().with(fill(IntRect::new(0, 0, 800, 2600), GREEN), contexts[0]);
+        let glass = frosted_glass(&mut tree, viewport, FROSTED_BAR);
+        let (list, spinner) = with_spinner(&mut tree, list, glass, IntRect::new(900, 20, 20, 20));
+        let page = page_with_spinners(tree, &list, &[spinner]);
+        let stack = page.planned().stack;
+
+        let (placements, presentation, why_frame_holds_base_layer) =
+            through_window_server_that_filters_nothing(&page, &stack, true);
+        assert!(placements.frame_filters_backdrop_of_effect_of_node(node_of_composited_effect(&stack, glass.effect)));
+        assert_eq!(
+            presentation_inside_and_outside_effect(&stack, &presentation, glass.effect),
+            [
+                (false, LayerPresentation::HeldByFrame),
+                (true, LayerPresentation::ShownByWindowServer)
+            ]
+        );
+        assert_eq!(
+            why_frame_holds_base_layer,
+            WhyFrameHoldsLayer::BelowABackdropTheFrameFilters
+        );
+    }
+
+    // The painter smooths the corners of a rounded clip and the window server of Windows does not, so the layers that
+    // a rounded clip cuts stay where they were, in the frame: with the clip around the bar, and with the clip inside
+    // the bar, around its spinner.
+    #[test]
+    fn the_frame_holds_the_layers_inside_a_backdrop_filter_where_a_rounded_clip_cuts_them() {
+        use crate::display_list::commands::ClipMode;
+        use crate::display_list::window_server_placement::WhyWindowServerCannotCompositeEffect;
+        use crate::visual_context::{ClipData, ClipNodeData};
+        use libgfx_rust::CornerRadii;
+        fn clipped(tree: &mut VisualContextTree, parent: ContextRef, corner_radii: CornerRadii) -> ContextRef {
+            let clip = tree.append_clip(
+                ClipNodeData::Rect(ClipData {
+                    rect: FROSTED_BAR.to_float(),
+                    corner_radii,
+                    mode: ClipMode::Intersect,
+                }),
+                parent.clip,
+                parent.spatial,
+            );
+            ContextRef { clip, ..parent }
+        }
+        for (clip_is_around_bar, corner_radii, window_server_shows_layers_of_bar) in [
+            (true, CornerRadii::default(), true),
+            (true, CornerRadii::uniform(12), false),
+            (false, CornerRadii::default(), true),
+            (false, CornerRadii::uniform(12), false),
+        ] {
+            let (mut tree, viewport, contexts) = tree_with_document_scroller(&[]);
+            let list = ListOfOneChunk::default().with(fill(IntRect::new(0, 0, 800, 2600), GREEN), contexts[0]);
+            let around_bar = if clip_is_around_bar {
+                clipped(&mut tree, viewport, corner_radii)
+            } else {
+                viewport
+            };
+            let glass = frosted_glass(&mut tree, around_bar, FROSTED_BAR);
+            let list = list.with(fill(FROSTED_BAR, GREEN), glass);
+            let around_spinner = if clip_is_around_bar {
+                glass
+            } else {
+                clipped(&mut tree, glass, corner_radii)
+            };
+            let (list, spinner) = with_spinner(&mut tree, list, around_spinner, IntRect::new(760, 20, 20, 20));
+            let page = page_with_spinners(tree, &list, &[spinner]);
+            let stack = page.planned().stack;
+            let node_of_bar = node_of_composited_effect(&stack, glass.effect);
+
+            let (placements, presentation, _) = through_window_server_that_filters_nothing(&page, &stack, true);
+            let case = format!("clip around bar: {clip_is_around_bar}, corners: {corner_radii:?}");
+            if window_server_shows_layers_of_bar {
+                assert!(
+                    placements.frame_filters_backdrop_of_effect_of_node(node_of_bar),
+                    "{case}: {:?}",
+                    placements.of_node(node_of_bar)
+                );
+            } else {
+                assert_eq!(
+                    placements.of_node(node_of_bar),
+                    Some(&Err(
+                        WhyWindowServerCannotCompositeEffect::RoundedClipCutsLayersOverBackdropFrameFilters
+                    )),
+                    "{case}"
+                );
+            }
+            let expected = if window_server_shows_layers_of_bar {
+                LayerPresentation::ShownByWindowServer
+            } else {
+                LayerPresentation::HeldByFrame
+            };
+            let layers_of_bar: Vec<LayerPresentation> =
+                presentation_inside_and_outside_effect(&stack, &presentation, glass.effect)
+                    .into_iter()
+                    .filter(|(is_inside_bar, _)| *is_inside_bar)
+                    .map(|(_, presentation)| presentation)
+                    .collect();
+            assert_eq!(layers_of_bar, [expected; 2], "{case}");
         }
     }
 
@@ -2011,6 +2375,7 @@ mod tests {
                     can_show_media_of_layer: &|_| true,
                     can_composite_effect_of_node: &|_| window_server_composites_effects,
                     can_precomposite_effect_of_node: &|_| true,
+                    frame_filters_backdrop_of_effect_of_node: &|_| false,
                 },
             );
         }

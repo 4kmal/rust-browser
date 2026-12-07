@@ -4775,6 +4775,7 @@ mod tests {
                     can_show_media_of_layer: &|_| true,
                     can_composite_effect_of_node: &|_| true,
                     can_precomposite_effect_of_node: &|_| true,
+                    frame_filters_backdrop_of_effect_of_node: &|_| false,
                 },
             );
             let layers_that_may_hold_content = (stack.base_layer.0..stack.layers.len())

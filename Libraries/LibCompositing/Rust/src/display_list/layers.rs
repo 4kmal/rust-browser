@@ -35,8 +35,8 @@ use crate::display_list::storage::{DisplayListStorage, ListPosition, ListSpan};
 use crate::display_list::summary::LiveContent;
 use crate::display_list::tiles::CellRange;
 use crate::display_list::window_server_placement::{
-    WhyWindowServerCannotCompositeEffect, WhyWindowServerCannotShowMedia, WindowServerPlacement,
-    WindowServerPlacementOfEffect, window_server_placement_of_effect,
+    BackdropFilteringBelowWindowServerLayers, WhyWindowServerCannotCompositeEffect, WhyWindowServerCannotShowMedia,
+    WindowServerPlacement, WindowServerPlacementOfEffect, window_server_placement_of_effect,
 };
 use crate::visual_context::queries::backdrop_reader_by_reading_effect_index;
 use crate::visual_context::{
@@ -524,6 +524,10 @@ pub struct WhatWindowServerShowsOfFrame<'a> {
     pub can_composite_effect_of_node: &'a dyn Fn(PlacementNodeIndex) -> bool,
     /// Whether the compositor can precomposite the effect of a composited node that the window server cannot composite.
     pub can_precomposite_effect_of_node: &'a dyn Fn(PlacementNodeIndex) -> bool,
+    /// Whether the effect of a composited node that the window server can composite has a backdrop filter the frame
+    /// applies: the frame filters the backdrop into what it holds, and the window server shows the layers inside the
+    /// effect over it.
+    pub frame_filters_backdrop_of_effect_of_node: &'a dyn Fn(PlacementNodeIndex) -> bool,
 }
 
 /// How a layer of a frame reaches the screen.
@@ -570,6 +574,12 @@ impl WindowServerPlacementsOfEffects {
             .copied()
             .unwrap_or(false)
     }
+
+    /// Whether the window server can composite the effect of the node around layers it shows over the effect's
+    /// backdrop as the frame filters it into what it holds.
+    pub fn frame_filters_backdrop_of_effect_of_node(&self, node_index: PlacementNodeIndex) -> bool {
+        matches!(self.of_node(node_index), Some(Ok(placement)) if placement.frame_filters_backdrop)
+    }
 }
 
 /// Why a frame holds a layer, compositing it itself, rather than the window server showing the layer by itself.
@@ -579,6 +589,7 @@ pub enum WhyFrameHoldsLayer {
     InsideAnEffectTheCompositorComposites,
     WindowServerCannotShowItsContent,
     UnderALayerTheFrameHolds,
+    BelowABackdropTheFrameFilters,
 }
 
 impl std::fmt::Display for WhyFrameHoldsLayer {
@@ -590,6 +601,7 @@ impl std::fmt::Display for WhyFrameHoldsLayer {
             }
             WhyFrameHoldsLayer::WindowServerCannotShowItsContent => "the window server cannot show its content",
             WhyFrameHoldsLayer::UnderALayerTheFrameHolds => "it is under a layer the frame holds",
+            WhyFrameHoldsLayer::BelowABackdropTheFrameFilters => "it is below a backdrop the frame filters",
         })
     }
 }
@@ -671,6 +683,10 @@ impl WindowServerPresentationOfMedia {
             },
             can_precomposite_effect_of_node: &|node_index| {
                 self.placements_of_effects.can_precomposite_effect_of_node(node_index)
+            },
+            frame_filters_backdrop_of_effect_of_node: &|node_index| {
+                self.placements_of_effects
+                    .frame_filters_backdrop_of_effect_of_node(node_index)
             },
         })
     }
@@ -1331,6 +1347,18 @@ impl LayerStack {
             .collect()
     }
 
+    /// Whether a rounded composite clip cuts the layers of the node, or those of a node inside it.
+    fn rounded_composite_clip_cuts_layers_at_or_inside_node(&self, node_index: PlacementNodeIndex) -> bool {
+        (0..self.nodes.len()).map(PlacementNodeIndex).any(|other| {
+            self.nodes[other.0]
+                .composite_clips
+                .iter()
+                .any(CompositeClip::is_rounded)
+                && std::iter::successors(Some(other), |&node| self.nodes[node.0].parent_index)
+                    .any(|node_at_or_around| node_at_or_around == node_index)
+        })
+    }
+
     /// The innermost band the layer is in whose node the compositor composites inside its effect, if any.
     fn innermost_composited_band_around_layer(&self, layer_index: LayerIndex) -> Option<BandIndex> {
         self.innermost_composited_band_at_or_around_band[self.layers[layer_index.0].band_index.0]
@@ -1469,6 +1497,25 @@ impl LayerStack {
         }
     }
 
+    /// What the effect of a composited node draws and reads, in the viewport, whatever clips its layers.
+    fn reach_of_composited_node_in_viewport(
+        &self,
+        node_index: PlacementNodeIndex,
+        composite_offsets: &[IntPoint],
+    ) -> IntRect {
+        let node = &self.nodes[node_index.0];
+        let reach_in_raster_space = match node.reach_in_parent_node {
+            Reach::Nothing => return IntRect::default(),
+            Reach::Within(draw_and_read_reach) => draw_and_read_reach,
+            Reach::Anywhere => return self.spaces[RasterSpaceIndex::VIEWPORT.0].extent,
+        };
+        let raster_space_index_of_reach = node.parent_index.map_or(node.raster_space_index, |node_around| {
+            self.nodes[node_around.0].raster_space_index
+        });
+        let composite_offset = composite_offsets[raster_space_index_of_reach.0];
+        reach_in_raster_space.translated(composite_offset.x, composite_offset.y)
+    }
+
     /// The band of the effect the compositor precomposites around the layer: the outermost band around the layer whose
     /// effect the window server cannot composite by itself, where the compositor can precomposite that effect.
     fn band_of_precomposited_effect_around_layer(
@@ -1528,7 +1575,23 @@ impl LayerStack {
             return WhyFrameHoldsLayer::ListIsOneLayer;
         }
         self.why_frame_must_hold_layer(layer_index, window_server)
-            .unwrap_or(WhyFrameHoldsLayer::UnderALayerTheFrameHolds)
+            .unwrap_or_else(|| {
+                // The frame holds all that is below an effect whose backdrop it filters below layers the window server
+                // shows, which it does where it must hold no layer inside or above the effect.
+                let is_below_backdrop_frame_filters = self.bands.iter().any(|band| {
+                    (window_server.frame_filters_backdrop_of_effect_of_node)(band.placement_node_index)
+                        && layer_index < band.layer_below_all_cuts
+                        && (band.layer_below_all_cuts.0..self.layers.len())
+                            .map(LayerIndex)
+                            .filter(|&layer| self.layers[layer.0].may_hold_content)
+                            .all(|layer| self.why_frame_must_hold_layer(layer, window_server).is_none())
+                });
+                if is_below_backdrop_frame_filters {
+                    WhyFrameHoldsLayer::BelowABackdropTheFrameFilters
+                } else {
+                    WhyFrameHoldsLayer::UnderALayerTheFrameHolds
+                }
+            })
     }
 
     /// How each layer reaches the screen: held by the frame, shown by the window server by itself, or inside an effect
@@ -1566,6 +1629,12 @@ impl LayerStack {
     /// which show nowhere in the viewport: the frame holds them and draws nothing of them, so that the window server is
     /// given no layer it cannot show. It shows the base layer too where the frame must hold no layer that can show in
     /// the viewport, so that the frame draws nothing.
+    ///
+    /// Of the effects whose backdrop the frame filters for the window server, the topmost that reaches the viewport
+    /// and has a layer the window server shows has the frame hold every layer below the first one inside it, and the
+    /// base layer: what the frame holds is then all that is below the effect, which the frame filters the backdrop of
+    /// in place, and the window server shows the layers inside the effect over that. A canvas or video below the
+    /// effect that the effect can read is the frame's too.
     fn layers_the_window_server_shows(
         &self,
         composite_offsets: &[IntPoint],
@@ -1604,12 +1673,64 @@ impl LayerStack {
                 }
             }
         }
-        let count_up_to_topmost_layer_frame_must_hold =
+        let mut count_up_to_topmost_layer_frame_must_hold =
             position_of_topmost_layer_frame_must_hold.map_or(0, |position| position + 1);
+        let mut reach_in_viewport_of_held_layers_above = IntRect::default();
+        let band_whose_backdrop_frame_filters_around = |layer: LayerIndex| {
+            self.composited_bands_around_layer_innermost_first(layer)
+                .find(|&band_index| {
+                    (window_server.frame_filters_backdrop_of_effect_of_node)(
+                        self.bands[band_index.0].placement_node_index,
+                    )
+                })
+        };
+        // The effect filters its backdrop where it reaches the viewport, though no layer inside it shows there.
+        let effect_of_band_reaches_viewport = |band_index: BandIndex| {
+            let node_index = self.bands[band_index.0].placement_node_index;
+            let reach_in_viewport = self.reach_of_composited_node_in_viewport(node_index, composite_offsets);
+            let reach_in_viewport = match self.composite_clip_of_node_in_viewport(node_index, composite_offsets) {
+                Some(clip) => reach_in_viewport.intersected(clip),
+                None => reach_in_viewport,
+            };
+            !reach_in_viewport.intersected(viewport_rect).is_empty()
+        };
+        // No layer of such an effect is among those the frame holds so far, as the frame would then hold them all.
+        let band_whose_backdrop_frame_filters_below_shown_layers = layers_above_base_that_may_hold_content
+            [count_up_to_topmost_layer_frame_must_hold..]
+            .iter()
+            .rev()
+            .filter(|&&layer| !frame_must_hold(layer))
+            .find_map(|&layer| {
+                band_whose_backdrop_frame_filters_around(layer)
+                    .filter(|&band_index| can_show_in_viewport(layer) || effect_of_band_reaches_viewport(band_index))
+            });
+        if let Some(band_index) = band_whose_backdrop_frame_filters_below_shown_layers {
+            let is_inside_effect = |layer: LayerIndex| {
+                self.composited_bands_around_layer_innermost_first(layer)
+                    .any(|band_around| band_around == band_index)
+            };
+            let position_of_first_layer_inside_effect = layers_above_base_that_may_hold_content
+                .iter()
+                .position(|&layer| is_inside_effect(layer))
+                .expect("the effect has a layer the window server shows");
+            count_up_to_topmost_layer_frame_must_hold =
+                count_up_to_topmost_layer_frame_must_hold.max(position_of_first_layer_inside_effect);
+            // What the effect reads is in what the frame holds, as what a layer the frame holds shows is.
+            reach_in_viewport_of_held_layers_above = layers_above_base_that_may_hold_content
+                .iter()
+                .filter(|&&layer| is_inside_effect(layer))
+                .map(|&layer| self.reach_of_layer_in_viewport(layer, composite_offsets))
+                .fold(
+                    self.reach_of_composited_node_in_viewport(
+                        self.bands[band_index.0].placement_node_index,
+                        composite_offsets,
+                    ),
+                    IntRect::united,
+                );
+        }
         for &layer in &layers_above_base_that_may_hold_content[count_up_to_topmost_layer_frame_must_hold..] {
             shown_by_window_server[layer.0] = !frame_must_hold(layer);
         }
-        let mut reach_in_viewport_of_held_layers_above = IntRect::default();
         for &layer in layers_above_base_that_may_hold_content[..count_up_to_topmost_layer_frame_must_hold]
             .iter()
             .rev()
@@ -1627,7 +1748,8 @@ impl LayerStack {
             }
             reach_in_viewport_of_held_layers_above = reach_in_viewport_of_held_layers_above.united(reach_in_viewport);
         }
-        shown_by_window_server[self.base_layer.0] = position_of_topmost_layer_frame_must_hold.is_none();
+        shown_by_window_server[self.base_layer.0] = position_of_topmost_layer_frame_must_hold.is_none()
+            && band_whose_backdrop_frame_filters_below_shown_layers.is_none();
         shown_by_window_server
     }
 
@@ -1654,8 +1776,13 @@ impl LayerStack {
             EntriesWorkedOutAsRead::default(),
         );
         let placements = self.window_server_placements_of_media(list, tree, &world_of_frame, viewport_rect);
-        let placements_of_effects =
-            self.window_server_placements_of_composited_effects(list, tree, &world_of_frame, window_server_compositing);
+        let placements_of_effects = self.window_server_placements_of_composited_effects(
+            list,
+            tree,
+            &world_of_frame,
+            window_server_compositing,
+            false,
+        );
         let composite_offsets = self.composite_offsets(scroll_offsets);
         let mut presentation = WindowServerPresentationOfMedia {
             placements,
@@ -1671,16 +1798,25 @@ impl LayerStack {
     }
 
     /// Works out how the window server could composite each composited effect of the stack under the frame's values,
-    /// with the world transforms of the tree in the frame.
+    /// with the world transforms of the tree in the frame. Where the window server filters nothing below layers and
+    /// `frame_filters_backdrops_below_layers_of_window_server`, the frame applies the backdrop filter of an effect that
+    /// is inside no other composited effect and whose node has one band, so that the frame enters the effect once,
+    /// over all that is composited below it. It does not where a rounded clip cuts a layer inside the effect, which
+    /// the window server need not cut as the painter does.
     pub fn window_server_placements_of_composited_effects(
         &self,
         list: &DisplayListStorage,
         tree: &VisualContextTree,
         world_of_frame: &WorldTransformsWorkedOutAsRead<'_>,
         window_server_compositing: WindowServerCompositing,
+        frame_filters_backdrops_below_layers_of_window_server: bool,
     ) -> WindowServerPlacementsOfEffects {
         if self.composited_effects.is_empty() {
             return WindowServerPlacementsOfEffects::default();
+        }
+        let mut band_count_by_node_index = vec![0_u32; self.nodes.len()];
+        for band in &self.bands {
+            band_count_by_node_index[band.placement_node_index.0] += 1;
         }
         let effect_clips = list.effect_clip_plan(tree);
         let mut effect_is_composited = vec![false; tree.effect_nodes.len()];
@@ -1705,6 +1841,16 @@ impl LayerStack {
             } else {
                 effect_clips.output_clip_if_participating(effect_around)
             };
+            let backdrop_filtering = if window_server_compositing.filters_what_is_below_layers {
+                BackdropFilteringBelowWindowServerLayers::ByWindowServer
+            } else if frame_filters_backdrops_below_layers_of_window_server
+                && effect_around.is_none()
+                && band_count_by_node_index[composited.placement_node_index.0] == 1
+            {
+                BackdropFilteringBelowWindowServerLayers::ByFrame
+            } else {
+                BackdropFilteringBelowWindowServerLayers::ByNoOne
+            };
             let placement = match (
                 effect_clips.output_clip_if_participating(effect),
                 clip_entered_outside_effect,
@@ -1715,13 +1861,22 @@ impl LayerStack {
                     effect,
                     output_clip,
                     clip_entered_outside_effect,
-                    window_server_compositing.filters_what_is_below_layers,
+                    backdrop_filtering,
                 ),
                 // No record of the list is inside the effect, so nothing tells the clips it is entered within.
                 _ => Err(WhyWindowServerCannotCompositeEffect::Clipped(
                     WhyWindowServerCannotShowMedia::ClippedInSpaceTreeDoesNotHave,
                 )),
             };
+            let placement = placement.and_then(|placement| {
+                if placement.frame_filters_backdrop
+                    && self.rounded_composite_clip_cuts_layers_at_or_inside_node(composited.placement_node_index)
+                {
+                    Err(WhyWindowServerCannotCompositeEffect::RoundedClipCutsLayersOverBackdropFrameFilters)
+                } else {
+                    Ok(placement)
+                }
+            });
             placement_by_node_index[composited.placement_node_index.0] = Some(placement);
         }
         WindowServerPlacementsOfEffects {

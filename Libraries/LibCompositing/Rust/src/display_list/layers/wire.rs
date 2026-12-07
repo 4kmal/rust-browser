@@ -1930,6 +1930,7 @@ mod tests {
             compositing: WindowServerCompositing {
                 shows_tiles_of_painted_layers: true,
                 filters_what_is_below_layers: true,
+                smooths_rounded_clips: true,
             },
             can_show_media_of_layer: &|_| true,
             can_composite_effect_of_node: &|_| true,
@@ -1960,6 +1961,7 @@ mod tests {
             compositing: WindowServerCompositing {
                 shows_tiles_of_painted_layers: true,
                 filters_what_is_below_layers: true,
+                smooths_rounded_clips: true,
             },
             can_show_media_of_layer: &|_| false,
             can_composite_effect_of_node: &|_| true,
@@ -2015,12 +2017,27 @@ mod tests {
         Page::of(tree, list)
     }
 
-    // How a window server that shows tiles and filters nothing below them, as that of Windows does, can composite the
-    // composited effects of the page, and how each layer then reaches the screen. It can show every canvas.
+    // How a window server that shows tiles, filters nothing below them and smooths the corners of rounded clips, as
+    // that of Windows does, can composite the composited effects of the page, and how each layer then reaches the
+    // screen. It can show every canvas.
     fn through_window_server_that_filters_nothing(
         page: &Page,
         stack: &LayerStack,
         frame_filters_backdrops: bool,
+    ) -> (
+        WindowServerPlacementsOfEffects,
+        Vec<LayerPresentation>,
+        WhyFrameHoldsLayer,
+    ) {
+        through_window_server_that_filters_nothing_and_cuts_rounded_clips(page, stack, frame_filters_backdrops, true)
+    }
+
+    // The same, through a window server that smooths the corners of rounded clips or leaves steps along them.
+    fn through_window_server_that_filters_nothing_and_cuts_rounded_clips(
+        page: &Page,
+        stack: &LayerStack,
+        frame_filters_backdrops: bool,
+        smooths_rounded_clips: bool,
     ) -> (
         WindowServerPlacementsOfEffects,
         Vec<LayerPresentation>,
@@ -2038,6 +2055,7 @@ mod tests {
         let compositing = WindowServerCompositing {
             shows_tiles_of_painted_layers: true,
             filters_what_is_below_layers: false,
+            smooths_rounded_clips,
         };
         let placements = stack.window_server_placements_of_composited_effects(
             &page.list,
@@ -2262,11 +2280,11 @@ mod tests {
         );
     }
 
-    // The painter smooths the corners of a rounded clip and the window server of Windows does not, so the layers that
-    // a rounded clip cuts stay where they were, in the frame: with the clip around the bar, and with the clip inside
-    // the bar, around its spinner.
+    // The painter smooths the corners of a rounded clip. Through a window server that leaves steps along them, the
+    // layers that a rounded clip cuts stay where they were, in the frame: with the clip around the bar, and with the
+    // clip inside the bar, around its spinner. A window server that smooths them shows those layers as any other.
     #[test]
-    fn the_frame_holds_the_layers_inside_a_backdrop_filter_where_a_rounded_clip_cuts_them() {
+    fn the_frame_holds_layers_a_rounded_clip_cuts_inside_a_backdrop_filter_where_the_window_server_leaves_steps() {
         use crate::display_list::commands::ClipMode;
         use crate::display_list::window_server_placement::WhyWindowServerCannotCompositeEffect;
         use crate::visual_context::{ClipData, ClipNodeData};
@@ -2283,11 +2301,15 @@ mod tests {
             );
             ContextRef { clip, ..parent }
         }
-        for (clip_is_around_bar, corner_radii, window_server_shows_layers_of_bar) in [
-            (true, CornerRadii::default(), true),
-            (true, CornerRadii::uniform(12), false),
-            (false, CornerRadii::default(), true),
-            (false, CornerRadii::uniform(12), false),
+        for (clip_is_around_bar, corner_radii, smooths_rounded_clips, window_server_shows_layers_of_bar) in [
+            (true, CornerRadii::default(), false, true),
+            (true, CornerRadii::uniform(12), false, false),
+            (false, CornerRadii::default(), false, true),
+            (false, CornerRadii::uniform(12), false, false),
+            (true, CornerRadii::default(), true, true),
+            (true, CornerRadii::uniform(12), true, true),
+            (false, CornerRadii::default(), true, true),
+            (false, CornerRadii::uniform(12), true, true),
         ] {
             let (mut tree, viewport, contexts) = tree_with_document_scroller(&[]);
             let list = ListOfOneChunk::default().with(fill(IntRect::new(0, 0, 800, 2600), GREEN), contexts[0]);
@@ -2308,8 +2330,15 @@ mod tests {
             let stack = page.planned().stack;
             let node_of_bar = node_of_composited_effect(&stack, glass.effect);
 
-            let (placements, presentation, _) = through_window_server_that_filters_nothing(&page, &stack, true);
-            let case = format!("clip around bar: {clip_is_around_bar}, corners: {corner_radii:?}");
+            let (placements, presentation, _) = through_window_server_that_filters_nothing_and_cuts_rounded_clips(
+                &page,
+                &stack,
+                true,
+                smooths_rounded_clips,
+            );
+            let case = format!(
+                "clip around bar: {clip_is_around_bar}, corners: {corner_radii:?}, smoothed: {smooths_rounded_clips}"
+            );
             if window_server_shows_layers_of_bar {
                 assert!(
                     placements.frame_filters_backdrop_of_effect_of_node(node_of_bar),
@@ -2366,6 +2395,7 @@ mod tests {
         let window_server_compositing = WindowServerCompositing {
             shows_tiles_of_painted_layers: true,
             filters_what_is_below_layers: true,
+            smooths_rounded_clips: true,
         };
         for window_server_composites_effects in [true, false] {
             stack.presentation_of_layers(

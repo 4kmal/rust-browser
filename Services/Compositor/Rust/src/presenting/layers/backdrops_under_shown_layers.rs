@@ -17,8 +17,8 @@
 //! the clips the effect is entered within. A frame in which only those layers move or change then draws nothing.
 //! `LayerStack::layers_the_window_server_shows` tells which layers the frame holds for that, and the placement of the
 //! effect (`WindowServerPlacementOfEffect::frame_filters_backdrop`) which effects it is done for: those inside no
-//! other composited effect, entered once, whose layers no rounded clip cuts. The window server of Windows does not
-//! smooth the corners of a rounded clip as the painter does, so the frame goes on compositing what one cuts.
+//! other composited effect, entered once. Where the window server does not smooth the corners of a rounded clip as
+//! the painter does (`WindowServerCompositing::smooths_rounded_clips`), the frame goes on compositing what one cuts.
 
 use super::LayerUpdate;
 use super::kept_backdrops::{

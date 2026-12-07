@@ -657,7 +657,8 @@ fn window_server_backdrop_of_effect(
 /// an effect inside no other effect that is composited. `backdrop_filtering` tells who applies a backdrop filter. The
 /// frame applies one only where compositing its layers filters the backdrop straight onto its surface, at opacity 1
 /// and with nothing that composites what the effect holds as a group: what the window server shows over that is then
-/// what the frame would have composited over it.
+/// what the frame would have composited over it, but for the corners of a rounded clip where the window server does
+/// not smooth them as the painter does, which `window_server_smooths_rounded_clips` tells.
 pub fn window_server_placement_of_effect(
     tree: &VisualContextTree,
     world: &WorldTransformsWorkedOutAsRead<'_>,
@@ -665,6 +666,7 @@ pub fn window_server_placement_of_effect(
     output_clip: ClipNodeIndex,
     clip_entered_outside_effect: ClipNodeIndex,
     backdrop_filtering: BackdropFilteringBelowWindowServerLayers,
+    window_server_smooths_rounded_clips: bool,
 ) -> Result<WindowServerPlacementOfEffect, WhyWindowServerCannotCompositeEffect> {
     let EffectNodeData::Effects(effects) = &tree.effect_nodes[effect.0 as usize].data else {
         return Err(WhyWindowServerCannotCompositeEffect::Masks);
@@ -733,10 +735,13 @@ pub fn window_server_placement_of_effect(
             },
         )
     }));
-    // The painter smooths the corners of a rounded clip, and a window server that filters nothing below layers need
-    // not: that of Windows leaves them as steps. The frame composited these layers so far, and goes on doing so where
-    // the window server would cut them to rounded corners, so that the picture stays as it was.
-    if frame_filters_backdrop && clips.iter().any(|(_, corner_radii)| corner_radii.has_any_radius()) {
+    // The painter smooths the corners of a rounded clip. The frame composited these layers so far, and goes on doing
+    // so where a window server that leaves steps along such corners would cut them, so that the picture stays as it
+    // was.
+    if frame_filters_backdrop
+        && !window_server_smooths_rounded_clips
+        && clips.iter().any(|(_, corner_radii)| corner_radii.has_any_radius())
+    {
         return Err(WhyWindowServerCannotCompositeEffect::RoundedClipCutsLayersOverBackdropFrameFilters);
     }
     Ok(WindowServerPlacementOfEffect {

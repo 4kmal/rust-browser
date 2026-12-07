@@ -118,7 +118,7 @@ fn set_horizontal_and_vertical_radii_of_corners(clip: &IDCompositionRectangleCli
 
 /// Whether the corners of rounded clips are smoothed. LADYBIRD_ROUNDED_CLIP_EDGES=hard in the environment leaves them
 /// as steps, as before: for comparing the two.
-fn rounded_clips_are_smoothed() -> bool {
+pub(super) fn rounded_clips_are_smoothed() -> bool {
     static ROUNDED_CLIPS_ARE_SMOOTHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ROUNDED_CLIPS_ARE_SMOOTHED.get_or_init(|| {
         !std::env::var("LADYBIRD_ROUNDED_CLIP_EDGES").is_ok_and(|value| value.eq_ignore_ascii_case("hard"))

@@ -512,6 +512,9 @@ pub struct WindowServerCompositing {
     pub shows_tiles_of_painted_layers: bool,
     /// Whether it runs what it shows below a layer through a blur and color matrices, as a backdrop filter does.
     pub filters_what_is_below_layers: bool,
+    /// Whether it smooths the corners of a rounded clip it cuts a layer to, as the painter does, so that the corners
+    /// look the same whichever of the two composites the layer.
+    pub smooths_rounded_clips: bool,
 }
 
 /// What the window server can show by itself of a stack under the values of one frame, and what the compositor can
@@ -1767,6 +1770,7 @@ impl LayerStack {
         let window_server_compositing = WindowServerCompositing {
             shows_tiles_of_painted_layers: true,
             filters_what_is_below_layers: true,
+            smooths_rounded_clips: true,
         };
         let world_of_frame = WorldTransformsWorkedOutAsRead::new(
             tree,
@@ -1801,8 +1805,9 @@ impl LayerStack {
     /// with the world transforms of the tree in the frame. Where the window server filters nothing below layers and
     /// `frame_filters_backdrops_below_layers_of_window_server`, the frame applies the backdrop filter of an effect that
     /// is inside no other composited effect and whose node has one band, so that the frame enters the effect once,
-    /// over all that is composited below it. It does not where a rounded clip cuts a layer inside the effect, which
-    /// the window server need not cut as the painter does.
+    /// over all that is composited below it. Where the window server leaves steps along the corners of a rounded clip,
+    /// the frame does not do so for an effect with a layer that a rounded clip cuts, which the painter cuts to smoothed
+    /// corners.
     pub fn window_server_placements_of_composited_effects(
         &self,
         list: &DisplayListStorage,
@@ -1862,6 +1867,7 @@ impl LayerStack {
                     output_clip,
                     clip_entered_outside_effect,
                     backdrop_filtering,
+                    window_server_compositing.smooths_rounded_clips,
                 ),
                 // No record of the list is inside the effect, so nothing tells the clips it is entered within.
                 _ => Err(WhyWindowServerCannotCompositeEffect::Clipped(
@@ -1870,6 +1876,7 @@ impl LayerStack {
             };
             let placement = placement.and_then(|placement| {
                 if placement.frame_filters_backdrop
+                    && !window_server_compositing.smooths_rounded_clips
                     && self.rounded_composite_clip_cuts_layers_at_or_inside_node(composited.placement_node_index)
                 {
                     Err(WhyWindowServerCannotCompositeEffect::RoundedClipCutsLayersOverBackdropFrameFilters)

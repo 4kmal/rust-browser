@@ -4771,6 +4771,7 @@ mod tests {
                     compositing: WindowServerCompositing {
                         shows_tiles_of_painted_layers: true,
                         filters_what_is_below_layers: false,
+                        smooths_rounded_clips: true,
                     },
                     can_show_media_of_layer: &|_| true,
                     can_composite_effect_of_node: &|_| true,

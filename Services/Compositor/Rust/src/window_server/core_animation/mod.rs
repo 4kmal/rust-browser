@@ -69,6 +69,8 @@ impl WindowServer for CoreAnimationWindowServer {
         WindowServerCompositing {
             shows_tiles_of_painted_layers: true,
             filters_what_is_below_layers: quartz_core::backdrop_filters_are_available(),
+            // Core Animation smooths the rounded corners of a layer that masks to its bounds.
+            smooths_rounded_clips: true,
         }
     }
 

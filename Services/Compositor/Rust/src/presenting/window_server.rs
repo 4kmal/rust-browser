@@ -226,6 +226,7 @@ impl ContextPresenting {
             shows_tiles_of_painted_layers,
             filters_what_is_below_layers: shows_tiles_of_painted_layers
                 && compositing_of_window_server.filters_what_is_below_layers,
+            smooths_rounded_clips: compositing_of_window_server.smooths_rounded_clips,
         }
     }
 

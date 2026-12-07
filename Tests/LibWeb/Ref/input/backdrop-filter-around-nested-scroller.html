@@ -1,5 +1,7 @@
 <!DOCTYPE html>
 <link rel="match" href="../expected/backdrop-filter-around-nested-scroller-ref.html">
+<!-- On macOS the blur of the card rounds 960 of its pixels one level away from the reference's. -->
+<meta name="fuzzy" content="maxDifference=0-1;totalPixels=0-2000">
 <style>
     body { margin: 0; background: white; }
     .stripe { position: absolute; top: 0; width: 10px; height: 220px; background: black; }

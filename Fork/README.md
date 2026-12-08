@@ -202,6 +202,14 @@ queued without a job: GitHub's Actions were disrupted from 19:29 to 20:09 UTC th
 and four hours later its API still called the run queued and refused to cancel it. Run 48 was started by hand on the
 same commit. Oxide Operations marks such a run as lost once a newer run of the branch has started.
 
+Run 49 (commit `b551dff`, 8 December 2026, started by its push) passed every group on all three systems again: 49, 105
+and 107. It took 63 minutes: Windows 34, macOS 57, Linux 60. Linux's tests took 34 minutes where they take 23, every
+group slower by about the same factor, which is the runner and not a test.
+
+The cache is full now, and the eviction does what the paragraph above expects. One generation of the three systems'
+compiler caches is 4.9 GB and the libraries are 0.6 GB, so two generations do not fit in 10 GB: after run 49 saved
+its own, GitHub removed the six compiler caches of run 46 and left the libraries, which every run reads first.
+
 A run that is green did not have to pass its tests: the test steps do not fail a job yet, so each run's totals are read
 from the logs of its build-and-test jobs.
 

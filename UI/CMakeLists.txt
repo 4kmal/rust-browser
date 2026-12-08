@@ -220,6 +220,10 @@ else()
 endif()
 
 add_dependencies(ladybird ${ladybird_helper_processes})
+# The embed helper ships beside the browser, so a build of the browser builds it too.
+if (TARGET OxideEmbed)
+    add_dependencies(ladybird OxideEmbed)
+endif()
 # FIXME: Increase support for building targets on Windows
 if (NOT WIN32)
     add_dependencies(WebDriver ladybird)

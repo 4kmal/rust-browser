@@ -68,6 +68,13 @@ step by step, what is not shipped yet, each Fork CI run as a graph of its jobs w
 it ends, trends of run times, tests and the compiler cache over the last 20 runs, and which build each installed Oxide
 runs.
 
+## The embed helper
+
+`oxide-embed.exe` draws pages for another program, which shows them in a window of its own: EXEPERT Desktop's Browser
+cards are the first. It is the engine without the browser around it, built by `.\Fork\build.ps1 -Target OxideEmbed`
+and tried by `python Fork\embed\smoke.py`. See [embed/README.md](embed/README.md) and the protocol it speaks,
+[embed/protocol.md](embed/protocol.md).
+
 ## CI
 
 `.github/workflows/fork-ci.yml` runs on every push to `windows-perf`, on GitHub's free standard runners (Ladybird's
@@ -337,6 +344,7 @@ $env:LADYBIRD_WEBGL_SYNC = 'finish'; .\Fork\run.ps1 https://threejs.org/examples
 | `run.ps1` | Starts the built browser with a separate profile. |
 | `stable/` | Oxide, the stable app: its launcher, release tool, cloud feed Worker and `ship.ps1`; see [stable/README.md](stable/README.md). |
 | `ops/` | Oxide Operations, a private dashboard of Fork CI, the stable feed's releases and the installed copies of Oxide (a Cloudflare Worker behind Cloudflare Access); see [ops/README.md](ops/README.md). |
+| `embed/` | The embed helper's notes, its protocol and `smoke.py`, a small host that tries it; see [embed/README.md](embed/README.md). The helper itself is `Services/Embed/`. |
 | `ci/windows-environment.ps1` | Prepares a GitHub Windows runner for `fork-ci.yml`. |
 | `ci/setup/` | Ladybird's CI setup action without its macOS steps, whose third-party action the fork's Actions settings do not allow; `fork-ci.yml`'s macOS jobs do those steps themselves. Compare it with `.github/actions/setup` after a rebase. |
 | `ci/proof.py`, `ci/proof.html` | Takes the picture of the built browser running on a runner, for `fork-ci.yml`. Not to be run on a PC: it pictures the whole screen. |

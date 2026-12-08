@@ -1,0 +1,69 @@
+# The embed helper
+
+`oxide-embed.exe` draws pages for another program. That program is the host. It shows the pages in a window of its
+own: the helper opens none. The first host is EXEPERT Desktop, whose Browser cards can be drawn by Oxide in place of
+WebView2.
+
+The helper is the engine without a browser around it. It links LibWebView the way `test-web` does and uses none of Qt.
+Its source is `Services/Embed/`. It is built on Windows only, because it reaches the host through a named pipe and
+hands over frames through a named file mapping.
+
+## Build and try
+
+```powershell
+.\Fork\build.ps1 -Target OxideEmbed
+python Fork\embed\smoke.py
+```
+
+`smoke.py` plays the host. It makes the pipe, starts the helper, has it draw a small page, and then clicks, types,
+follows a link that asks for a window, scrolls, resizes and closes that page. Each step prints PASS or FAIL, and the
+exit code is 0 when all passed. It uses a new temporary profile unless `--profile` names one. `--save frame.png` keeps
+the page's last frame, and `--log` keeps every message both ways.
+
+## How it talks to a host
+
+[protocol.md](protocol.md) is the whole protocol. In short:
+
+- The host makes a named pipe and starts the helper with `--embed-pipe=\\.\pipe\<name> --profile-path=<folder>`.
+- The helper is a console program, as `ladybird.exe` and the engine's processes are. A host starts it with
+  `CREATE_NO_WINDOW`, the way `oxide.exe` starts the browser, and they all share one console that has no window.
+- Each message is one line of JSON. Both sides say `hello` first.
+- The host asks for pages (`create`), sizes them, sends them the mouse and the keyboard, and closes them.
+- The helper answers with the page's title, address, loading state, history, pointer and so on.
+- A page's pixels are in a file mapping that the helper names (`surface`). After each `frame` the helper leaves the
+  mapping alone until the host says it copied it (`frame_ack`). So a busy host slows a page's painting instead of
+  falling behind it.
+
+One helper draws every page of one host. The helper ends when the pipe closes, and Windows ends the engine's processes
+with it: the helper puts itself in a job that is closed with its last handle.
+
+## Where things are
+
+| File | What it holds |
+|---|---|
+| `Services/Embed/main.cpp` | Reads the pipe's name, opens the pipe, starts the engine, runs the event loop. |
+| `Services/Embed/Application.*` | The browser around the pages, with everything of a browser turned off. |
+| `Services/Embed/Pipe.*` | The pipe: a thread reads lines and hands them to the main thread, which writes. |
+| `Services/Embed/Server.*` | The protocol: which message does what. |
+| `Services/Embed/View.*` | One page: its frames, its surface and what it tells the host. |
+| `Services/Embed/Surface.*` | The file mapping a host reads frames from. |
+| `Services/Embed/Keys.*` | Windows' key codes, the protocol's buttons and modifiers, and pointer names. |
+
+## What version 1 leaves out
+
+- **Sound.** The helper runs the engine headless, and a headless engine discards sound. A page still says when it
+  would play (`audible`).
+- **Downloads, permission prompts and other programs.** The helper refuses all three and says nothing of them.
+- **Dialogs and pickers.** `alert`, `confirm` and `prompt` close at once: a confirmation is declined and a question
+  gets no answer. A file picker, a colour picker and the list of a `<select>` choose nothing.
+- **Windows and tabs.** The helper opens none. It tells the host the address (`new_window`), and the host decides.
+- **`discard` and `restore`.** The helper answers both with `error` and keeps every page loaded.
+- **Paste as a paste.** Text the user pastes arrives as typed text, so a page's own `paste` handler does not run.
+- **A page's own pointer image.** The helper names the standard pointers only.
+- **Frames on the GPU.** Frames go through CPU memory. A shared Direct3D texture can take the mapping's place later.
+- **The sandbox.** The Windows build has none yet, and so the helper has none.
+- **A host's own choice of light or dark.** Pages are told what Windows asks of programs, read once when the helper
+  starts.
+
+Headless mode also means that two helpers may use one profile folder at once, with nothing to stop them. A host gives
+each of its helpers a folder of its own.

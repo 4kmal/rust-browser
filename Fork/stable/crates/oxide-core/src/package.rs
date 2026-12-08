@@ -1,7 +1,7 @@
 //! A release's package: one zip with what the browser needs at run time and nothing else.
 //!
 //! ```text
-//! bin\                 ladybird.exe, its helper processes, their DLLs, Qt's plugins, cacert.pem
+//! bin\                 ladybird.exe, its helper processes, oxide-embed.exe, their DLLs, Qt's plugins, cacert.pem
 //! share\Lagom\         the browser's resources (found at <exe folder>\..\share\Lagom)
 //! share\Oxide\         the stable app's window icons
 //! launcher\Oxide.exe   the launcher this release came with
@@ -20,6 +20,10 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 pub const HELPERS: [&str; 10] = [
     "audio", "camera", "gpu", "image", "media", "net", "probe", "render", "video", "webrtc",
 ];
+
+/// The program that draws pages for another program, such as EXEPERT Desktop, which looks for it by this name in the
+/// release that is installed. It runs on the browser's helper processes and libraries.
+pub const EMBED_HELPER: &str = "oxide-embed.exe";
 
 /// Qt's plugin folders beside the browser.
 pub const QT_PLUGIN_FOLDERS: [&str; 7] = [
@@ -97,6 +101,7 @@ pub fn collect(spec: &PackSpec) -> Result<Contents> {
         let name = format!("ladybird-{helper}.exe");
         require(format!("bin/{name}"), bin.join(&name))?;
     }
+    require(format!("bin/{EMBED_HELPER}"), bin.join(EMBED_HELPER))?;
     require("bin/cacert.pem".into(), spec.ca_bundle.clone())?;
     require("launcher/Oxide.exe".into(), spec.launcher.clone())?;
     for icon in &spec.icons {
@@ -367,6 +372,7 @@ mod tests {
         fs::create_dir_all(&bin).unwrap();
         for name in [
             "ladybird.exe",
+            EMBED_HELPER,
             "Qt6Core.dll",
             "lagom-test.dll",
             "ladybird.pdb",
@@ -403,6 +409,7 @@ mod tests {
         let contents = collect(&spec).unwrap();
         let names: Vec<&str> = contents.keys().map(String::as_str).collect();
         assert!(names.contains(&"bin/ladybird.exe"));
+        assert!(names.contains(&"bin/oxide-embed.exe"));
         assert!(names.contains(&"bin/Qt6Core.dll"));
         assert!(names.contains(&"bin/platforms/plugin.dll"));
         assert!(names.contains(&"bin/cacert.pem"));

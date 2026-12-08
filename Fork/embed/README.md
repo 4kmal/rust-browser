@@ -20,6 +20,14 @@ follows a link that asks for a window, scrolls, resizes and closes that page. Ea
 exit code is 0 when all passed. It uses a new temporary profile unless `--profile` names one. `--save frame.png` keeps
 the page's last frame, and `--log` keeps every message both ways.
 
+## Where a host finds it
+
+A release of Oxide holds the helper beside the browser, as `bin\oxide-embed.exe`. Installed, that is
+`%LOCALAPPDATA%\Programs\Oxide\stable\app\versions\<release>\bin\oxide-embed.exe`, where `<release>` is the `id` in
+`stable\current.json`. It runs on the browser's own helper processes, libraries and resources, which is why it ships in
+the same folder and a host bundles none of it. A build of the browser builds the helper too, and the release tool
+refuses to pack a build that lacks it (`Fork/stable/crates/oxide-core/src/package.rs`).
+
 ## How it talks to a host
 
 [protocol.md](protocol.md) is the whole protocol. In short:

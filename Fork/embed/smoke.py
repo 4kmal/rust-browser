@@ -304,7 +304,7 @@ def main():
         host.expect(title_is(lambda title: title.startswith("clicked")), 15, page.take)
         check("a click reaches the page", page.title == "clicked 320,240", repr(page.title))
 
-        abilities = hello.get("can", [])
+        abilities = (hello or {}).get("can", [])
         if arguments.silent:
             print("SKIP  sound  (--silent)")
         elif "sound" not in abilities:
@@ -339,7 +339,11 @@ def main():
             refused = host.expect(
                 lambda message: message.get("t") in ("error", "audible") and message.get("view") == 1, 3, page.take
             )
-            check("the helper takes a mute, and the page plays on", "mute" in abilities and not refused, json.dumps(refused))
+            check(
+                "the helper takes a mute, and the page plays on",
+                "mute" in abilities and not refused,
+                json.dumps(refused),
+            )
             host.say(t="mute", view=1, muted=False)
             press_tone()
             check("a page that stops says so", bool(host.expect(audible_is(False), 20, page.take)))

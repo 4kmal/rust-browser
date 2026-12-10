@@ -33,6 +33,8 @@ public:
     {
         auto window = adopt_own(*new RequestedWindow(move(theme), size));
         window->initialize_tab(Web::HTML::VisibilityState::Visible, traversable);
+        // Nobody sees this window, and the host cannot mute a page it was never told of: it is not heard either.
+        window->set_page_mute_state(Web::HTML::MuteState::Muted);
         window->m_give_up_timer = Core::Timer::create_single_shot(time_for_a_window_to_go_somewhere, [weak_window = window->make_weak_ptr<RequestedWindow>()] {
             if (weak_window)
                 weak_window->close_soon();

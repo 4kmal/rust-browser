@@ -332,17 +332,29 @@ def main():
                     message.get("t") == "audible" and message.get("view") == 1 and message.get("audible") is wanted
                 )
 
+            def refuses_mute(view):
+                return lambda message: (
+                    message.get("t") == "error" and message.get("about") == "mute" and message.get("view") == view
+                )
+
             press_tone()
             check("a page that plays says so", bool(host.expect(audible_is(True), 20, page.take)))
-            # A muted page goes on playing, and saying so. That nothing of it is heard is for a meter to tell.
+            # A helper that knows `mute` answers one it cannot use: for a page that is not there, and for one
+            # that does not say whether to mute. A helper that does not know it says nothing.
+            host.say(t="mute", view=99, muted=True)
+            check("a mute for no page is refused", bool(host.expect(refuses_mute(99), 10, page.take)))
+            host.say(t="mute", view=1)
+            check("a mute that says neither is refused", bool(host.expect(refuses_mute(1), 10, page.take)))
+            # A muted page goes on playing, and saying so: one that stops says it within four seconds. That
+            # nothing of it is heard is for a meter to tell.
             host.say(t="mute", view=1, muted=True)
-            refused = host.expect(
-                lambda message: message.get("t") in ("error", "audible") and message.get("view") == 1, 3, page.take
+            stopped = host.expect(
+                lambda message: message.get("t") in ("error", "audible") and message.get("view") == 1, 4.5, page.take
             )
             check(
-                "the helper takes a mute, and the page plays on",
-                "mute" in abilities and not refused,
-                json.dumps(refused),
+                "a muted page plays on",
+                "mute" in abilities and not stopped and process.poll() is None,
+                json.dumps(stopped),
             )
             host.say(t="mute", view=1, muted=False)
             press_tone()

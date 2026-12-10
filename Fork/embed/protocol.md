@@ -64,7 +64,7 @@ not. A helper that sends no `can` does none of it.
 
 | In `can` | What the helper does |
 |---|---|
-| `sound` | The pages' sound is played, on the device Windows plays sound on. Without it a page is silent and still says `audible`. |
+| `sound` | The pages' sound is played, on the device Windows played sound on when the helper's first page began to play: a later change of that device is not followed. A page plays whether it is `visible` or not, as a tab in the background does. Without `sound` a page is silent and still says `audible`. |
 | `mute` | The helper knows `mute`. |
 
 ### Host to helper
@@ -81,7 +81,7 @@ not. A helper that sends no `can` does none of it.
 | `ime` | `view`, `kind`, `text`, `caret` | `kind` is `set` (the text being composed, with the caret's place in it counted in UTF-16 units) or `cancel`. What is settled on comes as `text`, after a `cancel`. |
 | `focus` | `view`, `focused` | The page has the keyboard, or has lost it. |
 | `visible` | `view`, `visible` | A page that is not shown sends no frames and may slow its scripts. |
-| `mute` | `view`, `muted` | The page's sound is not played (true), or is played again (false). A new page is not muted. A muted page goes on playing and saying `audible`; nothing of it is heard. |
+| `mute` | `view`, `muted` | The page's sound is not played (true), or is played again (false); anything else for `muted` is answered with `error` and changes nothing. A new page is not muted. A muted page goes on playing and saying `audible`; nothing of it is heard. A window a page asked for is never heard. |
 | `snapshot` | `view`, `id` | Draw all of the page once now, shown or not, and send it as a `frame` that carries `"snapshot": id`. |
 | `discard` | `view` | Let the page's processes and memory go. The view stays, with its address, its title and its history. |
 | `restore` | `view` | Bring a discarded page back; it loads again. |

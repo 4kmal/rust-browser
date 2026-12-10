@@ -331,8 +331,11 @@ void Server::handle_for_view(View& view, StringView type, JsonObject const& mess
         return;
     }
     if (type == "mute"sv) {
-        auto muted = message.get_bool("muted"sv).value_or(false);
-        view.set_page_mute_state(muted ? Web::HTML::MuteState::Muted : Web::HTML::MuteState::Unmuted);
+        // A message that does not say which is not taken for either: unmuting a page by mistake is heard.
+        if (auto muted = message.get_bool("muted"sv); muted.has_value())
+            view.set_page_mute_state(*muted ? Web::HTML::MuteState::Muted : Web::HTML::MuteState::Unmuted);
+        else
+            say_error(type, "A mute needs true or false"sv, view.id());
         return;
     }
 

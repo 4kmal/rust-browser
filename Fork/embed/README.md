@@ -16,8 +16,9 @@ python Fork\embed\smoke.py
 ```
 
 `smoke.py` plays the host. It makes the pipe, starts the helper, has it draw a small page, and then clicks, types,
-follows a link that asks for a window, scrolls, resizes and closes that page. Each step prints PASS or FAIL, and the
-exit code is 0 when all passed. It uses a new temporary profile unless `--profile` names one. `--save frame.png` keeps
+has the page play a quiet tone for a few seconds, mutes it, follows a link that asks for a window, scrolls, resizes
+and closes that page. Each step prints PASS or FAIL, and the exit code is 0 when all passed. The tone is heard on the
+PC's speakers; `--silent` leaves that step out. It uses a new temporary profile unless `--profile` names one. `--save frame.png` keeps
 the page's last frame, and `--log` keeps every message both ways.
 
 ## Where a host finds it
@@ -38,6 +39,8 @@ refuses to pack a build that lacks it (`Fork/stable/crates/oxide-core/src/packag
 - Each message is one line of JSON. Both sides say `hello` first.
 - The host asks for pages (`create`), sizes them, sends them the mouse and the keyboard, and closes them.
 - The helper answers with the page's title, address, loading state, history, pointer and so on.
+- A page's sound is played on the device Windows plays sound on, by the engine's own audio process. The host can
+  mute a page (`mute`), and hears from the helper when a page plays (`audible`).
 - A page's pixels are in a file mapping that the helper names (`surface`). After each `frame` the helper leaves the
   mapping alone until the host says it copied it (`frame_ack`). So a busy host slows a page's painting instead of
   falling behind it.
@@ -59,8 +62,7 @@ with it: the helper puts itself in a job that is closed with its last handle.
 
 ## What version 1 leaves out
 
-- **Sound.** The helper runs the engine headless, and a headless engine discards sound. A page still says when it
-  would play (`audible`).
+- **A volume, and a choice of device.** A page is played or muted, on the device Windows plays sound on.
 - **Downloads, permission prompts and other programs.** The helper refuses all three and says nothing of them.
 - **Dialogs and pickers.** `alert`, `confirm` and `prompt` close at once: a confirmation is declined and a question
   gets no answer. A file picker, a colour picker and the list of a `<select>` choose nothing.

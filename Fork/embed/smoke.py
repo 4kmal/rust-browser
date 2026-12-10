@@ -13,7 +13,10 @@ Windows only, like the helper. It uses nothing outside Python's own library.
 
 import _winapi
 import argparse
+import base64
+import io
 import json
+import math
 import mmap
 import os
 import secrets
@@ -23,6 +26,7 @@ import sys
 import tempfile
 import time
 import urllib.parse
+import wave
 import zlib
 
 PIPE_TYPE_BYTE = 0x00000000
@@ -36,14 +40,32 @@ PAGE = """<!doctype html>
 <input id="field" style="position:absolute;left:10px;top:10px;width:200px">
 <a href="https://window.invalid/asked-for" target="_blank"
    style="position:absolute;left:300px;top:60px;width:200px;height:40px;background:#fff">a window</a>
+<button id="tone" style="position:absolute;left:300px;top:140px;width:200px;height:40px">a tone</button>
+<audio id="sound" loop src="data:audio/wav;base64,TONE"></audio>
 <div style="height:3000px"></div>
 <script>
+tone.addEventListener("click", () => { if (sound.paused) sound.play(); else sound.pause(); });
 addEventListener("click", (event) => { document.title = "clicked " + event.clientX + "," + event.clientY; });
 field.addEventListener("input", () => { document.title = "typed " + field.value; });
 addEventListener("keydown", (event) => { if (event.key === "Enter") document.title = "enter"; });
 addEventListener("scroll", () => { document.title = "scrolled " + Math.round(scrollY); });
 </script>
 """
+
+
+def quiet_tone():
+    """One second of a 440 Hz tone at a fiftieth of full volume, as a WAV file in base64."""
+    rate = 8000
+    samples = b"".join(
+        struct.pack("<h", round(32767 * 0.02 * math.sin(2 * math.pi * 440 * n / rate))) for n in range(rate)
+    )
+    file = io.BytesIO()
+    with wave.open(file, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(rate)
+        wav.writeframes(samples)
+    return base64.b64encode(file.getvalue()).decode("ascii")
 
 
 class Host:
@@ -185,6 +207,7 @@ def main():
     parser.add_argument("--profile", help="folder for the helper's profile (default: a new temporary one)")
     parser.add_argument("--save", help="write the page's last frame to this PNG")
     parser.add_argument("--log", help="write every message to this file")
+    parser.add_argument("--silent", action="store_true", help="leave out the step that plays a tone")
     arguments = parser.parse_args()
 
     helper = os.path.abspath(arguments.helper)
@@ -235,7 +258,7 @@ def main():
             raise RuntimeError("no hello")
         host.say(t="hello", protocol=1)
 
-        url = "data:text/html," + urllib.parse.quote(PAGE)
+        url = "data:text/html," + urllib.parse.quote(PAGE.replace("TONE", quiet_tone()))
         host.say(t="create", view=1, url=url, width=640, height=480, ratio=1)
         check(
             "the page is made",
@@ -280,6 +303,46 @@ def main():
             )
         host.expect(title_is(lambda title: title.startswith("clicked")), 15, page.take)
         check("a click reaches the page", page.title == "clicked 320,240", repr(page.title))
+
+        abilities = hello.get("can", [])
+        if arguments.silent:
+            print("SKIP  sound  (--silent)")
+        elif "sound" not in abilities:
+            print("SKIP  sound  (this helper plays none)")
+        else:
+
+            def press_tone():
+                for kind in ("move", "down", "up"):
+                    host.say(
+                        t="mouse",
+                        view=1,
+                        kind=kind,
+                        x=400,
+                        y=160,
+                        button="none" if kind == "move" else "left",
+                        buttons=1 if kind == "down" else 0,
+                        mods=0,
+                        dx=0,
+                        dy=0,
+                        clicks=0 if kind == "move" else 1,
+                    )
+
+            def audible_is(wanted):
+                return lambda message: (
+                    message.get("t") == "audible" and message.get("view") == 1 and message.get("audible") is wanted
+                )
+
+            press_tone()
+            check("a page that plays says so", bool(host.expect(audible_is(True), 20, page.take)))
+            # A muted page goes on playing, and saying so. That nothing of it is heard is for a meter to tell.
+            host.say(t="mute", view=1, muted=True)
+            refused = host.expect(
+                lambda message: message.get("t") in ("error", "audible") and message.get("view") == 1, 3, page.take
+            )
+            check("the helper takes a mute, and the page plays on", "mute" in abilities and not refused, json.dumps(refused))
+            host.say(t="mute", view=1, muted=False)
+            press_tone()
+            check("a page that stops says so", bool(host.expect(audible_is(False), 20, page.take)))
 
         for kind in ("move", "down", "up"):
             host.say(

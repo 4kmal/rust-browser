@@ -29,6 +29,8 @@ void Application::create_platform_options(WebView::BrowserOptions& browser_optio
     // A browser without a window of its own is what the engine calls headless. The host drives every page, so this is
     // the mode that waits to be driven.
     browser_options.headless_mode = WebView::HeadlessMode::Manual;
+    // The host shows the pages to somebody, who hears them as well.
+    browser_options.headless_sound = WebView::HeadlessSound::Play;
 }
 
 ErrorOr<LexicalPath> Application::default_path_for_downloaded_file(ByteString const&) const

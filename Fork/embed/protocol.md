@@ -53,11 +53,19 @@ corner, unless a row says otherwise.
 
 ### Hello
 
-1. The helper sends `{"t":"hello","protocol":1,"product":"Oxide","version":"<release or commit>","pid":<its process id>}`.
+1. The helper sends `{"t":"hello","protocol":1,"product":"Oxide","version":"<release or commit>","pid":<its process id>,"can":["sound","mute"]}`.
 2. The host answers `{"t":"hello","protocol":1}`.
 
 Nothing else is sent before both. A side that reads a `protocol` it does not
 speak closes the pipe.
+
+`can` names what a helper does that the first helper to speak version 1 did
+not. A helper that sends no `can` does none of it.
+
+| In `can` | What the helper does |
+|---|---|
+| `sound` | The pages' sound is played, on the device Windows plays sound on. Without it a page is silent and still says `audible`. |
+| `mute` | The helper knows `mute`. |
 
 ### Host to helper
 
@@ -73,6 +81,7 @@ speak closes the pipe.
 | `ime` | `view`, `kind`, `text`, `caret` | `kind` is `set` (the text being composed, with the caret's place in it counted in UTF-16 units) or `cancel`. What is settled on comes as `text`, after a `cancel`. |
 | `focus` | `view`, `focused` | The page has the keyboard, or has lost it. |
 | `visible` | `view`, `visible` | A page that is not shown sends no frames and may slow its scripts. |
+| `mute` | `view`, `muted` | The page's sound is not played (true), or is played again (false). A new page is not muted. A muted page goes on playing and saying `audible`; nothing of it is heard. |
 | `snapshot` | `view`, `id` | Draw all of the page once now, shown or not, and send it as a `frame` that carries `"snapshot": id`. |
 | `discard` | `view` | Let the page's processes and memory go. The view stays, with its address, its title and its history. |
 | `restore` | `view` | Bring a discarded page back; it loads again. |
@@ -94,7 +103,7 @@ speak closes the pipe.
 | `cursor` | `view`, `cursor` | The pointer over the page, as a CSS `cursor` keyword. |
 | `new_window` | `view`, `url`, `user` | The page asked for a window or a tab. The helper opens none. `user` is true where a click or a key press of the user's led to it; a host may open nothing for the rest. |
 | `close` | `view` | The page asked to be closed. The helper closes nothing. |
-| `audible` | `view`, `audible` | The page plays sound, or stopped. |
+| `audible` | `view`, `audible` | The page plays sound, or stopped. It says so muted too, and where the helper plays no sound. |
 | `clipboard` | `view`, `text` | The user copied or cut that text in the page (a key press or a menu of the page's own, never a script by itself). The host puts it on the clipboard. What the user pastes comes from the host as `text`. |
 | `surface` | `view`, `name`, `width`, `height`, `stride` | A new surface for the page's pixels (below). |
 | `frame` | `view`, `seq`, `x`, `y`, `width`, `height`, and `snapshot` for an answer to one | That part of the surface has new pixels. `seq` counts up from 1 for each view. |

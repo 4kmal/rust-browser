@@ -479,7 +479,8 @@ ErrorOr<NonnullRefPtr<AudioServerControlClient>> launch_audio_server_process(u64
     auto const& browser_options = WebView::Application::browser_options();
 
     Vector<ByteString> arguments;
-    if (browser_options.headless_mode.has_value())
+    // Nobody listens to a headless browser, unless it draws its pages for a program that shows them.
+    if (browser_options.headless_mode.has_value() && browser_options.headless_sound == HeadlessSound::Discard)
         arguments.append("--headless"sv);
     if (browser_options.disable_sandbox == DisableSandbox::Yes)
         arguments.append("--disable-sandbox"sv);

@@ -27,6 +27,12 @@ enum class HeadlessMode {
     Test,
 };
 
+// What a browser without a window of its own does with the sound of its pages.
+enum class HeadlessSound {
+    Discard,
+    Play,
+};
+
 enum class NewWindow {
     No,
     Yes,
@@ -93,6 +99,7 @@ struct BrowserOptions {
     Vector<URL::URL> urls;
     Vector<ByteString> raw_urls;
     Optional<HeadlessMode> headless_mode;
+    HeadlessSound headless_sound { HeadlessSound::Discard };
     Optional<ByteString> screenshot_path {};
     u32 screenshot_delay { 1 };
     int window_width { 800 };

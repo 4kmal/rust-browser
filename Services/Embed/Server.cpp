@@ -5,6 +5,7 @@
  */
 
 #include <AK/Array.h>
+#include <AK/JsonArray.h>
 #include <AK/JsonValue.h>
 #include <AK/Utf16String.h>
 #include <AK/Utf8View.h>
@@ -41,6 +42,7 @@ static constexpr Array messages_about_a_view {
     "ime"sv,
     "focus"sv,
     "visible"sv,
+    "mute"sv,
     "snapshot"sv,
     "discard"sv,
     "restore"sv,
@@ -91,6 +93,11 @@ void Server::start()
     hello.set("product"sv, "Oxide"sv);
     hello.set("version"sv, version_number);
     hello.set("pid"sv, static_cast<u32>(GetCurrentProcessId()));
+    // What this helper does that the first one to speak this protocol did not.
+    JsonArray abilities;
+    abilities.must_append("sound"sv);
+    abilities.must_append("mute"sv);
+    hello.set("can"sv, move(abilities));
     say(hello);
 
     m_pipe->start_reading();
@@ -321,6 +328,11 @@ void Server::handle_for_view(View& view, StringView type, JsonObject const& mess
     }
     if (type == "visible"sv) {
         view.set_shown(message.get_bool("visible"sv).value_or(true));
+        return;
+    }
+    if (type == "mute"sv) {
+        auto muted = message.get_bool("muted"sv).value_or(false);
+        view.set_page_mute_state(muted ? Web::HTML::MuteState::Muted : Web::HTML::MuteState::Unmuted);
         return;
     }
 

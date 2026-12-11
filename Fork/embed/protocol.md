@@ -103,11 +103,11 @@ not. A helper that sends no `can` does none of it.
 | `cursor` | `view`, `cursor` | The pointer over the page, as a CSS `cursor` keyword. |
 | `new_window` | `view`, `url`, `user` | The page asked for a window or a tab. The helper opens none. `user` is true where a click or a key press of the user's led to it; a host may open nothing for the rest. |
 | `close` | `view` | The page asked to be closed. The helper closes nothing. |
-| `audible` | `view`, `audible` | The page plays sound, or stopped. It says so muted too, and where the helper plays no sound. |
+| `audible` | `view`, `audible` | The page plays sound, or stopped. It says so muted too, and where the helper plays no sound. A page that played when its process ended says it stopped right after the `crash`. |
 | `clipboard` | `view`, `text` | The user copied or cut that text in the page (a key press or a menu of the page's own, never a script by itself). The host puts it on the clipboard. What the user pastes comes from the host as `text`. |
 | `surface` | `view`, `name`, `width`, `height`, `stride` | A new surface for the page's pixels (below). |
 | `frame` | `view`, `seq`, `x`, `y`, `width`, `height`, and `snapshot` for an answer to one | That part of the surface has new pixels. `seq` counts up from 1 for each view. |
-| `crash` | `view`, `reason` | The page's process ended. The view stays and draws nothing until `reload` or `restore`. |
+| `crash` | `view`, `reason` | The page's process ended. Where the page played, `audible` false follows at once. The view stays and draws nothing until `reload` or `restore`. |
 | `discarded` | `view` | Answer to `discard`. |
 | `destroyed` | `view` | Answer to `destroy`. Nothing more is said about the view. |
 

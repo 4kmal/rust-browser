@@ -127,12 +127,8 @@ View::View(Server& server, u32 id, Core::AnonymousBuffer theme, Web::DevicePixel
     };
 
     on_tab_indicator_change = [this](WebView::TabIndicator indicator, bool is_visible) {
-        if (indicator != WebView::TabIndicator::PlayingAudio || is_visible == m_is_audible)
-            return;
-        m_is_audible = is_visible;
-        auto message = Server::message_about("audible"sv, m_id);
-        message.set("audible"sv, is_visible);
-        tell(move(message));
+        if (indicator == WebView::TabIndicator::PlayingAudio)
+            report_audibility(is_visible);
     };
 
     on_close = [this] {
@@ -153,6 +149,23 @@ View::View(Server& server, u32 id, Core::AnonymousBuffer theme, Web::DevicePixel
             break;
         }
         tell(move(message));
+
+        // The engine keeps a page's sound indicator up for a while after the page stopped (TabIndicators::LINGER),
+        // and only then reports the change. A page whose process ended plays nothing, so the host is told with the
+        // crash.
+        if (!m_is_audible)
+            return;
+        report_audibility(false);
+
+        // NB: The engine loads the page again by itself. If that page plays while the indicator is still up, the
+        //     engine sees no change and reports none, so we look once the indicator would have gone.
+        if (!m_audibility_timer) {
+            m_audibility_timer = Core::Timer::create_single_shot(WebView::TabIndicators::LINGER, [weak_this = make_weak_ptr<View>()] {
+                if (weak_this)
+                    weak_this->report_audibility(weak_this->is_playing_audio());
+            });
+        }
+        m_audibility_timer->restart();
     };
 
     on_new_web_view = [this](auto, auto, WebView::CanonicalTraversable& traversable) {
@@ -251,6 +264,17 @@ void View::report_history()
     auto message = Server::message_about("history"sv, m_id);
     message.set("back"sv, can_go_back);
     message.set("forward"sv, can_go_forward);
+    tell(move(message));
+}
+
+void View::report_audibility(bool is_audible)
+{
+    if (is_audible == m_is_audible)
+        return;
+
+    m_is_audible = is_audible;
+    auto message = Server::message_about("audible"sv, m_id);
+    message.set("audible"sv, is_audible);
     tell(move(message));
 }
 

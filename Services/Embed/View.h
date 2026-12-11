@@ -54,6 +54,7 @@ private:
 
     void tell(JsonObject);
     void report_history();
+    void report_audibility(bool is_audible);
     void schedule_frame_flush();
     void flush_frame();
 
@@ -65,7 +66,9 @@ private:
     bool m_has_reported_history { false };
     bool m_can_go_back { false };
     bool m_can_go_forward { false };
+    // What the host was last told of the page's sound, and the timer that looks again after a crash.
     bool m_is_audible { false };
+    RefPtr<Core::Timer> m_audibility_timer;
 
     // The surface the host reads frames from, and the one that takes its place once the host has opened it.
     OwnPtr<Surface> m_surface;

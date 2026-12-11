@@ -17,15 +17,21 @@ python Fork\embed\smoke.py
 
 `smoke.py` plays the host. It makes the pipe, starts the helper, has it draw a small page, and then clicks, has the
 page play a quiet tone and mutes it, types, follows a link that asks for a window, scrolls, resizes and closes that
-page. Each step prints PASS or FAIL, and the exit code is 0 when all passed. The tone is heard on the PC's speakers
-for a moment and then plays on muted for about five seconds; `--silent` leaves the steps about sound out. It uses a
-new temporary profile unless `--profile` names one. `--save frame.png` keeps the page's last frame, and `--log` keeps
-every message both ways.
+page. Last it has a second page play, muted, and ends that page's process. Each step prints PASS or FAIL, and the
+exit code is 0 when all passed. The tone is heard on the PC's speakers for a moment and then plays on muted for about
+five seconds; `--silent` leaves the steps about sound out, and the crash with them. It uses a new temporary profile
+unless `--profile` names one. `--save frame.png` keeps the page's last frame, and `--log` keeps every message both
+ways.
 
 The sound steps check what the helper says: that a page plays, that a muted page plays on, and that a `mute` it
 cannot use is answered with `error`. They cannot tell whether anything reaches the speakers. For that, read the peak
 meter of the `ladybird-audio.exe` session (Windows' volume mixer shows it) while the tone plays: above zero when the
 page is not muted, zero when it is.
+
+The protocol has no message that ends a page's process, so for the crash the test ends the page processes
+(`ladybird-render.exe`) that its own helper started, and no others. It checks that the helper says `crash` and, as
+its next word about the page, that the page stopped playing; and that the page the engine loads in its place says so
+when it plays again at once.
 
 ## Where a host finds it
 

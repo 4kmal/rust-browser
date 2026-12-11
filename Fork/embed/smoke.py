@@ -2,8 +2,9 @@
 """Drives oxide-embed.exe as a host would, and checks what it answers.
 
 It makes the pipe, starts the helper, has it draw a small page, and then clicks,
-types, scrolls, resizes and closes that page. Every step prints PASS or FAIL.
-The exit code is 0 when every step passed.
+types, scrolls, resizes and closes that page. Last it ends the process of a
+second page that plays, as a crash would. Every step prints PASS or FAIL. The
+exit code is 0 when every step passed.
 
     python Fork/embed/smoke.py
     python Fork/embed/smoke.py --helper Build/release/bin/oxide-embed.exe --save frame.png
@@ -14,6 +15,7 @@ Windows only, like the helper. It uses nothing outside Python's own library.
 import _winapi
 import argparse
 import base64
+import ctypes
 import io
 import json
 import math
@@ -29,10 +31,17 @@ import urllib.parse
 import wave
 import zlib
 
+from ctypes import wintypes
+
 PIPE_TYPE_BYTE = 0x00000000
 PIPE_READMODE_BYTE = 0x00000000
 PIPE_REJECT_REMOTE_CLIENTS = 0x00000008
 FILE_FLAG_FIRST_PIPE_INSTANCE = 0x00080000
+TH32CS_SNAPPROCESS = 0x00000002
+PROCESS_TERMINATE = 0x0001
+
+# The engine's program that pages run in.
+PAGE_PROCESS = "ladybird-render.exe"
 
 PAGE = """<!doctype html>
 <title>ready</title>
@@ -66,6 +75,65 @@ def quiet_tone():
         wav.setframerate(rate)
         wav.writeframes(samples)
     return base64.b64encode(file.getvalue()).decode("ascii")
+
+
+class ProcessEntry(ctypes.Structure):
+    """PROCESSENTRY32W, as Windows fills it in for each process of a snapshot."""
+
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.c_size_t),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", wintypes.LONG),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", wintypes.WCHAR * 260),
+    ]
+
+
+def end_page_processes(helper):
+    """Ends the processes that the helper with this process id runs pages in, and says how many.
+
+    To the helper that is a crash of each of its pages. Only processes that this helper started are ended: a
+    browser's, or another helper's, are left alone.
+    """
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
+    kernel32.Process32FirstW.argtypes = (wintypes.HANDLE, ctypes.POINTER(ProcessEntry))
+    kernel32.Process32NextW.argtypes = (wintypes.HANDLE, ctypes.POINTER(ProcessEntry))
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+
+    snapshot = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if snapshot in (None, ctypes.c_void_p(-1).value):
+        return 0
+    pages = []
+    entry = ProcessEntry()
+    entry.dwSize = ctypes.sizeof(ProcessEntry)
+    more = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+    while more:
+        if entry.th32ParentProcessID == helper and entry.szExeFile.lower() == PAGE_PROCESS:
+            pages.append(entry.th32ProcessID)
+        more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+    kernel32.CloseHandle(snapshot)
+
+    ended = 0
+    for page in pages:
+        try:
+            process = _winapi.OpenProcess(PROCESS_TERMINATE, False, page)
+        except OSError:
+            continue
+        try:
+            _winapi.TerminateProcess(process, 1)
+            ended += 1
+        except OSError:
+            pass
+        finally:
+            _winapi.CloseHandle(process)
+    return ended
 
 
 class Host:
@@ -247,6 +315,27 @@ def main():
             message.get("t") == "title" and message.get("view") == 1 and wanted(message.get("title", ""))
         )
 
+    def press_tone(view=1):
+        for kind in ("move", "down", "up"):
+            host.say(
+                t="mouse",
+                view=view,
+                kind=kind,
+                x=400,
+                y=160,
+                button="none" if kind == "move" else "left",
+                buttons=1 if kind == "down" else 0,
+                mods=0,
+                dx=0,
+                dy=0,
+                clicks=0 if kind == "move" else 1,
+            )
+
+    def audible_is(wanted, view=1):
+        return lambda message: (
+            message.get("t") == "audible" and message.get("view") == view and message.get("audible") is wanted
+        )
+
     try:
         host.wait_for_helper(15)
         hello = host.expect(lambda message: message.get("t") == "hello", 60)
@@ -310,27 +399,6 @@ def main():
         elif "sound" not in abilities:
             print("SKIP  sound  (this helper plays none)")
         else:
-
-            def press_tone():
-                for kind in ("move", "down", "up"):
-                    host.say(
-                        t="mouse",
-                        view=1,
-                        kind=kind,
-                        x=400,
-                        y=160,
-                        button="none" if kind == "move" else "left",
-                        buttons=1 if kind == "down" else 0,
-                        mods=0,
-                        dx=0,
-                        dy=0,
-                        clicks=0 if kind == "move" else 1,
-                    )
-
-            def audible_is(wanted):
-                return lambda message: (
-                    message.get("t") == "audible" and message.get("view") == 1 and message.get("audible") is wanted
-                )
 
             def refuses_mute(view):
                 return lambda message: (
@@ -458,6 +526,55 @@ def main():
                 host.expect(lambda message: message.get("t") == "destroyed" and message.get("view") == 1, 20, page.take)
             ),
         )
+
+        # The protocol has no message that ends a page's process, so the test ends the helper's page processes
+        # itself. It takes a page that plays to see what a crash does to `audible`; the page is muted.
+        if arguments.silent:
+            print("SKIP  a crash  (--silent)")
+        elif "sound" not in abilities:
+            print("SKIP  a crash  (this helper plays no sound)")
+        else:
+            second = Page(host, 2)
+
+            def second_says(kind, **fields):
+                return lambda message: (
+                    message.get("t") == kind
+                    and message.get("view") == 2
+                    and all(message.get(name) is value for name, value in fields.items())
+                )
+
+            host.say(t="create", view=2, url=url, width=640, height=480, ratio=1)
+            host.expect(second_says("created"), 60, second.take)
+            if "mute" in abilities:
+                host.say(t="mute", view=2, muted=True)
+            host.expect(second_says("loading", loading=False), 60, second.take)
+            press_tone(2)
+            playing = host.expect(audible_is(True, 2), 20, second.take)
+            ended = end_page_processes(process.pid) if playing else 0
+            crash = host.expect(second_says("crash"), 20, second.take) if ended else None
+            check(
+                "a page whose process ended says it crashed",
+                bool(crash),
+                f"playing {bool(playing)}, {ended} processes ended, {json.dumps(crash)}",
+            )
+            # The engine goes on showing for three seconds that a page played, also when the page is gone. The
+            # helper does not wait for that: its next word about the page is that it stopped.
+            after = host.expect(lambda message: message.get("view") == 2, 10, second.take) if crash else None
+            check(
+                "a page that played says it stopped, right after the crash",
+                after is not None and after.get("t") == "audible" and after.get("audible") is False,
+                json.dumps(after),
+            )
+            # The engine loads the page again by itself. A page that plays within those three seconds is no
+            # change to the engine, which then says nothing: the helper has to look by itself.
+            host.expect(second_says("loading", loading=False), 30, second.take)
+            press_tone(2)
+            check(
+                "a page that plays again after the crash says so",
+                bool(host.expect(audible_is(True, 2), 20, second.take)),
+            )
+            host.say(t="destroy", view=2)
+            host.expect(second_says("destroyed"), 20, second.take)
 
         host.say(t="bye")
         try:

@@ -37,13 +37,16 @@ An installed Ladybird is a third, separate browser: neither of these reads or ch
 | 1. The tree | It must be committed, unless `-Force`; the release then says it has uncommitted changes. |
 | 2. Dev browser | None may run from `Build\release\bin`, whose files the build replaces. |
 | 3. Notes | Unless `-Notes`, the subjects of the commits since the commit the last release was built from. |
-| 4. Build | `Fork\build.ps1`, then the launcher and `oxide-release` (`cargo build --release` in `Fork\stable`). |
+| 4. Build | `Fork\build.ps1` for the browser and again for `test-web`, which runs the page tests; then the launcher and `oxide-release` (`cargo build --release` in `Fork\stable`). |
 | 5. Checks | The launcher's tests, the 41 WebGL page tests and the compositor's Rust tests; `-Full` adds every page test. |
 | 6. Pack | `oxide-release pack`, then the packed copy is started on its own (another folder, a bare `PATH`) on a local page and on one over HTTPS. |
 | 7. Publish | `oxide-release publish-local` signs the release and writes it to `%LOCALAPPDATA%\Programs\Oxide\feed`; then `publish-r2` uploads it to the cloud feed, when `%USERPROFILE%\.oxide\publish\wrangler.toml` exists. |
 
 It prints one line at the end: the release id, the commit and where it went. A ship takes about four minutes after a
 small change. Its log and test results stay in `Build\stable-ship\<time>\`.
+
+Start it from the repository's folder, as above. rustup picks the Rust toolchain by the folder a command is run in
+(`rust-toolchain.toml` here), so from another folder the launcher's build fails with "requires rustc 1.98".
 
 What stops a ship: uncommitted changes (commit, or `-Force`), a dev browser that runs (close it), a failed build or
 test (fix it), a packed copy that does not load a page (usually a library or Qt plugin the package lacks; see

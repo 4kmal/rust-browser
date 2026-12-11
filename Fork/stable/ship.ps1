@@ -9,6 +9,10 @@
 #   .\Fork\stable\ship.ps1 -SkipR2                 this PC only
 #
 # The release is built from Build\release, the same build tree the dev builds use, so no dev browser may run from it.
+#
+# Start it with the repository's folder as the working directory, as the lines above do. rustup picks the Rust
+# toolchain by the folder a command is run in (rust-toolchain.toml here), so from another folder Cargo runs on that
+# folder's toolchain, or on the default one, and the launcher's build fails with "requires rustc 1.98".
 
 [CmdletBinding()]
 param(
@@ -103,6 +107,11 @@ Start-OxideShipReport -Commit $commit -Branch $branch -Dirty $dirty -Notes $Note
 if (-not $SkipBuild) {
     Step "Building the browser ($Jobs jobs)"
     Invoke-Native 'Building the browser' { & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'Fork\build.ps1') -Jobs $Jobs }
+    # The page tests below are run by test-web.exe, which the browser's target does not build. A test-web.exe from
+    # before a change to a header it shares with the browser stops with "VERIFICATION FAILED" (exit code
+    # -1073741795) and tests nothing.
+    Step "Building the page test runner ($Jobs jobs)"
+    Invoke-Native 'Building the page test runner' { & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'Fork\build.ps1') -Target test-web -Jobs $Jobs }
 }
 Step 'Building the launcher and the release tool'
 Invoke-Native 'Building the launcher' { cargo build --release --locked --manifest-path (Join-Path $stable 'Cargo.toml') -j $Jobs }
